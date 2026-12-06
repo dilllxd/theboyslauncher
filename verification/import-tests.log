@@ -1,0 +1,23 @@
+   Compiling launcher-core v0.1.0 (/home/kit/tbl-import-core/crates/launcher-core)
+    Finished `test` profile [unoptimized] target(s) in 14.88s
+     Running unittests src/lib.rs (/home/kit/theboyslauncher-gpui/target/debug/deps/launcher_core-5bf19b52356aa8ea)
+
+running 15 tests
+test imports::tests::atlauncher_disabled_mods_stay_disabled ... ok
+test imports::tests::discovery_runtime_pointer_ftba_and_technic_custom_registry ... ok
+test imports::tests::legacy_modrinth_profile_json_and_nested_discovery ... ok
+test imports::tests::loader_plan_precedence_and_corrupt_pin_never_falls_back ... ok
+test imports::tests::mod_identity_must_match_exact_file_hash ... ok
+test imports::tests::modes_conflicts_overlap_missing_pin_and_case_collisions_rejected ... ok
+test imports::tests::official_shared_gamedir_profiles_are_distinct_and_forge_is_pinned ... ok
+test imports::tests::malicious_archives_rejected_and_formats_detected ... ok
+test imports::tests::prism_exact_metadata_and_copy_inventory ... ok
+test imports::tests::realistic_launcher_json_fixtures ... ok
+test imports::tests::prism_archive_execute_preserves_game_data ... ok
+test imports::tests::symlinks_are_skipped_and_replaced_source_file_rejected ... ok
+test imports::tests::execution_copies_offline_and_preserves_source_rejects_changes ... ok
+test imports::tests::technic_modern_loader_metadata ... ok
+test imports::tests::sqlite_legacy_and_current_readonly_with_jsonb_overrides ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 366 filtered out; finished in 0.20s
+

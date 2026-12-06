@@ -1,0 +1,21 @@
+The final import module has 15 passing fixture and security tests. No real installed launcher or graphical migration was exercised. No Minecraft instance imported here was launched.
+
+The current full core run has 342 passing, 16 failing and 23 ignored tests. The exact pre-import lib.rs from 8c74ae1^ compiled against the same workspace dependencies has 327 passing, the same 16 failing and 23 ignored tests. Both full logs are preserved alongside this file. The baseline source was temporarily substituted only in the isolated fireboy-build checkout at /home/kit/tbl-import-core, then restored before the final import-only tests and normal clippy run.
+
+Normal clippy exits successfully with 24 pre-existing diagnostics in lib.rs. Strict clippy fails for both baseline and current with the same diagnostic classes and counts. There are five unnecessary_sort_by, four redundant_closure, three too_many_arguments, three needless_borrow, two type_complexity, and one each collapsible_if, get_first, double_ended_iterator_last, chunks_exact_to_as_chunks, manual_inspect, collapsible_match and unnecessary_lazy_evaluations. No new suppression was added.
+
+All commands ran from /home/kit/tbl-import-core on fireboy-build with CARGO_TARGET_DIR=/home/kit/theboyslauncher-gpui/target CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=1.
+
+The complete test command was `cargo test -p launcher-core`. The focused command was `cargo test -p launcher-core imports::`. Strict checking used `cargo clippy -p launcher-core --all-targets -- -D warnings`. Normal checking omitted `-- -D warnings`.
+
+Three independent baseline assertions assume Windows path behavior on Linux. Their tests are download_plan_includes_client_asset_index_and_libraries, launch_plan_can_use_minecraft_version_json_arguments_and_main_class and modloader_classpath_deduplicates_vanilla_library_entries. Thirteen additional tests fail from poisoned test locks. The exact failure names and assertion messages are in both full test logs.
+
+Discovery supports HOME, USERPROFILE, APPDATA, LOCALAPPDATA, XDG_DATA_HOME, XDG_CONFIG_HOME and THESEUS_CONFIG_DIR, common Windows/macOS/Linux roots and selected Flatpak roots. Carbon runtime_path_override and Technic installedPacks custom locations are covered by fixtures. Portable locations can be manually selected. Arbitrary unknown custom launcher roots are not promised to autodetect.
+
+All formats copy game data recursively, including mods, resources, shaders, configs, saves, options, servers and screenshots when present. Symlinks and special files are skipped with warnings. Launcher accounts, executable launch hooks, environment variables, caches and runtime downloads are not imported. Relative Java paths, unavailable global settings and external icons are not normalized or migrated. Existing global/shared Prism icons outside the instance are deliberately not copied. Sources are never intentionally written or moved. Move and link modes are explicitly rejected.
+
+Imported loader pins feed the shared normal Play loader-plan path. Explicit caller loader overrides take precedence. A corrupt matching import pin fails rather than silently choosing latest. Playtime is retained in import-metadata.json rather than a native profile field. Modrinth exact SHA1 identity lookup is best effort with an eight-second overall timeout and unresolved local inventory fallback. This does not implement an updater and does not resolve CurseForge identities.
+
+Archive preview currently inventories the archive container and its SHA256, not individual expanded files or future network downloads. This is stated in preview warnings. Execution reports actual copied game-file counts and bytes. CurseForge/mrpack execution reuses existing download pipelines and may require network access, API keys or manual files. Failures do not publish a partial destination.
+
+Current Modrinth content-store symlinks are skipped, not materialized. Consequently an installation using those links may be incomplete despite current database metadata support. Launcher-patch or unsupported legacy variants fail when exact Minecraft or loader metadata cannot be resolved. No claim of universal FULL launcher compatibility is justified.
