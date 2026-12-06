@@ -1,0 +1,575 @@
+use super::*;
+use std::io::Write;
+use zip::write::SimpleFileOptions;
+
+fn write(root: &Path, path: &str, body: impl AsRef<[u8]>) {
+    let p = root.join(path);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+fn dirs(root: &Path) -> LauncherDirectories {
+    LauncherDirectories {
+        data_dir: display_path(&root.join("destination/data")),
+        config_dir: display_path(&root.join("destination/config")),
+        cache_dir: display_path(&root.join("destination/cache")),
+        log_dir: display_path(&root.join("destination/logs")),
+    }
+}
+fn prism(root: &Path) -> ImportSource {
+    write(root,"instance.cfg","[General]\nname=Winter Pack\nOverrideMemory=true\nMaxMemAlloc=6144\nOverrideJavaLocation=true\nJavaPath=/usr/bin/java\nOverrideJavaArgs=true\nJvmArgs=-Dthing='two words'\ntotalTimePlayed=125\nlastLaunchTime=123456\n");
+    write(
+        root,
+        "mmc-pack.json",
+        r#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"net.minecraftforge","version":"47.4.0"}]}"#,
+    );
+    fs::create_dir_all(root.join("minecraft")).unwrap();
+    inspect_source(root).unwrap().remove(0)
+}
+fn plan(source: ImportSource, d: &LauncherDirectories) -> FullImportPlan {
+    plan_import(
+        FullImportRequest {
+            name: source.name.clone(),
+            source,
+            mode: ImportMode::Copy,
+        },
+        d,
+    )
+    .unwrap()
+}
+fn archive(root: &Path, name: &str, entries: &[(&str, &str)]) -> PathBuf {
+    let p = root.join(name);
+    let mut z = zip::ZipWriter::new(fs::File::create(&p).unwrap());
+    for (name, body) in entries {
+        z.start_file(*name, SimpleFileOptions::default()).unwrap();
+        z.write_all(body.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+    p
+}
+#[test]
+fn prism_exact_metadata_and_copy_inventory() {
+    let t = tempfile::tempdir().unwrap();
+    let s = prism(&t.path().join("source"));
+    assert_eq!(s.name, "Winter Pack");
+    assert_eq!(s.game_version.as_deref(), Some("1.20.1"));
+    assert_eq!(s.loader, Some(ModLoader::Forge));
+    assert_eq!(s.loader_version.as_deref(), Some("47.4.0"));
+    assert_eq!(s.memory_mb, Some(6144));
+    assert_eq!(s.playtime_seconds, Some(125));
+    assert_eq!(s.jvm_args, ["-Dthing=two words"]);
+    let game = Path::new(&s.game_dir);
+    for p in [
+        "mods/a.jar",
+        "resourcepacks/a.zip",
+        "shaderpacks/a.zip",
+        "config/config.json",
+        "config/mod/config.json",
+        "saves/world/level.dat",
+        "screenshots/a.png",
+        "options.txt",
+        "servers.dat",
+        "kubejs/server_scripts/x.js",
+    ] {
+        write(game, p, p);
+    }
+    for p in [
+        "accounts.json",
+        "launcher_accounts.json",
+        "session.lock",
+        "versions/secret.json",
+        "libraries/secret.jar",
+        "assets/x",
+        "logs/latest.log",
+    ] {
+        write(game, p, "secret");
+    }
+    let p = plan(s, &dirs(t.path()));
+    assert_eq!(p.files.len(), 10);
+    assert!(
+        !t.path().join("destination").exists(),
+        "preview must not write"
+    );
+    assert!(p.files.iter().all(|f| f.sha256.len() == 64));
+}
+#[test]
+fn realistic_launcher_json_fixtures() {
+    let fixtures = [
+        (
+            "cf",
+            "minecraftinstance.json",
+            r#"{"name":"CF Pack","gameVersion":"1.20.1","baseModLoader":{"name":"forge-47.4.0","forgeVersion":"47.4.0"},"allocatedMemory":6144,"javaArgsOverride":"-Dfoo=bar"}"#,
+            ImportFormat::CurseForge,
+            ModLoader::Forge,
+            "47.4.0",
+        ),
+        (
+            "atl",
+            "instance.json",
+            r#"{"id":"1.20.1","launcher":{"name":"ATL Pack","loaderVersion":{"type":"fabric","version":"0.16.14"},"maximumMemory":6144,"javaPath":"/java","javaArguments":"-Dfoo=bar","lastPlayed":"2026-12-01T00:00:00Z"}}"#,
+            ImportFormat::AtLauncher,
+            ModLoader::Fabric,
+            "0.16.14",
+        ),
+        (
+            "ftb",
+            "instance.json",
+            r#"{"name":"FTB","mcVersion":"1.20.1","modLoader":"forge-47.4.0","memory":6144,"jrePath":"/java","jvmArgs":"-Dfoo=bar","totalPlayTime":125000,"lastPlayed":123456}"#,
+            ImportFormat::Ftb,
+            ModLoader::Forge,
+            "47.4.0",
+        ),
+        (
+            "carbon",
+            "instance.json",
+            r#"{"name":"Carbon","game_configuration":{"version":{"release":"1.20.1","modloaders":[{"type":"Quilt","version":"0.28.1"}]},"memory":{"min_mb":512,"max_mb":6144},"java_override":{"Path":"/java"},"extra_java_args":"-Dfoo=bar"},"seconds_played":125}"#,
+            ImportFormat::GdLauncher,
+            ModLoader::Quilt,
+            "0.28.1",
+        ),
+        (
+            "gdlegacy",
+            "config.json",
+            r#"{"name":"GD","loader":{"loaderType":"FABRIC","mcVersion":"1.20.1","loaderVersion":"0.16.14"},"timePlayed":2}"#,
+            ImportFormat::GdLauncher,
+            ModLoader::Fabric,
+            "0.16.14",
+        ),
+        (
+            "gdold",
+            "config.json",
+            r#"{"modloader":["FORGE","1.20.1","47.4.0",12,34]}"#,
+            ImportFormat::GdLauncher,
+            ModLoader::Forge,
+            "47.4.0",
+        ),
+    ];
+    let t = tempfile::tempdir().unwrap();
+    for (folder, file, body, format, kind, pin) in fixtures {
+        let root = t.path().join(folder);
+        write(&root, file, body);
+        let s = inspect_source(&root).unwrap().remove(0);
+        assert_eq!(s.format, format, "{folder}");
+        assert_eq!(s.loader, Some(kind), "{folder}");
+        assert_eq!(s.loader_version.as_deref(), Some(pin), "{folder}");
+        assert_eq!(s.game_version.as_deref(), Some("1.20.1"), "{folder}");
+        assert!(
+            plan_import(
+                FullImportRequest {
+                    name: s.name.clone(),
+                    source: s,
+                    mode: ImportMode::Copy
+                },
+                &dirs(t.path())
+            )
+            .is_ok(),
+            "{folder}"
+        );
+    }
+}
+#[test]
+fn official_shared_gamedir_profiles_are_distinct_and_forge_is_pinned() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "launcher_profiles.json",
+        r#"{"profiles":{"a":{"name":"A","lastVersionId":"forge-custom","gameDir":"custom"},"b":{"name":"B","lastVersionId":"1.20.1","gameDir":"custom"}}}"#,
+    );
+    write(
+        t.path(),
+        "versions/forge-custom/forge-custom.json",
+        r#"{"inheritsFrom":"1.20.1","libraries":[{"name":"net.minecraftforge:forge:1.20.1-47.4.0"}]}"#,
+    );
+    fs::create_dir(t.path().join("custom")).unwrap();
+    let s = inspect_source(t.path()).unwrap();
+    assert_eq!(s.len(), 2);
+    assert_ne!(s[0].id, s[1].id);
+    assert_eq!(s[0].game_dir, s[1].game_dir);
+    assert_eq!(s[0].loader_version.as_deref(), Some("47.4.0"));
+    assert_eq!(s[0].game_version.as_deref(), Some("1.20.1"));
+    assert_eq!(s[1].loader, Some(ModLoader::Vanilla));
+}
+#[test]
+fn technic_modern_loader_metadata() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "bin/version.json",
+        r#"{"inheritsFrom":"1.20.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.16.14"}]}"#,
+    );
+    let s = inspect_source(t.path()).unwrap().remove(0);
+    assert_eq!(s.loader, Some(ModLoader::Fabric));
+    assert_eq!(s.loader_version.as_deref(), Some("0.16.14"));
+}
+#[test]
+fn sqlite_legacy_and_current_readonly_with_jsonb_overrides() {
+    let t = tempfile::tempdir().unwrap();
+    for current in [false, true] {
+        let root = t.path().join(if current { "new" } else { "old" });
+        fs::create_dir_all(root.join("profiles/winter")).unwrap();
+        let dbpath = root.join("app.db");
+        let db = Connection::open(&dbpath).unwrap();
+        if current {
+            db.execute_batch(r#"CREATE TABLE instances(id TEXT,path TEXT,name TEXT,applied_content_set_id TEXT,icon_path TEXT,last_played INTEGER,submitted_time_played INTEGER,recent_time_played INTEGER);
+CREATE TABLE instance_content_sets(id TEXT,game_version TEXT,loader TEXT,loader_version TEXT);
+CREATE TABLE instance_launch_overrides(instance_id TEXT,overrides BLOB);
+INSERT INTO instances VALUES('id','winter','Winter','set',NULL,123,100,25);
+INSERT INTO instance_content_sets VALUES('set','1.20.1','forge','47.4.0');
+INSERT INTO instance_launch_overrides VALUES('id',jsonb('{"memory":{"maximum":6144},"java_path":"/java","extra_launch_args":["-Dfoo=bar"]}'));"#).unwrap();
+        } else {
+            db.execute_batch(r#"CREATE TABLE profiles(path TEXT,name TEXT,game_version TEXT,mod_loader TEXT,mod_loader_version TEXT,icon_path TEXT,last_played INTEGER,submitted_time_played INTEGER,recent_time_played INTEGER,override_mc_memory_max INTEGER,override_java_path TEXT,override_extra_launch_args BLOB);
+INSERT INTO profiles VALUES('winter','Winter','1.20.1','forge','47.4.0',NULL,123,100,25,6144,'/java',jsonb('["-Dfoo=bar"]'));"#).unwrap();
+        }
+        drop(db);
+        let before = fs::read(&dbpath).unwrap();
+        let s = inspect_source(&root).unwrap().remove(0);
+        assert_eq!(s.loader_version.as_deref(), Some("47.4.0"));
+        assert_eq!(s.memory_mb, Some(6144));
+        assert_eq!(s.jvm_args, ["-Dfoo=bar"]);
+        assert_eq!(s.playtime_seconds, Some(125));
+        assert_eq!(fs::read(&dbpath).unwrap(), before);
+        assert!(!root.join("app.db-shm").exists());
+    }
+}
+#[test]
+fn modes_conflicts_overlap_missing_pin_and_case_collisions_rejected() {
+    let t = tempfile::tempdir().unwrap();
+    let s = prism(&t.path().join("source"));
+    let d = dirs(t.path());
+    for mode in [ImportMode::Move, ImportMode::Link] {
+        assert!(plan_import(
+            FullImportRequest {
+                name: "Copy".into(),
+                source: s.clone(),
+                mode
+            },
+            &d
+        )
+        .is_err());
+    }
+    let first = plan(s.clone(), &d);
+    fs::create_dir_all(&first.destination_path).unwrap();
+    assert_ne!(first.profile.id, plan(s.clone(), &d).profile.id);
+    let mut unpinned = s.clone();
+    unpinned.loader_version = None;
+    assert!(plan_import(
+        FullImportRequest {
+            name: "No pin".into(),
+            source: unpinned,
+            mode: ImportMode::Copy
+        },
+        &d
+    )
+    .is_err());
+    let mut overlapping = d.clone();
+    overlapping.data_dir = s.game_dir.clone();
+    assert!(plan_import(
+        FullImportRequest {
+            name: "Overlap".into(),
+            source: s.clone(),
+            mode: ImportMode::Copy
+        },
+        &overlapping
+    )
+    .is_err());
+    write(Path::new(&s.game_dir), "mods/A.jar", "one");
+    write(Path::new(&s.game_dir), "mods/a.jar", "two");
+    assert!(plan_import(
+        FullImportRequest {
+            name: "Collision".into(),
+            source: s,
+            mode: ImportMode::Copy
+        },
+        &d
+    )
+    .is_err());
+}
+#[test]
+fn malicious_archives_rejected_and_formats_detected() {
+    let t = tempfile::tempdir().unwrap();
+    for name in ["../escape", "/absolute", "C:/evil", "a\\b", "mods/A.jar"] {
+        let entries = if name == "mods/A.jar" {
+            vec![(name, "bad"), ("mods/a.jar", "collision")]
+        } else {
+            vec![(name, "bad")]
+        };
+        let p = archive(t.path(), "bad.zip", &entries);
+        assert!(inspect_source(&p).is_err(), "{name}");
+    }
+    let p = archive(
+        t.path(),
+        "good.mrpack",
+        &[(
+            "modrinth.index.json",
+            r#"{"formatVersion":1,"game":"minecraft","name":"MR","versionId":"v1","files":[],"dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.14"}}"#,
+        )],
+    );
+    let s = inspect_source(&p).unwrap().remove(0);
+    assert_eq!(s.format, ImportFormat::Mrpack);
+    assert_eq!(s.loader_version.as_deref(), Some("0.16.14"));
+    let p = archive(
+        t.path(),
+        "cf.zip",
+        &[(
+            "manifest.json",
+            r#"{"manifestType":"minecraftModpack","name":"CF","manifestVersion":1,"version":"v1","minecraft":{"version":"1.20.1","modLoaders":[{"id":"forge-47.4.0","primary":true}]},"files":[],"overrides":"overrides"}"#,
+        )],
+    );
+    assert_eq!(
+        inspect_source(&p).unwrap()[0].format,
+        ImportFormat::CurseForgeZip
+    );
+    let p = archive(
+        t.path(),
+        "prism.zip",
+        &[
+            ("Export/instance.cfg", "[General]\nname=Export"),
+            (
+                "Export/mmc-pack.json",
+                r#"{"components":[{"uid":"net.minecraft","version":"1.20.1"}]}"#,
+            ),
+            ("Export/minecraft/options.txt", "a"),
+        ],
+    );
+    assert_eq!(
+        inspect_source(&p).unwrap()[0].format,
+        ImportFormat::PrismZip
+    );
+}
+#[tokio::test]
+async fn execution_copies_offline_and_preserves_source_rejects_changes() {
+    let t = tempfile::tempdir().unwrap();
+    let s = prism(&t.path().join("source"));
+    let d = dirs(t.path());
+    write(Path::new(&s.game_dir), "config/config.json", "original");
+    write(Path::new(&s.game_dir), "options.txt", "options");
+    let p = plan(s.clone(), &d);
+    let result = execute_import(&p, &d).await.unwrap();
+    assert_eq!(
+        fs::read(Path::new(&result.destination_path).join("config/config.json")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        fs::read(Path::new(&s.game_dir).join("config/config.json")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        imported_loader_version(&p.profile, &d).unwrap().as_deref(),
+        Some("47.4.0")
+    );
+    assert!(execute_import(&p, &d).await.is_err());
+    let p = plan(s.clone(), &d);
+    write(Path::new(&s.game_dir), "options.txt", "changed");
+    assert!(execute_import(&p, &d).await.is_err());
+    assert!(!Path::new(&p.destination_path).exists());
+    assert!(!Path::new(&d.config_dir).join("profiles.json").exists());
+}
+#[tokio::test]
+async fn prism_archive_execute_preserves_game_data() {
+    let t = tempfile::tempdir().unwrap();
+    let p = archive(
+        t.path(),
+        "prism.zip",
+        &[
+            ("Pack/instance.cfg", "[General]\nname=Export"),
+            (
+                "Pack/mmc-pack.json",
+                r#"{"components":[{"uid":"net.minecraft","version":"1.20.1"}]}"#,
+            ),
+            ("Pack/.minecraft/config/config.json", "important"),
+            ("Pack/.minecraft/saves/world/level.dat", "world"),
+            ("Pack/.minecraft/launcher_accounts.json", "secret"),
+        ],
+    );
+    let s = inspect_source(&p).unwrap().remove(0);
+    let d = dirs(t.path());
+    let plan = plan(s, &d);
+    let r = execute_import(&plan, &d).await.unwrap();
+    let root = Path::new(&r.destination_path);
+    assert_eq!(
+        fs::read(root.join("config/config.json")).unwrap(),
+        b"important"
+    );
+    assert!(root.join("saves/world/level.dat").is_file());
+    assert!(!root.join("launcher_accounts.json").exists());
+}
+#[test]
+fn loader_plan_precedence_and_corrupt_pin_never_falls_back() {
+    let t = tempfile::tempdir().unwrap();
+    let s = prism(&t.path().join("source"));
+    let d = dirs(t.path());
+    let p = plan(s, &d);
+    let root = Path::new(&p.destination_path);
+    assert!(imported_loader_version(&p.profile, &d).unwrap().is_none());
+    write(
+        root,
+        "import-metadata.json",
+        r#"{"loader":"forge","gameVersion":"1.20.1","loaderVersion":"47.4.0"}"#,
+    );
+    let implicit =
+        build_modloader_download_plan_for_profile_with_loader_version(&p.profile, None, &d)
+            .unwrap();
+    assert!(implicit.items[0].url.contains("47.4.0"));
+    let explicit = build_modloader_download_plan_for_profile_with_loader_version(
+        &p.profile,
+        Some("47.3.0"),
+        &d,
+    )
+    .unwrap();
+    assert!(explicit.items[0].url.contains("47.3.0"));
+    write(
+        root,
+        "import-metadata.json",
+        r#"{"loader":"forge","gameVersion":"1.20.1","loaderVersion":"../bad"}"#,
+    );
+    assert!(
+        build_modloader_download_plan_for_profile_with_loader_version(&p.profile, None, &d)
+            .is_err()
+    );
+    assert!(
+        build_modloader_download_plan_for_profile_with_loader_version(
+            &p.profile,
+            Some("47.3.0"),
+            &d
+        )
+        .is_ok()
+    );
+}
+#[test]
+fn mod_identity_must_match_exact_file_hash() {
+    let mut mods = vec![ImportedModIdentity {
+        relative_path: "mods/a.jar.disabled".into(),
+        sha1: "abc".into(),
+        project_id: None,
+        version_id: None,
+        version_number: None,
+    }];
+    apply_modrinth_identities(
+        &mut mods,
+        &serde_json::json!({"abc":{"project_id":"p","id":"v","version_number":"1","files":[{"hashes":{"sha1":"different"}}]}}),
+    );
+    assert!(mods[0].project_id.is_none());
+    apply_modrinth_identities(
+        &mut mods,
+        &serde_json::json!({"abc":{"project_id":"p","id":"v","version_number":"1","files":[{"hashes":{"sha1":"abc"}}]}}),
+    );
+    assert_eq!(mods[0].project_id.as_deref(), Some("p"));
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn symlinks_are_skipped_and_replaced_source_file_rejected() {
+    use std::os::unix::fs::symlink;
+    let t = tempfile::tempdir().unwrap();
+    let s = prism(&t.path().join("source"));
+    let d = dirs(t.path());
+    let g = Path::new(&s.game_dir);
+    write(t.path(), "outside", "secret");
+    symlink(t.path().join("outside"), g.join("link")).unwrap();
+    write(g, "options.txt", "original");
+    let p = plan(s.clone(), &d);
+    assert_eq!(p.files.len(), 1);
+    assert!(p.warnings.iter().any(|w| w.contains("symbolic")));
+    fs::remove_file(g.join("options.txt")).unwrap();
+    symlink(t.path().join("outside"), g.join("options.txt")).unwrap();
+    assert!(execute_import(&p, &d).await.is_err());
+    assert!(!Path::new(&p.destination_path).exists());
+}
+#[test]
+fn discovery_runtime_pointer_ftba_and_technic_custom_registry() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("data");
+    let runtime = t.path().join("carbon-runtime");
+    write(
+        &root,
+        "gdlauncher_carbon/runtime_path_override",
+        display_path(&runtime),
+    );
+    write(
+        &runtime,
+        "instances/carbon/instance.json",
+        r#"{"name":"Carbon","game_configuration":{"version":{"release":"1.20.1","modloaders":[{"type":"Fabric","version":"0.16.14"}]}}}"#,
+    );
+    fs::create_dir_all(runtime.join("instances/carbon/instance")).unwrap();
+    write(
+        &root,
+        ".ftba/instances/legacy/instance.json",
+        r#"{"name":"FTB Legacy","mcVersion":"1.20.1","modLoader":""}"#,
+    );
+    write(
+        &root,
+        ".ftba/instances/legacy/.ftbapp/version.json",
+        r#"{"targets":[{"name":"minecraft","version":"1.20.1"},{"name":"forge","version":"47.4.0"}]}"#,
+    );
+    let custom = t.path().join("external-technic");
+    write(
+        &custom,
+        "bin/version.json",
+        r#"{"inheritsFrom":"1.20.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.16.14"}]}"#,
+    );
+    write(&root,".technic/installedPacks",serde_json::to_vec(&serde_json::json!({"installedPacks":{"my-pack":{"name":"Custom Technic","directory":display_path(&custom)}}})).unwrap());
+    let found = scan_sources_in_roots([root]).unwrap();
+    assert!(found
+        .iter()
+        .any(|s| s.name == "Carbon" && s.game_dir.ends_with("/instance")));
+    assert!(found
+        .iter()
+        .any(|s| s.name == "FTB Legacy" && s.loader_version.as_deref() == Some("47.4.0")));
+    assert!(found
+        .iter()
+        .any(|s| s.name == "Custom Technic" && s.game_dir == display_path(&custom)));
+    let root = t.path().join("portable");
+    write(
+        &root,
+        "installedPacks",
+        r#"{"installedPacks":{"test":{"name":"Test","directory":"%MODPACKS%\\test"}}}"#,
+    );
+    write(
+        &root,
+        "modpacks/test/bin/version.json",
+        r#"{"inheritsFrom":"1.20.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.16.14"}]}"#,
+    );
+    assert_eq!(inspect_source(&root).unwrap()[0].name, "Test");
+}
+#[test]
+fn atlauncher_disabled_mods_stay_disabled() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("atl");
+    write(
+        &root,
+        "instance.json",
+        r#"{"id":"1.20.1","launcher":{"name":"ATL","loaderVersion":{"type":"fabric","version":"0.16.14"}}}"#,
+    );
+    write(&root, "disabledmods/a.jar", "disabled");
+    write(&root, "mods/b.jar", "enabled");
+    let s = inspect_source(&root).unwrap().remove(0);
+    let p = plan(s, &dirs(t.path()));
+    assert!(p
+        .files
+        .iter()
+        .any(|f| f.relative_path == "mods/a.jar.disabled"));
+    assert!(p.files.iter().any(|f| f.relative_path == "mods/b.jar"));
+}
+#[test]
+fn legacy_modrinth_profile_json_and_nested_discovery() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("ModrinthApp/profiles/winter");
+    write(
+        &root,
+        "profile.json",
+        r#"{"metadata":{"name":"Old Modrinth","game_version":"1.20.1","loader":"fabric","loader_version":{"id":"0.16.14"},"submitted_time_played":100,"recent_time_played":25,"last_played":"2026-12-01T00:00:00Z"},"java":{"override_version":{"path":"/java"},"extra_arguments":["-Dfoo=bar"],"custom_env_args":[["SECRET","nope"]]},"memory":{"maximum":6144},"hooks":{"pre_launch":"never"},"projects":{}}"#,
+    );
+    write(&root, "options.txt", "original");
+    let s = inspect_source(&root.join("profile.json"))
+        .unwrap()
+        .remove(0);
+    assert_eq!(s.loader_version.as_deref(), Some("0.16.14"));
+    assert_eq!(s.memory_mb, Some(6144));
+    assert_eq!(s.jvm_args, ["-Dfoo=bar"]);
+    assert_eq!(s.java_path.as_deref(), Some("/java"));
+    assert_eq!(s.playtime_seconds, Some(125));
+    let p = plan(s, &dirs(t.path()));
+    assert_eq!(p.files.len(), 1);
+    assert!(scan_sources_in_roots([t.path().to_owned()])
+        .unwrap()
+        .iter()
+        .any(|s| s.name == "Old Modrinth"));
+}

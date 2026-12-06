@@ -1,6 +1,8 @@
 mod branding;
 mod editor;
 mod effects;
+mod import_ui;
+mod import_view;
 mod input;
 mod library;
 mod mod_metadata;
@@ -58,6 +60,14 @@ enum Act {
     ShowRequired,
 
     Select(usize),
+    OpenImport,
+    ImportToggle(usize),
+    ImportAll(bool),
+    ImportPick,
+    ImportCheck,
+    ImportRun,
+    ImportBack,
+    ImportClose,
     Provider(usize),
     Search,
     Login,
@@ -140,6 +150,7 @@ struct Desktop {
     show_required: bool,
     advanced: bool,
     danger: bool,
+    import: Option<import_ui::State>,
     more_actions: bool,
     library_search: Entity<TextInput>,
     search: Entity<TextInput>,
@@ -314,6 +325,7 @@ impl Desktop {
             show_required: false,
             advanced: false,
             danger: false,
+            import: None,
             more_actions: false,
             library_search: cx.new(|cx| TextInput::new("", "Find a pack…", cx)),
             search: cx.new(|cx| TextInput::new("", "Search for a modpack", cx)),
@@ -343,6 +355,11 @@ impl Desktop {
         }
         // The first-frame callback starts the initial refresh. Starting it here
         // as well duplicates disk reads and can publish snapshots before paint.
+        if requested.starts_with("library-import") {
+            app.page = Page::Library;
+            app.import = Some(import_ui::State::new());
+            app.import_fixture(requested);
+        }
         if requested == "library-edit" {
             app.page = Page::Library;
         }
@@ -424,8 +441,32 @@ impl Desktop {
                 self.status = model::clean(&text);
                 self.progress = percent;
             }
+            Message::ImportFound(found) => {
+                if let Some(s) = self.import.as_mut() {
+                    s.set_found(found);
+                }
+            }
+            Message::ImportPlans(plans) => {
+                if let Some(s) = self.import.as_mut() {
+                    s.plans = plans;
+                    s.stage = import_ui::Stage::Preview;
+                }
+            }
             Message::AuthUrl(url) => self.auth_url = Some(url),
             Message::Done(result) => {
+                if let Some(s) = self.import.as_mut() {
+                    match s.stage {
+                        import_ui::Stage::Running => {
+                            s.stage = import_ui::Stage::Done;
+                            s.result = Some(result.clone());
+                        }
+                        import_ui::Stage::Checking if result.is_err() => {
+                            s.stage = import_ui::Stage::Choose;
+                            s.result = Some(result.clone());
+                        }
+                        _ => s.scanning = false,
+                    }
+                }
                 self.busy = false;
                 self.progress = None;
                 self.auth_url = None;
@@ -674,6 +715,63 @@ impl Desktop {
                             };
                         }
                     }
+                }
+            }
+            Act::OpenImport => {
+                if !self.busy {
+                    self.import = Some(import_ui::State::new());
+                    if self.preview {
+                        self.import_fixture("library-import");
+                    } else {
+                        self.dispatch(Command::ImportScan, cx);
+                    }
+                }
+            }
+            Act::ImportToggle(i) => {
+                if let Some(s) = self.import.as_mut().filter(|s| s.stage == import_ui::Stage::Choose) {
+                    s.toggle(i);
+                }
+            }
+            Act::ImportAll(on) => {
+                if let Some(s) = self.import.as_mut().filter(|s| s.stage == import_ui::Stage::Choose) {
+                    s.set_all(on);
+                }
+            }
+            Act::ImportPick => self.pick_import_folder(cx),
+            Act::ImportCheck => {
+                if let Some(s) = self.import.as_mut() {
+                    let list: Vec<_> = s.selected().into_iter().map(|r| r.src.clone()).collect();
+                    if !list.is_empty() && s.stage == import_ui::Stage::Choose {
+                        s.stage = import_ui::Stage::Checking;
+                        s.result = None;
+                        if self.preview {
+                            self.import_fixture("library-import-preview");
+                        } else {
+                            self.dispatch(Command::ImportCheck(list), cx);
+                        }
+                    }
+                }
+            }
+            Act::ImportRun => {
+                if let Some(s) = self.import.as_mut().filter(|s| s.can_import()) {
+                    let plans = s.good_plans();
+                    s.stage = import_ui::Stage::Running;
+                    if self.preview {
+                        self.status = "Preview only. No files changed.".into();
+                        s.stage = import_ui::Stage::Preview;
+                    } else {
+                        self.dispatch(Command::ImportRun(plans), cx);
+                    }
+                }
+            }
+            Act::ImportBack => {
+                if let Some(s) = self.import.as_mut().filter(|s| s.stage == import_ui::Stage::Preview) {
+                    s.stage = import_ui::Stage::Choose;
+                }
+            }
+            Act::ImportClose => {
+                if !self.busy || self.preview {
+                    self.import = None;
                 }
             }
             Act::New => {
@@ -1057,6 +1155,43 @@ impl Desktop {
         self.editor_wants_done = false;
         self.advanced = false;
         self.danger = false;
+    }
+    fn pick_import_folder(&mut self, cx: &mut Context<Self>) {
+        if self.preview || self.busy || self.import.as_ref().is_none_or(|s| s.stage != import_ui::Stage::Choose) {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose a Minecraft folder to import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await {
+                let Some(path) = paths.into_iter().next() else { return };
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { launcher_core::imports::inspect_source(&path).map_err(|e| format!("{e:#}")) })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    match found {
+                        Ok(list) => {
+                            let n = app.import.as_mut().map(|s| s.add_custom(list)).unwrap_or(0);
+                            if let Some(s) = app.import.as_mut() {
+                                s.notice = Some(if n == 0 { "Those packs are already in the list.".into() } else { format!("Added {n} pack{} from that folder.", if n == 1 { "" } else { "s" }) });
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(s) = app.import.as_mut() {
+                                s.notice = Some(format!("We could not read that folder. {}", model::clean(&e)));
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
     fn pick_file(&mut self, icon: bool, cx: &mut Context<Self>) {
         if self.preview {

@@ -110,7 +110,7 @@ impl Desktop {
             .gap_2()
             .child(title(heading.to_owned()))
     }
-    fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
+    pub(super) fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
         div()
             .w_full()
             .min_w_0()
@@ -444,6 +444,9 @@ impl Desktop {
     fn library_v2(&self, cx: &mut Context<Self>) -> Div {
         if self.editing {
             return self.editor_v2(cx);
+        }
+        if self.import.is_some() {
+            return self.import_v2(cx);
         }
         let query = self.library_search.read(cx).content.to_lowercase();
         let mut list = div().flex().flex_col().gap_2();

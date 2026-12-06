@@ -1,0 +1,311 @@
+    Checking shared v0.1.0 (/home/kit/tbl-import-core/crates/shared)
+    Checking launcher-core v0.1.0 (/home/kit/tbl-import-core/crates/launcher-core)
+warning: this function has too many arguments (9/7)
+    --> crates/launcher-core/src/lib.rs:1994:1
+     |
+1994 | / fn curseforge_manifest_download_item_from_parts(
+1995 | |     project_id: u64,
+1996 | |     file_id: u64,
+1997 | |     file_name: &str,
+...    |
+2003 | |     mods_dir: &Path,
+2004 | | ) -> Result<DownloadItem> {
+     | |_________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#too_many_arguments
+     = note: `#[warn(clippy::too_many_arguments)]` on by default
+
+warning: this `if` statement can be collapsed
+    --> crates/launcher-core/src/lib.rs:2515:9
+     |
+2515 | /         if source.exists() {
+2516 | |             if !skipped {
+2517 | |                 copy_path_recursively(&source, &destination)?;
+2518 | |             }
+2519 | |         }
+     | |_________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#collapsible_if
+     = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+     |
+2515 ~         if source.exists()
+2516 ~             && !skipped {
+2517 |                 copy_path_recursively(&source, &destination)?;
+2518 ~             }
+     |
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+    --> crates/launcher-core/src/lib.rs:2780:51
+     |
+2780 |     pack_profile_from_catalog_entry_and_pack_info(&catalog_entry, &pack_info)
+     |                                                   ^^^^^^^^^^^^^^ help: change this to: `catalog_entry`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_borrow
+     = note: `#[warn(clippy::needless_borrow)]` on by default
+
+warning: redundant closure
+    --> crates/launcher-core/src/lib.rs:4322:9
+     |
+4322 |         |spec| run_process_command_spec_to_completion(spec),
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `run_process_command_spec_to_completion`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#redundant_closure
+     = note: `#[warn(clippy::redundant_closure)]` on by default
+
+warning: redundant closure
+    --> crates/launcher-core/src/lib.rs:4338:9
+     |
+4338 |         |spec| run_process_command_spec_to_completion(spec),
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `run_process_command_spec_to_completion`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#redundant_closure
+
+warning: this function has too many arguments (8/7)
+    --> crates/launcher-core/src/lib.rs:4658:1
+     |
+4658 | / fn push_processor_failure_event<F>(
+4659 | |     events: &mut Vec<LauncherEvent>,
+4660 | |     on_event: &mut F,
+4661 | |     operation_id: Uuid,
+...    |
+4668 | | where
+4669 | |     F: FnMut(LauncherEvent) -> Result<()>,
+     | |__________________________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#too_many_arguments
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+    --> crates/launcher-core/src/lib.rs:5281:30
+     |
+5281 |     ensure_safe_path_segment(&version, "Maven version")?;
+     |                              ^^^^^^^^ help: change this to: `version`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_borrow
+
+warning: accessing first element with `parts.get(0)`
+    --> crates/launcher-core/src/lib.rs:7132:17
+     |
+7132 |     let major = parts.get(0).and_then(|value| value.parse::<u32>().ok());
+     |                 ^^^^^^^^^^^^ help: try: `parts.first()`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#get_first
+     = note: `#[warn(clippy::get_first)]` on by default
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+    --> crates/launcher-core/src/lib.rs:7425:58
+     |
+7425 |         build_packwiz_pack_file_download_plan_from_index(&entry, &pack_info, &index, directories)?;
+     |                                                          ^^^^^^ help: change this to: `entry`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#needless_borrow
+
+warning: called `Iterator::last` on a `DoubleEndedIterator`; this will needlessly iterate the entire iterator
+    --> crates/launcher-core/src/lib.rs:8333:30
+     |
+8333 |         .and_then(|segments| segments.last())
+     |                              ^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#double_ended_iterator_last
+     = note: `#[warn(clippy::double_ended_iterator_last)]` on by default
+help: try
+     |
+8333 -         .and_then(|segments| segments.last())
+8333 +         .and_then(|mut segments| segments.next_back())
+     |
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+    --> crates/launcher-core/src/lib.rs:8504:6
+     |
+8504 |   ) -> Result<(
+     |  ______^
+8505 | |     Option<String>,
+8506 | |     Option<String>,
+8507 | |     Option<String>,
+8508 | |     Option<String>,
+8509 | |     Option<String>,
+8510 | | )> {
+     | |__^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#type_complexity
+     = note: `#[warn(clippy::type_complexity)]` on by default
+
+warning: this function has too many arguments (8/7)
+    --> crates/launcher-core/src/lib.rs:9017:1
+     |
+9017 | / fn discover_provider_link_result(
+9018 | |     provider: &str,
+9019 | |     project_id: &str,
+9020 | |     slug: &str,
+...    |
+9025 | |     install_note: Option<&str>,
+9026 | | ) -> Result<DiscoverModpackSearchResult> {
+     | |________________________________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#too_many_arguments
+
+warning: redundant closure
+     --> crates/launcher-core/src/lib.rs:10522:14
+      |
+10522 |         .map(|file| curseforge_file_game_versions(file))
+      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `curseforge_file_game_versions`
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#redundant_closure
+
+warning: redundant closure
+     --> crates/launcher-core/src/lib.rs:10525:14
+      |
+10525 |         .map(|file| curseforge_file_loaders(file))
+      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `curseforge_file_loaders`
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#redundant_closure
+
+warning: consider using `sort_by_key`
+     --> crates/launcher-core/src/lib.rs:10786:5
+      |
+10786 |     results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unnecessary_sort_by
+      = note: `#[warn(clippy::unnecessary_sort_by)]` on by default
+help: try
+      |
+10786 -     results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+10786 +     results.sort_by_key(|a| a.title.to_lowercase());
+      |
+
+warning: using `chunks_exact` with a constant chunk size
+     --> crates/launcher-core/src/lib.rs:13479:28
+      |
+13479 |     let mut chunks = bytes.chunks_exact(4);
+      |                            ^^^^^^^^^^^^^^^
+      |
+help: consider using `as_chunks::<4>()` instead
+     --> crates/launcher-core/src/lib.rs:13479:28
+      |
+13479 |     let mut chunks = bytes.chunks_exact(4);
+      |                            ^^^^^^^^^^^^^^^
+      = note: you can access the chunks using `chunks.0.iter()`, and the remainder using `chunks.1`
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#chunks_exact_to_as_chunks
+      = note: `#[warn(clippy::chunks_exact_to_as_chunks)]` on by default
+
+warning: using `map_err` over `inspect_err`
+     --> crates/launcher-core/src/lib.rs:14441:56
+      |
+14441 |     replace_file_with_temporary(&temporary_path, path).map_err(|error| {
+      |                                                        ^^^^^^^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#manual_inspect
+      = note: `#[warn(clippy::manual_inspect)]` on by default
+help: try
+      |
+14441 ~     replace_file_with_temporary(&temporary_path, path).inspect_err(|error| {
+14442 ~         let _ = fs::remove_file(&temporary_path);
+      |
+
+warning: consider using `sort_by_key`
+     --> crates/launcher-core/src/lib.rs:14653:5
+      |
+14653 |     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unnecessary_sort_by
+help: try
+      |
+14653 -     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+14653 +     profiles.sort_by_key(|left| left.name.to_lowercase());
+      |
+
+warning: consider using `sort_by_key`
+     --> crates/launcher-core/src/lib.rs:14782:5
+      |
+14782 |     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unnecessary_sort_by
+help: try
+      |
+14782 -     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+14782 +     profiles.sort_by_key(|left| left.name.to_lowercase());
+      |
+
+warning: consider using `sort_by_key`
+     --> crates/launcher-core/src/lib.rs:14949:5
+      |
+14949 |     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unnecessary_sort_by
+help: try
+      |
+14949 -     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+14949 +     profiles.sort_by_key(|left| left.name.to_lowercase());
+      |
+
+warning: consider using `sort_by_key`
+     --> crates/launcher-core/src/lib.rs:14981:5
+      |
+14981 |     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unnecessary_sort_by
+help: try
+      |
+14981 -     profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+14981 +     profiles.sort_by_key(|left| left.name.to_lowercase());
+      |
+
+warning: this `if` can be collapsed into the outer `match`
+     --> crates/launcher-core/src/lib.rs:15711:17
+      |
+15711 | /                 if identity.icon_path.is_none() {
+15712 | |                     identity.icon_path = resolve_import_icon_reference(source_path, value);
+15713 | |                 }
+      | |_________________^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#collapsible_match
+      = note: `#[warn(clippy::collapsible_match)]` on by default
+help: collapse nested if block
+      |
+15710 ~             "iconKey" | "icon" | "Icon"
+15711 ~                 if identity.icon_path.is_none() => {
+15712 |                     identity.icon_path = resolve_import_icon_reference(source_path, value);
+15713 ~                 }
+      |
+
+warning: unnecessary closure used to substitute value for `Option::None`
+     --> crates/launcher-core/src/lib.rs:16248:16
+      |
+16248 |       let name = entry
+      |  ________________^
+16249 | |         .display_name
+16250 | |         .as_deref()
+16251 | |         .or_else(|| info.name.as_deref())
+      | |_________________________________________^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unnecessary_lazy_evaluations
+      = note: `#[warn(clippy::unnecessary_lazy_evaluations)]` on by default
+help: use `or` instead
+      |
+16251 -         .or_else(|| info.name.as_deref())
+16251 +         .or(info.name.as_deref())
+      |
+
+warning: very complex type used. Consider factoring parts into `type` definitions
+     --> crates/launcher-core/src/lib.rs:16872:6
+      |
+16872 |   ) -> Result<(
+      |  ______^
+16873 | |     Option<String>,
+16874 | |     Option<String>,
+16875 | |     Option<String>,
+16876 | |     Option<String>,
+16877 | |     Option<String>,
+16878 | | )> {
+      | |__^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#type_complexity
+
+warning: `launcher-core` (lib test) generated 24 warnings (run `cargo clippy --fix --lib -p launcher-core --tests -- ` to apply 18 suggestions)
+warning: `launcher-core` (lib) generated 24 warnings (24 duplicates)
+    Finished `dev` profile [unoptimized] target(s) in 5.11s
