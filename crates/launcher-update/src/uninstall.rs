@@ -69,7 +69,9 @@ pub(crate) fn run(path: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        let status = Command::new(&plan.updater).arg("uninstall").status()?;
+        let status = crate::windowless(&mut Command::new(&plan.updater))
+            .arg("uninstall")
+            .status()?;
         ensure!(status.success(), "Windows uninstaller failed");
     }
     #[cfg(not(windows))]

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod branding;
 mod editor;
 mod effects;
@@ -9,6 +11,7 @@ mod mod_metadata;
 mod mod_options;
 mod model;
 mod packwiz;
+mod path_display;
 mod ram;
 mod service;
 mod store;
@@ -1636,7 +1639,7 @@ fn main() {
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |app, cx| app.allow_window_close(window, cx))
-                        .unwrap_or(true)
+                        .unwrap_or(false)
                 });
                 view
             },

@@ -181,7 +181,7 @@ pub(crate) fn alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        Command::new("tasklist")
+        crate::windowless(&mut Command::new("tasklist"))
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .is_ok_and(|o| {
@@ -201,7 +201,7 @@ fn stop(pid: u32) -> Result<()> {
         .args(["-KILL", &pid.to_string()])
         .status()?;
     #[cfg(windows)]
-    let status = Command::new("taskkill")
+    let status = crate::windowless(&mut Command::new("taskkill"))
         .args(["/PID", &pid.to_string(), "/F"])
         .status()?;
     ensure!(
@@ -263,6 +263,7 @@ fn watch_for(path: &Path, timeout: Duration, restart: bool) -> Result<()> {
         Command::new(&tx.executable)
     };
     if restart {
+        crate::windowless(&mut cmd);
         cmd.spawn()?;
     }
     Ok(())

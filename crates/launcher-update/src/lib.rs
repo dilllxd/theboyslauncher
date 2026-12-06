@@ -379,3 +379,13 @@ mod tests {
         assert!(restored.apply(true).is_err());
     }
 }
+
+// Keep command-line probes and recovery workers invisible in the GUI build.
+pub(crate) fn windowless(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}

@@ -9,6 +9,7 @@ name = "tbl-desktop"
 path = "src/main.rs"
 
 [dependencies]
+dunce = "=1.0.5"
 launcher-update = { path = "../launcher-update" }
 gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland", "font-kit"] }
 launcher-core = { path = "../launcher-core" }
