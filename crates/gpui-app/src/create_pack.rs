@@ -94,15 +94,32 @@ pub fn maven_versions(xml: &str) -> Vec<String> {
     }
     out
 }
-pub fn neoforge_prefix(mc: &str) -> String {
-    match mc.strip_prefix("1.") {
-        Some(rest) => {
-            let mut p = rest.split('.');
-            let major = p.next().unwrap_or("0");
-            let minor = p.next().unwrap_or("0");
-            format!("{major}.{minor}.")
+/// NeoForge versions embed the Minecraft version (docs.neoforged.net versioning):
+/// 1.A.B uses A.B.<build>, 26.1 and later use year.release.patch.<build>, and calver
+/// snapshots, pre-releases and release candidates carry a "+snapshot-N" style suffix.
+/// Returns the version prefix and, for pre-release Minecraft builds, the required suffix.
+/// Anything else (old weekly snapshots, unknown formats) has no NeoForge build.
+pub fn neoforge_match(mc: &str) -> Option<(String, Option<String>)> {
+    let nums = |s: &str| -> Option<Vec<u32>> { s.split('.').map(|p| p.parse().ok()).collect() };
+    if let Some((base, tail)) = mc.split_once('-') {
+        let n = nums(base)?;
+        let (kind, num) = tail.rsplit_once('-')?;
+        num.parse::<u32>().ok()?;
+        if n.len() != 2 || n[0] < 26 || !matches!(kind, "snapshot" | "pre" | "rc") {
+            return None;
         }
-        None => format!("{mc}."),
+        return Some((
+            format!("{}.{}.0.", n[0], n[1]),
+            Some(format!("+{kind}-{num}")),
+        ));
+    }
+    let n = nums(mc)?;
+    match n.as_slice() {
+        [1, a] => Some((format!("{a}.0."), None)),
+        [1, a, b] => Some((format!("{a}.{b}."), None)),
+        [y, r] if *y >= 26 => Some((format!("{y}.{r}.0."), None)),
+        [y, r, p] if *y >= 26 => Some((format!("{y}.{r}.{p}."), None)),
+        _ => None,
     }
 }
 fn prerelease(v: &str) -> bool {
@@ -142,10 +159,16 @@ pub fn forge_list(xml: &str, promos: &serde_json::Value, mc: &str) -> Vec<String
     out
 }
 pub fn neoforge_list(xml: &str, mc: &str) -> Vec<String> {
-    let prefix = neoforge_prefix(mc);
+    let Some((prefix, suffix)) = neoforge_match(mc) else {
+        return Vec::new();
+    };
     let mut all: Vec<String> = maven_versions(xml)
         .into_iter()
         .filter(|v| v.starts_with(&prefix))
+        .filter(|v| match &suffix {
+            Some(s) => v.ends_with(s.as_str()),
+            None => !v.contains('+'),
+        })
         .collect();
     all.reverse();
     stable_first(all)
@@ -1005,7 +1028,7 @@ impl Desktop {
 mod tests {
     use super::*;
     #[test]
-    fn maven_parsing_and_prefixes() {
+    fn maven_parsing_and_forge_lists() {
         let xml = "<versions><version>1.20.1-47.4.9</version><version>1.20.1-47.4.10</version><version>1.21-51.0.1</version></versions>";
         assert_eq!(maven_versions(xml).len(), 3);
         let promos = serde_json::json!({"promos": {"1.20.1-recommended": "47.4.9", "1.20.1-latest": "47.4.10"}});
@@ -1014,18 +1037,68 @@ mod tests {
             vec!["47.4.9", "47.4.10"]
         );
         assert!(forge_list(xml, &promos, "1.19").is_empty());
-        assert_eq!(neoforge_prefix("1.21.1"), "21.1.");
-        assert_eq!(neoforge_prefix("1.21"), "21.0.");
-        assert_eq!(neoforge_prefix("1.20.4"), "20.4.");
     }
     #[test]
-    fn neoforge_prefers_stable_newest_first() {
-        let xml = "<v><version>21.1.1</version><version>21.1.2</version><version>21.1.3-beta</version><version>21.0.5</version></v>";
+    fn neoforge_mapping_follows_documented_scheme() {
+        let m = |s| neoforge_match(s);
+        assert_eq!(m("1.21.1"), Some(("21.1.".into(), None)));
+        assert_eq!(m("1.21"), Some(("21.0.".into(), None)));
+        assert_eq!(m("1.21.11"), Some(("21.11.".into(), None)));
+        assert_eq!(m("26.1"), Some(("26.1.0.".into(), None)));
+        assert_eq!(m("26.1.2"), Some(("26.1.2.".into(), None)));
+        assert_eq!(m("26.3"), Some(("26.3.0.".into(), None)));
+        assert_eq!(
+            m("26.1-snapshot-3"),
+            Some(("26.1.0.".into(), Some("+snapshot-3".into())))
+        );
+        assert_eq!(
+            m("26.1-pre-3"),
+            Some(("26.1.0.".into(), Some("+pre-3".into())))
+        );
+        assert_eq!(m("24w14a"), None);
+        assert_eq!(m("garbage"), None);
+    }
+    #[test]
+    fn neoforge_lists_use_real_version_shapes() {
+        let xml = "<v><version>21.1.1</version><version>21.1.2</version><version>21.1.3-beta</version><version>21.0.5</version><version>26.1.0.0-alpha.3+snapshot-1</version><version>26.1.0.1-beta</version><version>26.1.0.8-beta</version><version>26.1.2.4</version><version>26.3.0.119</version></v>";
         assert_eq!(
             neoforge_list(xml, "1.21.1"),
             vec!["21.1.2", "21.1.1", "21.1.3-beta"]
         );
+        assert_eq!(
+            neoforge_list(xml, "26.1"),
+            vec!["26.1.0.8-beta", "26.1.0.1-beta"]
+        );
+        assert_eq!(neoforge_list(xml, "26.1.2"), vec!["26.1.2.4"]);
+        assert_eq!(neoforge_list(xml, "26.3"), vec!["26.3.0.119"]);
+        assert_eq!(
+            neoforge_list(xml, "26.1-snapshot-1"),
+            vec!["26.1.0.0-alpha.3+snapshot-1"]
+        );
+        assert!(neoforge_list(xml, "26.1-snapshot-2").is_empty());
         assert!(neoforge_list(xml, "1.19").is_empty());
+        assert!(neoforge_list(xml, "24w14a").is_empty());
+    }
+    /// Real network check, bounded to one metadata request. Run with --ignored.
+    #[test]
+    #[ignore]
+    fn live_neoforge_metadata_matches_documented_scheme() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let xml = rt.block_on(async {
+            let c = client().unwrap();
+            get_text(
+                &c,
+                "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml",
+            )
+            .await
+            .unwrap()
+        });
+        assert!(!neoforge_list(&xml, "1.21.1").is_empty());
+        assert!(!neoforge_list(&xml, "26.3").is_empty());
+        assert!(neoforge_list(&xml, "1.19.4").is_empty());
     }
     #[test]
     fn meta_lists_put_stable_first() {
