@@ -16,6 +16,8 @@ pub(crate) struct Transaction {
     executable: PathBuf,
     old_pid: u32,
     directory: bool,
+    #[serde(default)]
+    expected_target_version: Option<String>,
 }
 pub(crate) fn private_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -61,7 +63,7 @@ fn replace(from: &Path, to: &Path) -> Result<()> {
     }
     copy_tree(from, to)
 }
-pub(crate) fn prepare(config: &Path, root: &Path) -> Result<PathBuf> {
+pub(crate) fn prepare(config: &Path, root: &Path, target_version: &str) -> Result<PathBuf> {
     use velopack::locator::{auto_locate_app_manifest, LocationContext};
     let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
     #[cfg(target_os = "linux")]
@@ -128,6 +130,7 @@ pub(crate) fn prepare(config: &Path, root: &Path) -> Result<PathBuf> {
         backup: backup.clone(),
         executable,
         old_pid: std::process::id(),
+        expected_target_version: Some(target_version.to_owned()),
     };
     let path = backup.join("transaction.json");
     fs::write(&path, serde_json::to_vec(&tx)?)?;
@@ -240,7 +243,7 @@ fn watch_for(path: &Path, timeout: Duration, restart: bool) -> Result<()> {
     }
     let deadline = Instant::now() + timeout;
     loop {
-        if tx.backup.join("healthy").exists() || tx.backup.join("cancelled").exists() {
+        if health_acknowledged(&tx) || tx.backup.join("cancelled").exists() {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -298,24 +301,49 @@ pub fn early_start() -> Result<bool> {
     }
     Ok(false)
 }
+// Empty legacy markers are not proof that the selected replacement started.
+fn health_acknowledged(tx: &Transaction) -> bool {
+    tx.expected_target_version
+        .as_deref()
+        .is_some_and(|expected| {
+            !expected.is_empty()
+                && fs::read(tx.backup.join("healthy"))
+                    .is_ok_and(|bytes| bytes == expected.as_bytes())
+        })
+}
+
+// running_version is the full, parsed version from the running app's Velopack
+// manifest, not the Rust crate version shared by different release packages.
+fn acknowledge_health(path: &Path, running_version: &str) -> Result<()> {
+    let tx: Transaction = serde_json::from_slice(&fs::read(path)?)?;
+    let expected = tx
+        .expected_target_version
+        .as_deref()
+        .context("Recovery transaction has no target version")?;
+    ensure!(
+        !expected.is_empty() && expected == running_version,
+        "Running launcher does not match recovery target"
+    );
+    fs::write(tx.backup.join("healthy"), running_version.as_bytes())?;
+    let _ = fs::remove_file(tx.config.join("previous-channel.json"));
+    let _ = fs::remove_file(tx.config.join("staged-update.json"));
+    Ok(())
+}
+
 /// Only acknowledge after GPUI has presented a frame and remained alive for 10 seconds.
 pub fn mark_healthy() {
+    use velopack::locator::{auto_locate_app_manifest, LocationContext};
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "--launcher-update-health") {
-        if let Some(path) = args
-            .get(2)
-            .and_then(|p| Path::new(p).parent())
-            .map(Path::to_path_buf)
-        {
+        if let Some(path) = args.get(2).map(PathBuf::from) {
+            // Capture the running installation's identity before the delay.
+            let Ok(locator) = auto_locate_app_manifest(LocationContext::FromCurrentExe) else {
+                return;
+            };
+            let version = locator.get_manifest_version_full_string();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(10));
-                let _ = fs::write(path.join("healthy"), b"");
-                if let Ok(bytes) = fs::read(path.join("transaction.json")) {
-                    if let Ok(tx) = serde_json::from_slice::<Transaction>(&bytes) {
-                        let _ = fs::remove_file(tx.config.join("previous-channel.json"));
-                        let _ = fs::remove_file(tx.config.join("staged-update.json"));
-                    }
-                }
+                let _ = acknowledge_health(&path, &version);
             });
         }
     }
@@ -352,6 +380,7 @@ mod tests {
             backup,
             executable: PathBuf::new(),
             old_pid: 0,
+            expected_target_version: Some("5.0.0-dev.4".into()),
             directory: true,
         };
         (d, tx)
@@ -447,6 +476,104 @@ mod tests {
         assert!(child.0.wait().unwrap().success());
     }
 
+    fn health_fixture(tx: &Transaction) -> PathBuf {
+        let path = tx.backup.join("transaction.json");
+        fs::write(&path, serde_json::to_vec(tx).unwrap()).unwrap();
+        fs::write(tx.config.join("staged-update.json"), b"receipt").unwrap();
+        fs::write(tx.config.join("previous-channel.json"), b"previous").unwrap();
+        path
+    }
+
+    #[test]
+    fn old_version_cannot_acknowledge_or_clear_update_receipts() {
+        let (_d, tx) = fixture();
+        let path = health_fixture(&tx);
+        assert!(acknowledge_health(&path, "5.0.0-dev.2").is_err());
+        assert!(!tx.backup.join("healthy").exists());
+        assert!(!health_acknowledged(&tx));
+        assert_eq!(
+            fs::read(tx.config.join("staged-update.json")).unwrap(),
+            b"receipt"
+        );
+        assert_eq!(
+            fs::read(tx.config.join("previous-channel.json")).unwrap(),
+            b"previous"
+        );
+    }
+
+    #[test]
+    fn matching_version_acknowledges_and_clears_update_receipts() {
+        let (_d, tx) = fixture();
+        let path = health_fixture(&tx);
+        acknowledge_health(&path, "5.0.0-dev.4").unwrap();
+        assert_eq!(fs::read(tx.backup.join("healthy")).unwrap(), b"5.0.0-dev.4");
+        assert!(health_acknowledged(&tx));
+        assert!(!tx.config.join("staged-update.json").exists());
+        assert!(!tx.config.join("previous-channel.json").exists());
+    }
+
+    #[test]
+    fn missing_or_malformed_target_cannot_acknowledge() {
+        for target in [None, Some(""), Some("not-a-version"), Some("5.0.0-dev.4 ")] {
+            let (_d, mut tx) = fixture();
+            tx.expected_target_version = target.map(str::to_owned);
+            let path = health_fixture(&tx);
+            assert!(acknowledge_health(&path, "5.0.0-dev.4").is_err());
+            assert!(!tx.backup.join("healthy").exists());
+            assert!(!health_acknowledged(&tx));
+            assert_eq!(
+                fs::read(tx.config.join("staged-update.json")).unwrap(),
+                b"receipt"
+            );
+            assert_eq!(
+                fs::read(tx.config.join("previous-channel.json")).unwrap(),
+                b"previous"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_transaction_deserializes_but_cannot_acknowledge() {
+        let (_d, tx) = fixture();
+        let path = health_fixture(&tx);
+        let mut legacy = serde_json::to_value(&tx).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("expected_target_version");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let restored: Transaction = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(restored.expected_target_version.is_none());
+        // Even a previously written marker cannot make a targetless transaction healthy.
+        fs::write(tx.backup.join("healthy"), b"5.0.0-dev.4").unwrap();
+        assert!(!health_acknowledged(&restored));
+        assert!(acknowledge_health(&path, "5.0.0-dev.4").is_err());
+        assert_eq!(
+            fs::read(tx.config.join("staged-update.json")).unwrap(),
+            b"receipt"
+        );
+        assert_eq!(
+            fs::read(tx.config.join("previous-channel.json")).unwrap(),
+            b"previous"
+        );
+    }
+
+    #[test]
+    fn stale_health_marker_does_not_suppress_recovery() {
+        for marker in [b"".as_slice(), b"5.0.0-dev.2".as_slice()] {
+            let (_d, mut tx) = fixture();
+            tx.old_pid = u32::MAX;
+            let path = health_fixture(&tx);
+            fs::write(tx.backup.join("healthy"), marker).unwrap();
+            assert!(!health_acknowledged(&tx));
+            assert!(acknowledge_health(&path, "5.0.0-dev.2").is_err());
+            assert!(!health_acknowledged(&tx));
+            watch_for(&path, Duration::ZERO, false).unwrap();
+            assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"old");
+            assert!(tx.config.join("update-paused").exists());
+        }
+    }
+
     #[test]
     fn watchdog_timeout_restores_binary_and_config() {
         let (_d, mut tx) = fixture();
@@ -460,7 +587,7 @@ mod tests {
     fn healthy_start_does_not_rollback() {
         let (_d, mut tx) = fixture();
         tx.old_pid = u32::MAX;
-        fs::write(tx.backup.join("healthy"), b"").unwrap();
+        fs::write(tx.backup.join("healthy"), b"5.0.0-dev.4").unwrap();
         let p = tx.backup.join("transaction.json");
         fs::write(&p, serde_json::to_vec(&tx).unwrap()).unwrap();
         watch_for(&p, Duration::ZERO, false).unwrap();

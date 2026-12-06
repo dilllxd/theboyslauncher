@@ -250,7 +250,7 @@ impl Updater {
             .open(self.recovery.join("download.lock"))?;
         lock.try_lock_exclusive()
             .context("Another launcher is updating")?;
-        let tx = recovery::prepare(&self.config, &self.recovery)?;
+        let tx = recovery::prepare(&self.config, &self.recovery, &asset.Version)?;
         recovery::start_guardian(&tx)?;
         if let Err(error) = manager.apply_updates_and_restart_with_args(
             &asset,
