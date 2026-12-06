@@ -31,3 +31,12 @@ Native packwiz resolution, default/optional filtering, SHA1/SHA256/SHA512/MD5/Mu
 The visible pack details/mod-name summary are an explicitly dated WinterPack manifest/index snapshot bundled for immediate display. Install/update resolves the live manifest again. Preview optional rows and library profiles are sample data, not a claim that these are all optional in the current pack. Real optional rows come from the installed metadata inventory.
 
 Microsoft browser sign-in, a full live modpack install, optional toggle through the real graphical app after such an install, live CurseForge, native Windows/macOS, and an actual Minecraft launch from this desktop remain unverified end to end. Remote catalog art downloads, a store version picker, account removal and launcher auto-updating are not implemented. The UI's update note says so.
+
+
+The integrated title bar uses a sidebar-aligned placeholder TBL mark and
+TheBoysLauncher wordmark, the current page breadcrumb, and small app-drawn line
+controls with rounded Stone hover surfaces. Close hover is muted red. The old
+workspace header strip is removed. Linux minimize, maximize, double-click restore
+and close were exercised under Xvfb/Openbox; the same editor-save/running-game
+close guard is shared with native window close. macOS keeps inset native traffic
+lights; native macOS and Windows behavior remains unverified.

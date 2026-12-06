@@ -1,6 +1,6 @@
 use crate::*;
 
-pub const HEIGHT: f32 = 34.;
+pub const HEIGHT: f32 = 44.;
 
 impl Desktop {
     pub fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -9,14 +9,6 @@ impl Desktop {
             .h_full()
             .flex()
             .items_center()
-            .gap_2()
-            .pl(px(
-                if cfg!(target_os = "macos") && !window.is_fullscreen() {
-                    82.
-                } else {
-                    14.
-                },
-            ))
             .when(cfg!(target_os = "windows"), |d| {
                 // Use native caption hit testing for drag, snap, and double-click.
                 d.window_control_area(WindowControlArea::Drag)
@@ -67,31 +59,89 @@ impl Desktop {
             })
             .child(
                 div()
-                    .size(px(18.))
-                    .rounded(px(4.))
-                    .bg(rgb(LIME))
-                    .text_color(rgb(BG))
-                    .text_xs()
-                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .w(px(208.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(rgb(0x191919))
+                    .border_r_1()
+                    .border_color(rgb(EDGE))
+                    .pl(px(
+                        if cfg!(target_os = "macos") && !window.is_fullscreen() {
+                            82.
+                        } else {
+                            16.
+                        },
+                    ))
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .child("b."),
+                    .gap_2()
+                    .when(!cfg!(target_os = "macos") || window.is_fullscreen(), |d| {
+                        d.child(
+                            div()
+                                .size(px(24.))
+                                .flex_shrink_0()
+                                .rounded(px(6.))
+                                .bg(rgb(PANEL))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(9.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("TBL"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(if cfg!(target_os = "macos") { 13. } else { 14. }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("TheBoysLauncher"),
+                    ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("The Boys Launcher"),
-            );
+            .child({
+                let gutter = if f32::from(window.viewport_size().width) < 1600. {
+                    32.
+                } else {
+                    48.
+                };
+                let mut crumb = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl(px(gutter))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(self.page.label());
+                let detail = if self.editing {
+                    Some("Pack settings".to_owned())
+                } else {
+                    self.detail
+                        .and_then(|i| self.packs.get(i))
+                        .map(|p| p.name().to_owned())
+                };
+                if let Some(detail) = detail {
+                    crumb = crumb
+                        .child(div().text_color(rgb(0x78716c)).child("/"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(TEXT))
+                                .child(detail),
+                        );
+                }
+                crumb
+            });
         let mut bar = div()
             .flex_shrink_0()
             .h(px(HEIGHT))
             .flex()
             .items_center()
-            .bg(rgb(0x232323))
-            .border_b_1()
-            .border_color(rgb(EDGE))
+            .bg(rgb(BG))
+            .pr_3()
+            .gap_1()
             .child(drag);
         if !cfg!(target_os = "macos") {
             for control in [
@@ -99,13 +149,10 @@ impl Desktop {
                 WindowControlArea::Max,
                 WindowControlArea::Close,
             ] {
-                let (id, hover, glyph) = match control {
-                    WindowControlArea::Min => ("minimize-window", 0x41403f, "−"),
-                    WindowControlArea::Max if window.is_maximized() => {
-                        ("restore-window", 0x41403f, "❐")
-                    }
-                    WindowControlArea::Max => ("maximize-window", 0x41403f, "□"),
-                    WindowControlArea::Close => ("close-window", 0xc42b1c, "×"),
+                let (id, hover) = match control {
+                    WindowControlArea::Min => ("minimize-window", 0x333130),
+                    WindowControlArea::Max => ("maximize-window", 0x333130),
+                    WindowControlArea::Close => ("close-window", 0x633c3b),
                     WindowControlArea::Drag => unreachable!(),
                 };
                 let invoke = cx.listener(move |app, _, window, cx| {
@@ -120,20 +167,19 @@ impl Desktop {
                 bar = bar.child(
                     div()
                         .id(id)
-                        .w(px(46.))
-                        .h_full()
+                        .w(px(30.))
+                        .h(px(28.))
+                        .rounded(px(7.))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(17.))
-                        .line_height(relative(1.))
-                        .hover(move |d| d.bg(rgb(hover)).text_color(rgb(0xffffff)))
+                        .hover(move |d| d.bg(rgb(hover)))
                         .active(move |d| {
                             d.bg(rgb(if control == WindowControlArea::Close {
-                                0xa62316
+                                0x754a48
                             } else {
-                                0x504f4e
+                                0x41403f
                             }))
                         })
                         .when(cfg!(target_os = "windows"), |d| {
@@ -141,12 +187,56 @@ impl Desktop {
                         })
                         // Windows handles these hitboxes natively, including WM_CLOSE.
                         .when(!cfg!(target_os = "windows"), |d| d.on_click(invoke))
-                        .child(glyph),
+                        .child(control_icon(control, window.is_maximized())),
                 );
             }
         }
         bar
     }
+}
+
+// Tiny app-drawn line icons, no platform font glyphs or OS-colored buttons.
+fn control_icon(control: WindowControlArea, maximized: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let x = bounds.origin.x;
+            let y = bounds.origin.y;
+            let mut p = PathBuilder::stroke(px(1.2));
+            let mut line = |points: &[(f32, f32)]| {
+                if let Some(&(a, b)) = points.first() {
+                    p.move_to(point(x + px(a), y + px(b)));
+                    for &(a, b) in &points[1..] {
+                        p.line_to(point(x + px(a), y + px(b)));
+                    }
+                }
+            };
+            match control {
+                WindowControlArea::Min => line(&[(4., 8.), (12., 8.)]),
+                WindowControlArea::Max if maximized => {
+                    line(&[(3., 7.), (7., 7.), (7., 3.)]);
+                    line(&[(13., 9.), (9., 9.), (9., 13.)]);
+                    line(&[(3., 13.), (7., 9.)]);
+                    line(&[(13., 3.), (9., 7.)]);
+                }
+                WindowControlArea::Max => {
+                    line(&[(9., 3.), (13., 3.), (13., 7.)]);
+                    line(&[(7., 13.), (3., 13.), (3., 9.)]);
+                    line(&[(9., 7.), (13., 3.)]);
+                    line(&[(7., 9.), (3., 13.)]);
+                }
+                WindowControlArea::Close => {
+                    line(&[(4., 4.), (12., 12.)]);
+                    line(&[(12., 4.), (4., 12.)]);
+                }
+                WindowControlArea::Drag => {}
+            }
+            if let Ok(path) = p.build() {
+                window.paint_path(path, rgb(TEXT));
+            }
+        },
+    )
+    .size(px(16.))
 }
 
 #[cfg(target_os = "macos")]

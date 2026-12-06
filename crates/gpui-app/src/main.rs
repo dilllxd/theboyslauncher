@@ -1213,7 +1213,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(1080.), px(720.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("The Boys Launcher".into()),
+                    title: Some("TheBoysLauncher".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(11.))),
                 }),

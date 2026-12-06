@@ -1817,32 +1817,6 @@ impl Desktop {
             )
             .child(
                 div()
-                    .h(px(72.))
-                    .flex_shrink_0()
-                    .px(px(layout.gutter))
-                    .border_b_1()
-                    .border_color(rgb(EDGE))
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(div().text_sm().text_color(rgb(MUTED)).child("Workspace"))
-                    .child(div().text_sm().text_color(rgb(0xb8b2ad)).child("/"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.page.label()),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(if self.preview { "Preview" } else { "Ready" }),
-                    ),
-            )
-            .child(
-                div()
                     .id("page-scroll")
                     .track_scroll(&self.page_scroll)
                     .flex_1()
@@ -1947,7 +1921,7 @@ impl Desktop {
         // Draw after the scroll content so the handle has this frame's measured extent.
         // This makes long, deliberately spacious pages visibly scrollable at 800px.
         let rail_height =
-            (f32::from(window.viewport_size().height) - 108. - titlebar::HEIGHT).max(1.);
+            (f32::from(window.viewport_size().height) - 36. - titlebar::HEIGHT).max(1.);
         let rail_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let measured = rail_bounds.clone();
         let click_bounds = rail_bounds.clone();
