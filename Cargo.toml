@@ -4,6 +4,7 @@ members = [
   "crates/shared",
   "crates/launcher-core",
   "crates/tui",
+  "crates/gpui-app",
   "crates/social-backend",
 ]
 resolver = "2"
@@ -43,4 +44,17 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+incremental = false
+
+[profile.gpui-release]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+incremental = false
+
+[profile.dev]
+debug = 0
 incremental = false

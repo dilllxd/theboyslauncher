@@ -1,0 +1,25 @@
+[package]
+name = "theboyslauncher-gpui"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tbl-desktop"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland", "font-kit"] }
+launcher-core = { path = "../launcher-core" }
+shared = { path = "../shared" }
+anyhow.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+serde_json.workspace = true
+async-channel = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+unicode-segmentation = "1"
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
