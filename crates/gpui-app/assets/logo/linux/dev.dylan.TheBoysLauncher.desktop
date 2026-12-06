@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TheBoysLauncher
+Comment=Minecraft modpack launcher
+Exec=tbl-desktop
+Icon=dev.dylan.TheBoysLauncher
+Terminal=false
+Categories=Game;
+StartupWMClass=dev.dylan.TheBoysLauncher
