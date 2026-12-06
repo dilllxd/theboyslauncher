@@ -141,6 +141,7 @@ struct Desktop {
     page: Page,
     profiles: Vec<ProfileSummary>,
     hits: Vec<DiscoverModpackSearchResult>,
+    discovery_origins: std::collections::HashMap<String, (String, String)>,
     settings: LauncherSettings,
     account: Option<String>,
     switcher: account_switcher::State,
@@ -323,6 +324,7 @@ impl Desktop {
             page,
             profiles: vec![],
             hits: vec![],
+            discovery_origins: Default::default(),
             settings,
             account: None,
             switcher: Default::default(),
@@ -573,6 +575,7 @@ impl Desktop {
                 self.settings = settings;
                 self.account = account;
             }
+            Message::DiscoveryOrigins(origins) => self.discovery_origins = origins,
             Message::Accounts(accounts) => self.switcher.accounts = accounts,
             Message::Search(hits) => {
                 self.hits = hits;

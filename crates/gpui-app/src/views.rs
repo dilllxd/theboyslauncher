@@ -1353,7 +1353,11 @@ impl Desktop {
                                         .map(|t| pill(t.clone())),
                                 ),
                             )
-                            .child(div().mt_2().w(px(200.)).child(self.store_cta(i, "featured-install", cx))),
+                            .child(div().mt_2().w(px(200.)).child(self.store_cta(
+                                i,
+                                "featured-install",
+                                cx,
+                            ))),
                     ),
             );
         } else {
@@ -1731,7 +1735,11 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(p.name()),
             )
-            .child(div().w(px(180.)).child(self.store_cta(index, "store-cta-top", cx)))
+            .child(
+                div()
+                    .w(px(180.))
+                    .child(self.store_cta(index, "store-cta-top", cx)),
+            )
     }
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
@@ -1760,35 +1768,41 @@ impl Desktop {
                             .child(muted(model::clean(&h.description)))
                             .child(muted(model::downloads(h.downloads))),
                     )
-                    .child(if let Some(profile) = external_installed_index(
-                        self.profiles.iter().map(|q| q.id.as_str()),
-                        &self.discovery_origins,
-                        &h.provider,
-                        &h.project_id,
-                    ) {
-                        div()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(self.play_button(SharedString::from(format!("external-play-{i}")), profile, cx))
+                    .child(
+                        if let Some(profile) = external_installed_index(
+                            self.profiles.iter().map(|q| q.id.as_str()),
+                            &self.discovery_origins,
+                            &h.provider,
+                            &h.project_id,
+                        ) {
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(self.play_button(
+                                    SharedString::from(format!("external-play-{i}")),
+                                    profile,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        } else {
+                            let hit = h.clone();
+                            self.click_button(
+                                SharedString::from(format!("external-install-{i}")),
+                                "Install",
+                                true,
+                                !self.busy && h.install_available,
+                                cx,
+                                move |app, w, cx| {
+                                    if app.modal.is_none() {
+                                        app.install_pending = Some(hit.clone());
+                                        app.modal = Some(Modal::Install);
+                                        w.focus(&app.root_focus);
+                                        cx.notify();
+                                    }
+                                },
+                            )
                             .into_any_element()
-                    } else {
-                        let hit = h.clone();
-                        self.click_button(
-                            SharedString::from(format!("external-install-{i}")),
-                            "Install",
-                            true,
-                            !self.busy && h.install_available,
-                            cx,
-                            move |app, w, cx| {
-                                if app.modal.is_none() {
-                                    app.install_pending = Some(hit.clone());
-                                    app.modal = Some(Modal::Install);
-                                    w.focus(&app.root_focus);
-                                    cx.notify();
-                                }
-                            },
-                        )
-                        .into_any_element()
-                    }),
+                        },
+                    ),
             );
         }
         page
@@ -2311,7 +2325,10 @@ mod layout_tests {
     fn external_origin_lookup_never_guesses_by_title() {
         let mut origins = std::collections::HashMap::new();
         origins.insert("a".to_string(), ("modrinth".to_string(), "p1".to_string()));
-        origins.insert("b".to_string(), ("curseforge".to_string(), "p1".to_string()));
+        origins.insert(
+            "b".to_string(),
+            ("curseforge".to_string(), "p1".to_string()),
+        );
         origins.insert("c".to_string(), ("modrinth".to_string(), "p2".to_string()));
         let ids = ["legacy", "a", "b", "c"];
         let find = |prov, proj| external_installed_index(ids.iter().copied(), &origins, prov, proj);
