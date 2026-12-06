@@ -1,5 +1,12 @@
 use super::*;
 
+fn settings_cards_row() -> Div {
+    let mut row = div().mt_8().flex().gap_8();
+    // Let the taller card size the row, including the dev-to-stable notice.
+    row.style().align_items = Some(AlignItems::Stretch);
+    row
+}
+
 fn muted(text: impl Into<SharedString>) -> Div {
     div()
         .text_sm()
@@ -1651,7 +1658,7 @@ impl Desktop {
                     .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Seasonal background")).child(muted("Little touches for every season and holiday.")))
                     .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"Automatic"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("These choices save immediately.")))
-            .child(div().mt_8().flex().gap_8().items_start()
+            .child(settings_cards_row()
                 .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game defaults"))
                     .child(field("Name for local play",&self.fields[0]))
@@ -2049,6 +2056,13 @@ impl PageLayout {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn settings_cards_stretch_to_the_same_row_height() {
+        let mut row = settings_cards_row();
+        assert_eq!(row.style().align_items, Some(AlignItems::Stretch));
+    }
+
     #[::core::prelude::v1::test]
     fn target_sizes_keep_breathing_room_and_bound_content() {
         let compact = PageLayout::for_width(1280.);
