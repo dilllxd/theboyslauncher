@@ -179,6 +179,7 @@ impl Desktop {
         let accent = self.pack_accent(pack_id);
         let effect = self.pack_effect(pack_id);
         let running = self.is_running(pack_id);
+        let signed_in = self.preview || self.account.is_some();
         let hover_accent = if running { 0xc96a6a } else { accent };
         let accent = if running { theme::PANEL } else { accent };
         let enabled = running || !self.busy;
@@ -237,8 +238,12 @@ impl Desktop {
                     if running {
                         app.act(Act::Stop, window, cx);
                     } else {
-                        app.start_burst(&click_id);
-                        app.act(Act::Play, window, cx);
+                        if signed_in {
+                            app.start_burst(&click_id);
+                            app.act(Act::Play, window, cx);
+                        } else {
+                            app.act(Act::Login, window, cx);
+                        }
                     }
                 }
             }))
@@ -248,13 +253,17 @@ impl Desktop {
                     if running {
                         app.act(Act::Stop, window, cx);
                     } else {
-                        app.start_burst(&keyboard_id);
-                        app.act(Act::Play, window, cx);
+                        if signed_in {
+                            app.start_burst(&keyboard_id);
+                            app.act(Act::Play, window, cx);
+                        } else {
+                            app.act(Act::Login, window, cx);
+                        }
                     }
                     cx.stop_propagation();
                 }
             }))
-            .child(if running { "Stop" } else { "Play" });
+            .child(if running { "Stop" } else if signed_in { "Play" } else { "Sign in to play" });
         if particles {
             let key = if let Some((_, _, nonce)) = burst {
                 format!("burst-{nonce}")
@@ -585,7 +594,7 @@ impl Desktop {
                     .gap_4()
                     .child(title("No packs installed"))
                     .child(muted(
-                        "Install a pack from TheBoys Store, or create your own.",
+                        "Install a pack from TheBoysStore, or create your own.",
                     ))
                     .child(self.button(
                         "library-empty-store",
@@ -647,7 +656,7 @@ impl Desktop {
                         .flex_1()
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
                             if source.is_some() {
-                                "TheBoys Store pack"
+                                "TheBoysStore pack"
                             } else {
                                 "Personal pack"
                             },
@@ -850,7 +859,7 @@ impl Desktop {
                 if self.advanced {
                     "Advanced · hide"
                 } else {
-                    "Advanced · Java and launch options"
+                    "Advanced · Java and game options"
                 },
                 Act::Advanced,
                 false,
@@ -861,8 +870,8 @@ impl Desktop {
             .justify_start(),
         );
         if self.advanced {
-            advanced=advanced.child(field("Java path · blank means automatic",&self.edit_fields[4]))
-                .child(field("Java arguments · separate with spaces",&self.edit_fields[5]))
+            advanced=advanced.child(field("Java location (leave empty for automatic)",&self.edit_fields[4]))
+                .child(field("Extra Java options (leave empty unless a guide told you)",&self.edit_fields[5]))
                 .child(muted("You usually won't need these. Java and safe garbage collection defaults are chosen for you."));
         }
         let mut danger = panel().p_5().flex().flex_col().gap_4().child(
@@ -1093,7 +1102,7 @@ impl Desktop {
                 .items_start()
                 .justify_between()
                 .gap_6()
-                .child(self.page_heading("TheBoys Store"))
+                .child(self.page_heading("TheBoysStore"))
                 .child(div().w(px(300.)).flex_shrink_0().child(self.search.clone())),
         );
         if available.len() > 1 {
@@ -1180,7 +1189,7 @@ impl Desktop {
                                 if p.featured() {
                                     "Featured"
                                 } else {
-                                    "TheBoys Store"
+                                    "TheBoysStore"
                                 },
                             ))),
                     )
@@ -1288,7 +1297,7 @@ impl Desktop {
                 .child(
                     self.button(
                         "catalog-reload",
-                        "Reload catalog",
+                        "Refresh store",
                         Act::Refresh,
                         false,
                         !self.busy,
@@ -1342,7 +1351,7 @@ impl Desktop {
                         p.entry
                             .description
                             .clone()
-                            .unwrap_or_else(|| "A Minecraft pack from TheBoys Store.".into()),
+                            .unwrap_or_else(|| "A Minecraft pack from TheBoysStore.".into()),
                     ),
             );
         if let Some(changelog) = &p.entry.changelog {
@@ -1513,7 +1522,7 @@ impl Desktop {
                     .items_center()
                     .gap_4()
                     .child(div().flex_1().child(title(p.name())).child(muted(format!(
-                        "By {} · TheBoys Store",
+                        "By {} · TheBoysStore",
                         p.entry.author.as_deref().unwrap_or("TheBoys")
                     ))))
                     .child(
@@ -1539,7 +1548,7 @@ impl Desktop {
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
         if self.hits.is_empty() {
-            return page.child(muted("Search this store to find packs. CurseForge requires its API key in your environment."));
+            return page.child(muted("Search this store to find packs."));
         }
         for (i, h) in self.hits.iter().enumerate() {
             page = page.child(
@@ -1618,7 +1627,7 @@ impl Desktop {
                     .child(muted(if self.account.is_some() {
                         "Microsoft account connected"
                     } else {
-                        "Sign in once to play with your Minecraft account."
+                        "Sign in with Microsoft to play. A Minecraft account is required."
                     })),
             )
             .child(self.button(
@@ -1660,9 +1669,7 @@ impl Desktop {
                 .unwrap_or_else(|_| "Unavailable".into())
         };
         div().flex().flex_col()
-            .child(div().flex().items_start().justify_between()
-                .child(self.page_heading("Settings"))
-                .child(self.button("settings-save","Save settings",Act::Save,true,!self.busy,cx)))
+            .child(self.page_heading("Settings"))
             .child(account)
             .child(panel().mt_6().p_6().flex().flex_col().gap_4()
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Appearance and motion"))
@@ -1675,24 +1682,19 @@ impl Desktop {
                 .child(div().text_xs().text_color(rgb(MUTED)).child("These choices save immediately.")))
             .child(settings_cards_row()
                 .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game defaults"))
-                    .child(field("Name for local play",&self.fields[0]))
-                    .child(field("Default memory (MB) · personal packs",&self.fields[1]))
-                    .child(field("Java path · blank means automatic",&self.fields[2]))
-                    .child(muted("Store packs choose memory automatically. Override it in Edit pack."))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game"))
+                    .child(muted("Memory and Java are chosen automatically for every pack. To change them for one pack, open Edit pack."))
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Game files"))
                         .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(data))
-                        .child(self.button("settings-data","Open launcher folder",Act::OpenData,false,true,cx))
-                        .child(self.button("settings-import","Run importer",Act::OpenImport,false,!self.busy,cx))
-                        .child(muted("Set THEBOYS_LAUNCHER_ROOT_DIR before opening the launcher to use a different folder."))))
+                        .child(self.button("settings-data","Open folder",Act::OpenData,false,true,cx))
+                        .child(self.button("settings-import","Run importer",Act::OpenImport,false,!self.busy,cx))))
                 .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Your Discover page"))
-                    .child(muted("TheBoys Store is always first. Add other stores only if you want them."))
-                    .child(field("TheBoys Store catalog",&self.catalog_field))
+                    .child(muted("TheBoysStore is always first. Add other stores only if you want them."))
                     .child(div().flex().items_center().justify_between().child(div().child("Modrinth")).child(self.button("toggle-modrinth",if self.preferences.modrinth{"On"}else{"Off"},Act::ToggleSource(true),self.preferences.modrinth,!self.busy,cx)))
                     .child(div().flex().items_center().justify_between().child(div().child("CurseForge")).child(self.button("toggle-cf",if self.preferences.curseforge{"On"}else{"Off"},Act::ToggleSource(false),self.preferences.curseforge,!self.busy,cx)))
-                    .child(muted("CurseForge needs CURSEFORGE_API_KEY. Provider toggles save immediately.").w_full())
+                    .child(muted("Provider toggles save immediately.").w_full())
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
 
@@ -1707,7 +1709,6 @@ impl Desktop {
                                     .child(self.button("cancel-stable", "Keep dev", Act::CancelStable, false, true, cx))
                                     .child(self.button("confirm-stable", "Switch to stable", Act::ConfirmStable, true, !self.update_state.working, cx)))
                         ))
-                        .child(self.button("uninstall-launcher","Uninstall launcher…",Act::Uninstall,false,!self.active(),cx))
                         .when(self.update_state.ready,|d|d.child(self.button("settings-update","Restart to update",Act::RestartUpdate,true,!self.active(),cx))))))
     }
     fn move_page_scroll(&self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
