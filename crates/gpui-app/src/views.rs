@@ -549,11 +549,8 @@ impl Desktop {
             )
             .child(self.library_search.clone())
             .child(
-                div()
-                    .id("library-list-scroll")
-                    .max_h(px(560.))
-                    .overflow_y_scroll()
-                    .child(list),
+                // No inner scroller: the page is the only scroll surface here.
+                div().id("library-list").child(list),
             );
         let Some(p) = self.profiles.get(self.selected) else {
             return page.child(
@@ -993,13 +990,7 @@ impl Desktop {
                     ),
             )
             .child(muted("Changes apply when the game is closed."))
-            .child(
-                div()
-                    .id("optional-mod-list")
-                    .max_h(px(430.))
-                    .overflow_y_scroll()
-                    .child(mods),
-            );
+            .child(div().id("optional-mod-list").child(mods));
         if self.mods_loading {
             mod_panel = mod_panel.child(muted("Reading mods…"));
         }
@@ -1731,6 +1722,7 @@ impl Desktop {
             });
         }
         let layout = PageLayout::for_width(f32::from(window.viewport_size().width));
+        let importing = self.page == Page::Library && !self.editing && self.import.is_some();
         let content = match self.page {
             Page::Home => self.home_v2(cx),
             Page::Library => self.library_v2(cx),
@@ -1864,19 +1856,25 @@ impl Desktop {
                     .track_scroll(&self.page_scroll)
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .when(!importing, |d| d.overflow_y_scroll())
                     .px(px(layout.gutter))
                     .child(
-                        div().w_full().flex().justify_center().child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .max_w(px(layout.max_width))
-                                .flex_shrink_0()
-                                .pt_8()
-                                .pb_12()
-                                .child(content.w_full().min_w_0()),
-                        ),
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .when(importing, |d| d.h_full())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .max_w(px(layout.max_width))
+                                    .pt_8()
+                                    .pb_12()
+                                    .when(importing, |d| d.h_full().min_h_0().flex().flex_col())
+                                    .when(!importing, |d| d.flex_shrink_0())
+                                    .child(content.w_full().min_w_0()),
+                            ),
                     ),
             )
             .child(

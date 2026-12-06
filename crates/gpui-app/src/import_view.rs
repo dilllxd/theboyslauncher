@@ -154,7 +154,7 @@ impl Desktop {
     pub(super) fn import_v2(&self, cx: &mut Context<Self>) -> Div {
         let s = self.import.as_ref().expect("import state");
         let busy = matches!(s.stage, Stage::Checking | Stage::Running);
-        let mut page = div().flex_shrink_0().flex().flex_col().gap_6().child(
+        let mut page = div().flex_1().min_h_0().flex().flex_col().gap_6().child(
             div().flex().items_start().gap_6()
                 .child(self.button("import-close", if s.stage == Stage::Done { "Done" } else { "Not now" }, Act::ImportClose, false, !busy, cx))
                 .child(heading(
@@ -175,10 +175,19 @@ impl Desktop {
         let safe = panel().px_5().py_4().flex().items_center().gap_4().bg(rgb(SELECT))
             .child(chip("Copy only"))
             .child(div().flex_1().child(muted("Your original files are never changed or moved. Moving and linking are turned off because they could break the other launcher.")));
-        page = page.child(safe);
+        page = page.child(safe.flex_shrink_0());
+        // Only the choose list scrolls inside a fixed frame; other stages scroll as one block.
+        let scroll_body = |c: Div| {
+            div()
+                .id("import-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(c)
+        };
         match s.stage {
             Stage::Choose | Stage::Checking => page = page.child(self.import_choose(s, cx)),
-            Stage::Preview => page = page.child(self.import_preview(s, cx)),
+            Stage::Preview => page = page.child(scroll_body(self.import_preview(s, cx))),
             Stage::Running => {
                 let pct = self.progress.unwrap_or(0) as f32;
                 page = page.child(
@@ -254,7 +263,7 @@ impl Desktop {
         for (i, r) in s.rows.iter().enumerate() {
             let c = &r.src;
             let meta = [
-                c.game_version.clone(),
+                c.game_version.clone().or_else(|| c.version_label.clone()),
                 c.loader.as_ref().map(|l| model::loader(l).to_string()),
             ]
             .into_iter()
@@ -311,7 +320,7 @@ impl Desktop {
                                     .text_xs()
                                     .text_color(rgb(MUTED))
                                     .truncate()
-                                    .child(c.path.clone()),
+                                    .child(crate::path_display::display(&c.path)),
                             ),
                     )
                     .child(chip(iu::launcher_name(&c.format)))
@@ -333,6 +342,8 @@ impl Desktop {
         }
         let n = s.selected().len();
         panel()
+            .flex_1()
+            .min_h_0()
             .p_5()
             .flex()
             .flex_col()
@@ -340,6 +351,7 @@ impl Desktop {
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_3()
                     .child(
@@ -372,13 +384,15 @@ impl Desktop {
             .child(
                 div()
                     .id("import-list")
-                    .max_h(px(520.))
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .child(list),
             )
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_4()
                     .pt_2()
