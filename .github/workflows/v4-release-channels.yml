@@ -73,7 +73,8 @@ jobs:
         run: cargo test --locked --profile gpui-release -p theboyslauncher-gpui --bin tbl-desktop -- --test-threads=1
       - name: Official launcher import regression tests
         if: inputs.verify_only
-        run: cargo test --locked --profile gpui-release -p launcher-core --lib imports:: -- --test-threads=1
+        run: |
+          cargo test --locked --profile gpui-release -p launcher-core --lib imports:: -- --test-threads=1
       - name: Minecraft year version regression tests
         if: inputs.verify_only
         run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
