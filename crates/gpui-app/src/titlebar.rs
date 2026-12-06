@@ -11,7 +11,10 @@ impl Desktop {
             .items_center()
             .when(cfg!(target_os = "windows"), |d| {
                 // Use native caption hit testing for drag, snap, and double-click.
-                d.window_control_area(WindowControlArea::Drag)
+                // occlude() keeps the focusable root out of this hit test. Otherwise the
+                // root's focus-on-mouse-down calls prevent_default(), and GPUI's WM_NCLBUTTONDOWN
+                // path then returns 0, swallowing the native HTCAPTION move/double-click.
+                d.window_control_area(WindowControlArea::Drag).occlude()
             })
             .when(!cfg!(target_os = "windows"), |d| {
                 #[cfg(target_os = "macos")]
@@ -177,7 +180,7 @@ impl Desktop {
                             }))
                         })
                         .when(cfg!(target_os = "windows"), |d| {
-                            d.window_control_area(control)
+                            d.window_control_area(control).occlude()
                         })
                         // Windows handles these hitboxes natively, including WM_CLOSE.
                         .when(!cfg!(target_os = "windows"), |d| d.on_click(invoke))
