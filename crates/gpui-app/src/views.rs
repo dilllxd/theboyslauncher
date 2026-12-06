@@ -105,7 +105,7 @@ impl Desktop {
             .child(title(heading.to_owned()))
             .child(muted(description.to_owned()))
     }
-    fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
+    pub(super) fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
         div()
             .w_full()
             .min_w_0()
@@ -385,6 +385,9 @@ impl Desktop {
         if self.editing {
             return self.editor_v2(cx);
         }
+        if self.import.is_some() {
+            return self.import_v2(cx);
+        }
         let query = self.library_search.read(cx).content.to_lowercase();
         let mut list = div().flex().flex_col().gap_2();
         let mut matched = 0;
@@ -459,14 +462,13 @@ impl Desktop {
                     "Your library",
                     "Installed here. Make every pack your own.",
                 ))
-                .child(self.button(
-                    "library-new",
-                    "Create a pack",
-                    Act::New,
-                    true,
-                    !self.busy,
-                    cx,
-                )),
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(self.button("library-import", "Import packs", Act::OpenImport, false, !self.busy, cx))
+                        .child(self.button("library-new", "Create a pack", Act::New, true, !self.busy, cx)),
+                ),
         );
         let pack_list = panel()
             .w(px(280.))

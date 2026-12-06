@@ -33,8 +33,13 @@ pub enum Command {
     Create(CreateProfileRequest),
     Settings(LauncherSettings),
     Login,
+    ImportScan,
+    ImportCheck(Vec<launcher_core::imports::ImportSource>),
+    ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
+    ImportFound(Vec<launcher_core::imports::ImportSource>),
+    ImportPlans(crate::import_ui::Plans),
     Catalog(Vec<crate::store::Pack>, String),
     Progress(String, Option<u8>),
     AuthUrl(String),
@@ -233,6 +238,64 @@ impl Service {
                 self.ensure_stopped(&p)?;
                 crate::library::set_icon(&id, &path)?;
                 Ok("Pack artwork saved".into())
+            }
+            Command::ImportScan => {
+                let roots = crate::import_ui::default_roots();
+                let found = tokio::task::spawn_blocking(move || launcher_core::imports::scan_sources_in_roots(roots)).await??;
+                self.send(Message::ImportFound(found))?;
+                Ok("Looked for other launchers".into())
+            }
+            Command::ImportCheck(list) => {
+                let dirs = core::prepare_launcher_directories()?;
+                let plans = tokio::task::spawn_blocking(move || {
+                    let mut used_ids: std::collections::HashSet<String> = core::load_profiles()
+                        .map(|p| p.into_iter().map(|p| p.id).collect())
+                        .unwrap_or_default();
+                    let mut used_dirs: std::collections::HashSet<String> = Default::default();
+                    let mut out = Vec::new();
+                    for source in list {
+                        let base = source.name.clone();
+                        let mut n = 1u32;
+                        let r = loop {
+                            let name = crate::import_ui::numbered_name(&base, n);
+                            let r = launcher_core::imports::plan_import(
+                                launcher_core::imports::FullImportRequest { source: source.clone(), name: name.clone(), mode: launcher_core::imports::ImportMode::Copy },
+                                &dirs,
+                            )
+                            .map_err(|e| format!("{e:#}"));
+                            match &r {
+                                Ok(p) if (used_ids.contains(&p.profile.id) || used_dirs.contains(&p.destination_path)) && n < 50 => n += 1,
+                                Ok(p) => {
+                                    used_ids.insert(p.profile.id.clone());
+                                    used_dirs.insert(p.destination_path.clone());
+                                    break (name, r);
+                                }
+                                Err(_) => break (name, r),
+                            }
+                        };
+                        out.push(r);
+                    }
+                    out
+                })
+                .await?;
+                self.send(Message::ImportPlans(plans))?;
+                Ok("Checked. Nothing was copied yet".into())
+            }
+            Command::ImportRun(plans) => {
+                let dirs = core::prepare_launcher_directories()?;
+                let n = plans.len();
+                for (i, plan) in plans.into_iter().enumerate() {
+                    let name = plan.profile.name.clone();
+                    self.note(format!("Copying {name} ({} of {n})", i + 1), Some((i * 100 / n) as u8));
+                    let report = launcher_core::imports::execute_import(&plan, &dirs)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{name} could not be imported: {e:#}"))?;
+                    // The engine only copies files. Register the pack after the copy fully succeeded.
+                    core::persist_installed_pack_profile(report.profile)
+                        .map_err(|e| anyhow::anyhow!("{name} was copied but could not be added to the library: {e:#}"))?;
+                }
+                self.snapshot()?;
+                Ok(format!("Imported {n} pack{}. Your originals were not touched", if n == 1 { "" } else { "s" }))
             }
             Command::Refresh => {
                 self.snapshot()?;
