@@ -77,17 +77,11 @@ impl Desktop {
                     .gap_2()
                     .when(!cfg!(target_os = "macos") || window.is_fullscreen(), |d| {
                         d.child(
-                            div()
-                                .size(px(24.))
-                                .flex_shrink_0()
-                                .rounded(px(6.))
-                                .bg(rgb(PANEL))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(9.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("TBL"),
+                            img(self.app_mark.clone())
+                                .w(px(32.))
+                                .h(px(28.))
+                                .object_fit(ObjectFit::Contain)
+                                .flex_shrink_0(),
                         )
                     })
                     .child(

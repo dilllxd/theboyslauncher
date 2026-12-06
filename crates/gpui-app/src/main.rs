@@ -1,3 +1,4 @@
+mod branding;
 mod editor;
 mod effects;
 mod input;
@@ -123,6 +124,7 @@ struct Desktop {
     machine: ram::Machine,
     catalog_field: Entity<TextInput>,
     illustrations: [Arc<Image>; 2],
+    app_mark: Arc<Image>,
     icons: std::collections::HashMap<String, std::path::PathBuf>,
     store_pending: Option<(store::Pack, bool)>,
 
@@ -279,6 +281,10 @@ impl Desktop {
                 ram::Machine::detect()
             },
             catalog_field,
+            app_mark: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                branding::SMALL_PNG.to_vec(),
+            )),
             illustrations: [
                 Arc::new(Image::from_bytes(
                     ImageFormat::Jpeg,
@@ -1211,6 +1217,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some(branding::APP_ID.into()),
                 window_min_size: Some(size(px(1080.), px(720.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("TheBoysLauncher".into()),
@@ -1221,6 +1228,9 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
+                if let Err(error) = branding::set_native_icon(window) {
+                    eprintln!("Could not set app icon: {error:#}");
+                }
                 let view = cx.new(|cx| Desktop::new(runtime, started, cx));
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
