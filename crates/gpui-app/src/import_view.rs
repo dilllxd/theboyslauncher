@@ -172,7 +172,7 @@ impl Desktop {
                     },
                 )),
         );
-        let safe = panel().px_5().py_4().flex().items_center().gap_4().bg(rgb(0x202821))
+        let safe = panel().px_5().py_4().flex().items_center().gap_4().bg(rgb(SELECT))
             .child(chip("Copy only"))
             .child(div().flex_1().child(muted("Your original files are never changed or moved. Moving and linking are turned off because they could break the other launcher.")));
         page = page.child(safe);
@@ -276,7 +276,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_4()
-                    .border_color(rgb(if r.checked { 0x607c48 } else { PANEL }))
+                    .border_color(rgb(if r.checked { LIME } else { PANEL }))
                     .bg(rgb(if r.checked { SELECT } else { PANEL }))
                     .focus(|d| d.border_color(rgb(LIME)))
                     .when(!checking, |d| {
