@@ -59,6 +59,8 @@ enum Act {
     Danger,
     ShowRequired,
     UpdateChannel,
+    ConfirmStable,
+    CancelStable,
     Uninstall,
     ToggleRemoveSettings,
     ConfirmUninstall,
@@ -107,6 +109,7 @@ struct Desktop {
     remove_settings: bool,
     updater: Option<launcher_update::Updater>,
     update_state: launcher_update::State,
+    confirm_stable: bool,
     root_focus: FocusHandle,
     memory_focus: FocusHandle,
     page_scroll: ScrollHandle,
@@ -277,6 +280,7 @@ impl Desktop {
             remove_settings: false,
             updater,
             update_state,
+            confirm_stable: false,
             root_focus: cx.focus_handle(),
             memory_focus: cx.focus_handle().tab_stop(true),
             page_scroll: ScrollHandle::new(),
@@ -724,8 +728,19 @@ impl Desktop {
                     }
                 }
             }
-            Act::UpdateChannel => {
-                let next = if self.update_state.channel == launcher_update::Channel::Stable {
+            Act::CancelStable => self.confirm_stable = false,
+            Act::UpdateChannel | Act::ConfirmStable => {
+                if matches!(action, Act::UpdateChannel)
+                    && self.update_state.channel == launcher_update::Channel::Dev
+                {
+                    self.confirm_stable = true;
+                    cx.notify();
+                    return;
+                }
+                self.confirm_stable = false;
+                let next = if matches!(action, Act::ConfirmStable) {
+                    launcher_update::Channel::Stable
+                } else if self.update_state.channel == launcher_update::Channel::Stable {
                     launcher_update::Channel::Dev
                 } else {
                     launcher_update::Channel::Stable

@@ -1675,8 +1675,16 @@ impl Desktop {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
 
                         .child(muted(self.update_state.text.clone()))
-                        .child(self.button("update-channel",if self.update_state.channel==launcher_update::Channel::Dev {"Get early updates (dev) · On"}else{"Get early updates (dev) · Off"},Act::UpdateChannel,false,!self.update_state.working,cx))
-                        .child(muted("Downloads quietly. Restarts only when you are not playing. Switching off dev can install an older stable version."))
+                        .child(self.button("update-channel",if self.update_state.channel==launcher_update::Channel::Dev {"Get early updates (dev) · On"}else{"Get early updates (dev) · Off"},Act::UpdateChannel,false,!self.update_state.working && !self.confirm_stable,cx))
+                        .child(muted("Updates download in the background and install next time you open the launcher."))
+                        .when(self.confirm_stable, |d| d.child(
+                            div().p_4().bg(rgb(SELECT)).border_1().border_color(rgb(EDGE)).rounded_lg().flex().flex_col().gap_3()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Switch to stable?"))
+                                .child(muted("This can install an older version of the launcher."))
+                                .child(div().flex().gap_3()
+                                    .child(self.button("cancel-stable", "Keep dev", Act::CancelStable, false, true, cx))
+                                    .child(self.button("confirm-stable", "Switch to stable", Act::ConfirmStable, true, !self.update_state.working, cx)))
+                        ))
                         .child(self.button("uninstall-launcher","Uninstall launcher…",Act::Uninstall,false,!self.active(),cx))
                         .when(self.update_state.ready,|d|d.child(self.button("settings-update","Restart to update",Act::RestartUpdate,true,!self.active(),cx))))))
     }
