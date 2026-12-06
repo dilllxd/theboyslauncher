@@ -2,7 +2,8 @@ import os, subprocess, selectors, time, json, statistics, signal
 from pathlib import Path
 binary=Path.home()/'theboyslauncher-gpui/target/gpui-release/tbl-desktop'
 env=dict(os.environ,DISPLAY=':88',XDG_RUNTIME_DIR='/tmp/tbl-gpui-runtime',VK_ICD_FILENAMES='/usr/share/vulkan/icd.d/lvp_icd.json')
-subprocess.run(['pkill','-TERM','-x','tbl-desktop'],check=False)
+if subprocess.run(['pgrep','-x','tbl-desktop'],stdout=subprocess.DEVNULL).returncode == 0:
+    raise RuntimeError('Close any existing desktop launcher before measuring')
 runs=[]
 for i in range(5):
     started=time.perf_counter()
