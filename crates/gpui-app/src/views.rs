@@ -1744,53 +1744,8 @@ impl Desktop {
                 .border_color(rgb(EDGE))
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .h(px(96.))
-                        .px_6()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .size(px(32.))
-                                .rounded_md()
-                                .bg(rgb(LIME))
-                                .text_color(rgb(BG))
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child("b."),
-                        )
-                        .child(
-                            div()
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::BOLD)
-                                        .child("theboys"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child("Minecraft launcher"),
-                                ),
-                        ),
-                )
-                .child(div().px_3().child(nav))
+                .child(div().px_3().pt_4().child(nav))
                 .child(div().flex_1())
-                .child(
-                    div().px_3().mb_3().child(
-                        self.button("app-quit", "Close launcher", Act::Quit, false, true, cx)
-                            .w_full()
-                            .justify_start()
-                            .text_xs()
-                            .h(px(34.)),
-                    ),
-                )
                 .child(
                     div()
                         .px_5()
@@ -1935,7 +1890,7 @@ impl Desktop {
                             .map(|p| div().text_color(rgb(LIME)).child(format!("{p}%"))),
                     ),
             );
-        let mut root = div()
+        let root = div()
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
@@ -1943,6 +1898,7 @@ impl Desktop {
             .text_size(px(14.))
             .line_height(relative(1.5))
             .flex()
+            .flex_col()
             .relative()
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
@@ -1987,11 +1943,11 @@ impl Desktop {
                     }
                 }
             }))
-            .child(sidebar)
-            .child(workspace);
+            .child(self.titlebar(window, cx));
         // Draw after the scroll content so the handle has this frame's measured extent.
         // This makes long, deliberately spacious pages visibly scrollable at 800px.
-        let rail_height = (f32::from(window.viewport_size().height) - 108.).max(1.);
+        let rail_height =
+            (f32::from(window.viewport_size().height) - 108. - titlebar::HEIGHT).max(1.);
         let rail_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let measured = rail_bounds.clone();
         let click_bounds = rail_bounds.clone();
@@ -2048,11 +2004,20 @@ impl Desktop {
                 )
                 .size_full(),
             );
-        root = root.child(rail);
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .flex()
+            .child(sidebar)
+            .child(workspace)
+            .child(rail);
         if self.modal.is_some() {
-            root = root.child(self.modal_view(cx));
+            body = body.child(self.modal_view(cx));
         }
-        root.into_any_element()
+        root.child(body)
+            .children(titlebar::resize_handles(window))
+            .into_any_element()
     }
 }
 

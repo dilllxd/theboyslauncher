@@ -10,6 +10,7 @@ mod ram;
 mod service;
 mod store;
 mod theme;
+mod titlebar;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
@@ -106,6 +107,7 @@ struct Desktop {
     modal: Option<Modal>,
     install_pending: Option<DiscoverModpackSearchResult>,
     preview: bool,
+    title_drag_origin: Option<Point<Pixels>>,
     preferences: store::Preferences,
     packs: Vec<store::Pack>,
     catalog_status: String,
@@ -246,6 +248,7 @@ impl Desktop {
             modal: None,
             install_pending: None,
             preview,
+            title_drag_origin: None,
             preferences,
             packs,
             catalog_status: if preview {
@@ -504,6 +507,21 @@ impl Desktop {
     fn active(&self) -> bool {
         self.busy || self.profiles.iter().any(|p| self.is_running(&p.id))
     }
+    fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editor_dirty(cx) {
+            self.flush_editor(cx);
+            cx.notify();
+            false
+        } else if self.active() {
+            self.modal = Some(Modal::Quit);
+            window.focus(&self.root_focus);
+            cx.notify();
+            false
+        } else {
+            true
+        }
+    }
+
     fn act(&mut self, action: Act, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_some()
             && !matches!(
@@ -511,6 +529,7 @@ impl Desktop {
                 Act::Close
                     | Act::Create
                     | Act::ConfirmInstall
+                    | Act::Quit
                     | Act::ConfirmQuit
                     | Act::ConfirmDelete
                     | Act::ConfirmStore
@@ -522,7 +541,7 @@ impl Desktop {
         if self.editor_dirty(cx)
             && matches!(
                 action,
-                Act::Page(_) | Act::OpenProfile(_) | Act::Select(_) | Act::Back | Act::Quit
+                Act::Page(_) | Act::OpenProfile(_) | Act::Select(_) | Act::Back
             )
         {
             self.flush_editor(cx);
@@ -868,10 +887,7 @@ impl Desktop {
                 self.install_pending = None;
             }
             Act::Quit => {
-                if self.active() {
-                    self.modal = Some(Modal::Quit);
-                    window.focus(&self.root_focus);
-                } else {
+                if self.allow_window_close(window, cx) {
                     cx.quit();
                 }
             }
@@ -1198,29 +1214,18 @@ fn main() {
                 window_min_size: Some(size(px(1080.), px(720.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("The Boys Launcher".into()),
-                    ..Default::default()
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(11.))),
                 }),
+                window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
             },
             move |window, cx| {
                 let view = cx.new(|cx| Desktop::new(runtime, started, cx));
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
-                    weak.update(cx, |app, cx| {
-                        if app.editor_dirty(cx) {
-                            app.flush_editor(cx);
-                            cx.notify();
-                            false
-                        } else if app.active() {
-                            app.modal = Some(Modal::Quit);
-                            window.focus(&app.root_focus);
-                            cx.notify();
-                            false
-                        } else {
-                            true
-                        }
-                    })
-                    .unwrap_or(true)
+                    weak.update(cx, |app, cx| app.allow_window_close(window, cx))
+                        .unwrap_or(true)
                 });
                 view
             },
