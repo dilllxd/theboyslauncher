@@ -83,6 +83,7 @@ enum Act {
     Play,
     Prepare,
     Stop,
+    ConfirmStop,
     Refresh,
     New,
     Create,
@@ -99,6 +100,7 @@ enum Modal {
     New,
     Install,
     Quit,
+    StopGame,
     Delete,
     Store,
     Uninstall,
@@ -835,6 +837,12 @@ impl Desktop {
                 }
             }
             Act::Stop => {
+                if self.is_running(self.profiles.get(self.selected).map(|p| p.id.as_str()).unwrap_or("")) {
+                    self.modal = Some(Modal::StopGame);
+                }
+            }
+            Act::ConfirmStop => {
+                self.modal = None;
                 if self.preview {
                     return;
                 }
@@ -1420,6 +1428,7 @@ impl Desktop {
             Modal::New => ("Create a Minecraft world".to_owned(), "A fresh start. Leave the version blank for the latest release.", "Create world", Act::Create),
             Modal::Install => (format!("Install {}?", self.install_pending.as_ref().map(|h|model::clean(&h.title)).unwrap_or_default()), "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.", "Install pack", Act::ConfirmInstall),
             Modal::Store => (format!("{} {}?",if self.store_pending.as_ref().is_some_and(|(_,u)|*u) {"Update"}else{"Install"},self.store_pending.as_ref().map(|(p,_)|p.name()).unwrap_or_default()),"Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.","Continue",Act::ConfirmStore),
+            Modal::StopGame => ("Stop Minecraft?".into(), "Unsaved progress may be lost.", "Stop Minecraft", Act::ConfirmStop),
             Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
             Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds and Minecraft files will stay. Keep launcher settings too, unless you choose to remove them below.","Uninstall",Act::ConfirmUninstall),
             Modal::Quit => ("Close the launcher?".into(), "Downloads will be cancelled. Games started by this launcher will be stopped.", "Close launcher", Act::ConfirmQuit),
@@ -1491,7 +1500,7 @@ impl Desktop {
                             label,
                             action,
                             true,
-                            !self.busy || modal == Modal::Quit,
+                            !self.busy || matches!(modal, Modal::Quit | Modal::StopGame),
                             cx,
                         ))
                         .child(self.button(

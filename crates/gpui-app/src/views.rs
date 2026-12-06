@@ -178,8 +178,10 @@ impl Desktop {
             .unwrap_or("");
         let accent = self.pack_accent(pack_id);
         let effect = self.pack_effect(pack_id);
-        let enabled = !self.busy;
-        let motion = !self.preferences.reduce_motion && effect != theme::Effect::None;
+        let running = self.is_running(pack_id);
+        let accent = if running { 0xc96a6a } else { accent };
+        let enabled = running || !self.busy;
+        let motion = !running && !self.preferences.reduce_motion && effect != theme::Effect::None;
         let burst = self
             .burst_play
             .as_ref()
@@ -217,20 +219,28 @@ impl Desktop {
             }))
             .on_click(cx.listener(move |app, _, window, cx| {
                 if enabled {
-                    app.start_burst(&click_id);
                     app.selected = index;
-                    app.act(Act::Play, window, cx);
+                    if running {
+                        app.act(Act::Stop, window, cx);
+                    } else {
+                        app.start_burst(&click_id);
+                        app.act(Act::Play, window, cx);
+                    }
                 }
             }))
             .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
                 if enabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    app.start_burst(&keyboard_id);
                     app.selected = index;
-                    app.act(Act::Play, window, cx);
+                    if running {
+                        app.act(Act::Stop, window, cx);
+                    } else {
+                        app.start_burst(&keyboard_id);
+                        app.act(Act::Play, window, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
-            .child("Play");
+            .child(if running { "Stop" } else { "Play" });
         if particles {
             let key = if let Some((_, _, nonce)) = burst {
                 format!("burst-{nonce}")
@@ -1954,6 +1964,7 @@ impl Desktop {
                         Some(Modal::Install) => app.act(Act::ConfirmInstall, w, cx),
                         Some(Modal::New) => app.act(Act::Create, w, cx),
                         Some(Modal::Quit) => app.act(Act::ConfirmQuit, w, cx),
+                        Some(Modal::StopGame) => app.act(Act::ConfirmStop, w, cx),
                         Some(Modal::Uninstall) => {}
                         None => {}
                     }
