@@ -794,7 +794,7 @@ impl Desktop {
             .child(self.button("edit-done", "Done", Act::EditorDone, true, true, cx));
         let mut basics=panel().p_6().flex().flex_col().gap_5()
             .child(div().flex().items_center().gap_5()
-                .child(field("Pack name",&self.edit_fields[0]))
+                .child(div().flex_1().min_w_0().child(field("Pack name",&self.edit_fields[0])))
                 .child(self.button("edit-art","Change art",Act::PickIcon,false,!self.busy,cx)))
             .child(div().flex().items_center().gap_3()
                 .child(pill(format!("Minecraft {}",p.game_version)))
