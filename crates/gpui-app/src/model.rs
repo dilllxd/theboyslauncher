@@ -13,7 +13,7 @@ impl Page {
         match self {
             Self::Home => "Home",
             Self::Library => "Library",
-            Self::Discover => "Find packs",
+            Self::Discover => "Discover",
             Self::Settings => "Settings",
         }
     }
@@ -126,10 +126,10 @@ pub fn downloads(n: u64) -> String {
 }
 pub fn sample_profiles() -> Vec<ProfileSummary> {
     [
-        ("Heartbound", "1.21.8", ModLoader::Vanilla),
-        ("Create a little chaos", "1.21.1", ModLoader::Fabric),
-        ("Better adventures", "1.20.1", ModLoader::Forge),
-        ("The quiet world", "1.21.8", ModLoader::Vanilla),
+        ("WinterPack", "1.20.1", ModLoader::Forge),
+        ("Dylans-Modpack", "1.21.1", ModLoader::Fabric),
+        ("A fresh start", "1.21.8", ModLoader::Vanilla),
+        ("Creative sandbox", "1.21.8", ModLoader::Vanilla),
     ]
     .into_iter()
     .map(|(name, version, loader)| ProfileSummary {

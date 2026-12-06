@@ -1,0 +1,22 @@
+[
+  {
+    "id": "winterpack",
+    "displayName": "WinterPack",
+    "packUrl": "https://modpacks.dylan.lol/winterpack-modpack/pack.toml",
+    "instanceName": "WinterPack",
+    "description": "Official WinterPack release - A curated winter-themed modpack experience with performance optimizations and enhanced visuals.",
+    "author": "Dylan",
+    "tags": [
+      "winter",
+      "performance",
+      "visuals",
+      "featured"
+    ],
+    "lastUpdated": "10/30/2025",
+    "category": "themed",
+    "default": true,
+    "minRam": 4096,
+    "recommendedRam": 6144,
+    "changelog": "Version 2.0.2: Added performance optimizations and new winter-themed content"
+  }
+]

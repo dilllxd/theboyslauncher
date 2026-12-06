@@ -1,7 +1,10 @@
 mod input;
+mod library;
 mod model;
-#[path = "../../tui/src/service.rs"]
+mod packwiz;
+mod ram;
 mod service;
+mod store;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
@@ -10,9 +13,9 @@ use service::{Command, Message, Service};
 use shared::*;
 use std::sync::Arc;
 
-const BG: u32 = 0x0e1214;
-const PANEL: u32 = 0x141a1c;
-const EDGE: u32 = 0x35413e;
+const BG: u32 = 0x111513;
+const PANEL: u32 = 0x1b211d;
+const EDGE: u32 = 0x343e35;
 const TEXT: u32 = 0xe1e9e3;
 const MUTED: u32 = 0x90a199;
 const LIME: u32 = 0xc3f26b;
@@ -22,6 +25,29 @@ const RED: u32 = 0xff8b7c;
 #[derive(Clone)]
 enum Act {
     Page(Page),
+    OpenProfile(usize),
+    EditProfile,
+    Back,
+    SaveProfile,
+    ToggleAuto,
+    SetMemory(u32),
+    PickMod,
+    PickIcon,
+    ToggleMod(String),
+    RemoveMod(String),
+    Duplicate,
+    Delete,
+    ConfirmDelete,
+    OpenFolder,
+    StoreDetail(usize),
+    StoreInstall,
+    UpdatePack,
+    ConfirmStore,
+    ToggleSource(bool),
+    Category(String),
+    Version(usize),
+    OpenData,
+
     Select(usize),
     Provider(usize),
     Search,
@@ -46,6 +72,8 @@ enum Modal {
     New,
     Install,
     Quit,
+    Delete,
+    Store,
 }
 
 struct Desktop {
@@ -68,6 +96,22 @@ struct Desktop {
     modal: Option<Modal>,
     install_pending: Option<DiscoverModpackSearchResult>,
     preview: bool,
+    preferences: store::Preferences,
+    packs: Vec<store::Pack>,
+    catalog_status: String,
+    detail: Option<usize>,
+    category: String,
+    version: usize,
+    editing: bool,
+    edit_fields: [Entity<TextInput>; 7],
+    mod_files: Vec<library::ModFile>,
+    memory_policy: ram::Policy,
+    machine: ram::Machine,
+    catalog_field: Entity<TextInput>,
+    illustrations: [Arc<Image>; 2],
+    icons: std::collections::HashMap<String, std::path::PathBuf>,
+    store_pending: Option<(store::Pack, bool)>,
+
     search: Entity<TextInput>,
     fields: [Entity<TextInput>; 3],
     new_fields: [Entity<TextInput>; 3],
@@ -119,6 +163,18 @@ impl Desktop {
             .find(|w| w[0] == "--page")
             .map(|w| Page::from_name(&w[1]))
             .unwrap_or(Page::Home);
+        let requested = args
+            .windows(2)
+            .find(|w| w[0] == "--page")
+            .map(|w| w[1].as_str())
+            .unwrap_or("home");
+        let preferences = if preview {
+            store::Preferences::default()
+        } else {
+            store::load_preferences()
+        };
+        let catalog_field =
+            cx.new(|cx| TextInput::new(preferences.catalog_url.clone(), "Catalog URL", cx));
         let mut app = Self {
             root_focus: cx.focus_handle(),
             started,
@@ -139,6 +195,47 @@ impl Desktop {
             modal: None,
             install_pending: None,
             preview,
+            preferences,
+            packs: store::parse(store::BUNDLED.as_bytes()).unwrap_or_default(),
+            catalog_status: if preview {
+                "Bundled catalog · preview"
+            } else {
+                "Loading your store"
+            }
+            .into(),
+            detail: if requested == "pack-detail" {
+                Some(0)
+            } else {
+                None
+            },
+            category: "All packs".into(),
+            version: 0,
+            editing: requested == "library-edit",
+            edit_fields: std::array::from_fn(|_| cx.new(|cx| TextInput::new("", "", cx))),
+            mod_files: vec![],
+            memory_policy: ram::Policy::default(),
+            machine: if preview {
+                ram::Machine {
+                    total: 16384,
+                    available: 14336,
+                }
+            } else {
+                ram::Machine::detect()
+            },
+            catalog_field,
+            illustrations: [
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    include_bytes!("../assets/winter.svg").to_vec(),
+                )),
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    include_bytes!("../assets/forest.svg").to_vec(),
+                )),
+            ],
+            icons: std::collections::HashMap::new(),
+            store_pending: None,
+
             search: cx.new(|cx| TextInput::new("", "Search for a modpack", cx)),
             fields,
             new_fields,
@@ -154,12 +251,38 @@ impl Desktop {
         } else {
             app.dispatch(Command::Refresh, cx);
         }
+        if requested == "library-edit" {
+            app.page = Page::Library;
+        }
+        if requested == "pack-detail" {
+            app.page = Page::Discover;
+        }
+        if app.editing {
+            app.load_editor(cx);
+        }
         app
     }
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
+            Message::Catalog(packs, source) => {
+                self.packs = packs;
+                self.catalog_status = source;
+                self.detail = self.detail.filter(|i| *i < self.packs.len());
+            }
             Message::Snapshot(profiles, settings, account) => {
                 self.profiles = profiles;
+                self.profiles
+                    .sort_by(|a, b| b.last_played.cmp(&a.last_played));
+                self.icons.clear();
+                for p in &self.profiles {
+                    if let (Ok(root), Some(icon)) =
+                        (library::profile_root(&p.id), library::metadata(&p.id).icon)
+                    {
+                        if let Ok(path) = library::child(&root, std::path::Path::new(&icon)) {
+                            self.icons.insert(p.id.clone(), path);
+                        }
+                    }
+                }
                 self.selected = self.selected.min(self.profiles.len().saturating_sub(1));
                 for (field, value) in self
                     .fields
@@ -189,6 +312,26 @@ impl Desktop {
                 self.auth_url = None;
                 self.error = result.is_err();
                 self.status = model::clean(&result.unwrap_or_else(|e| e));
+                if let Some(p) = self.profiles.get(self.selected) {
+                    self.mod_files = if self.preview {
+                        Self::preview_mods()
+                    } else {
+                        library::mods(&p.id).unwrap_or_default()
+                    };
+                    if let (Ok(root), Some(icon)) =
+                        (library::profile_root(&p.id), library::metadata(&p.id).icon)
+                    {
+                        if let Ok(path) = library::child(&root, std::path::Path::new(&icon)) {
+                            self.icons.insert(p.id.clone(), path);
+                        }
+                    }
+                }
+                // Fetch the store only once after initial snapshot, without delaying
+                // the first frame or making provider network requests before opt-in.
+                if self.catalog_status == "Loading your store" {
+                    self.catalog_status = "Refreshing catalog".into();
+                    self.dispatch(Command::Catalog(self.preferences.clone()), cx);
+                }
             }
         }
         cx.notify();
@@ -240,7 +383,12 @@ impl Desktop {
         if self.modal.is_some()
             && !matches!(
                 action,
-                Act::Close | Act::Create | Act::ConfirmInstall | Act::ConfirmQuit
+                Act::Close
+                    | Act::Create
+                    | Act::ConfirmInstall
+                    | Act::ConfirmQuit
+                    | Act::ConfirmDelete
+                    | Act::ConfirmStore
             )
         {
             return;
@@ -251,20 +399,42 @@ impl Desktop {
             Act::Page(page) => {
                 self.page = page;
                 self.selected = 0;
+                self.editing = false;
+                self.detail = None;
             }
-            Act::Select(i) => self.selected = i,
+            Act::Select(i) => {
+                self.selected = i;
+                self.load_editor(cx);
+            }
             Act::Provider(i) => {
                 self.provider = i;
                 self.hits.clear();
                 self.selected = 0;
+                self.detail = None;
+                if i > 0 {
+                    self.act(Act::Search, window, cx);
+                }
             }
-            Act::Search => self.dispatch(
-                Command::Search(
-                    ["modrinth", "curseforge"][self.provider].into(),
-                    self.search.read(cx).content.to_string(),
-                ),
-                cx,
-            ),
+            Act::Search => {
+                if self.provider == 0 {
+                    self.detail = None;
+                    self.status = format!(
+                        "{} packs in your store",
+                        store::filter(&self.packs, &self.search.read(cx).content, &self.category)
+                            .len()
+                    );
+                } else if let Some(provider) =
+                    store::providers(&self.preferences).get(self.provider)
+                {
+                    self.dispatch(
+                        Command::Search(
+                            provider.key().into(),
+                            self.search.read(cx).content.to_string(),
+                        ),
+                        cx,
+                    );
+                }
+            }
             Act::Login => {
                 if self.auth_url.is_some() {
                     self.open_browser();
@@ -280,7 +450,10 @@ impl Desktop {
                         "Sign-in link copied. Open it in a browser on this computer.".into();
                 }
             }
-            Act::Refresh => self.dispatch(Command::Refresh, cx),
+            Act::Refresh => {
+                self.catalog_status = "Loading your store".into();
+                self.dispatch(Command::Refresh, cx);
+            }
             Act::Play | Act::Prepare => {
                 if let Some(p) = self.profiles.get(self.selected).cloned() {
                     self.dispatch(
@@ -360,10 +533,183 @@ impl Desktop {
                     .each_ref()
                     .map(|f| f.read(cx).content.to_string());
                 match SettingsDraft::new(values).apply(&self.settings) {
-                    Ok(settings) => self.dispatch(Command::Settings(settings), cx),
+                    Ok(settings) => {
+                        self.preferences.catalog_url =
+                            self.catalog_field.read(cx).content.to_string();
+                        if self.preview {
+                            self.status = "Preview only. Settings were not saved.".into();
+                        } else if let Err(e) = store::save_preferences(&self.preferences) {
+                            self.error = true;
+                            self.status = e.to_string();
+                        } else {
+                            self.catalog_status = "Loading your store".into();
+                            self.dispatch(Command::Settings(settings), cx);
+                        }
+                    }
                     Err(error) => {
                         self.error = true;
                         self.status = error;
+                    }
+                }
+            }
+            Act::OpenProfile(i) => {
+                self.selected = i;
+                self.page = Page::Library;
+                self.editing = false;
+                self.load_editor(cx);
+            }
+            Act::EditProfile => {
+                self.load_editor(cx);
+                self.editing = true;
+            }
+            Act::Back => {
+                self.editing = false;
+                self.detail = None;
+            }
+            Act::SaveProfile => {
+                if let Some(p) = self.profiles.get(self.selected) {
+                    let values = self
+                        .edit_fields
+                        .each_ref()
+                        .map(|f| f.read(cx).content.to_string());
+                    match library::edit_request(p, values) {
+                        Ok(request) => {
+                            let mut policy = self.memory_policy;
+                            if policy.manual_mb.is_some() {
+                                policy.manual_mb = request.memory_mb;
+                            }
+                            self.dispatch(Command::Edit(request, policy), cx);
+                        }
+                        Err(e) => {
+                            self.error = true;
+                            self.status = e.to_string();
+                        }
+                    }
+                }
+            }
+            Act::ToggleAuto => {
+                self.machine = if self.preview {
+                    self.machine
+                } else {
+                    ram::Machine::detect()
+                };
+                self.memory_policy.manual_mb = if self.memory_policy.manual_mb.is_some() {
+                    None
+                } else {
+                    Some(self.memory_choice().heap)
+                };
+                let value = self.memory_choice().heap.to_string();
+                self.edit_fields[3].update(cx, |f, cx| {
+                    f.set(value);
+                    cx.notify();
+                });
+            }
+            Act::SetMemory(mb) => {
+                self.memory_policy.manual_mb = Some(mb);
+                self.edit_fields[3].update(cx, |f, cx| {
+                    f.set(mb.to_string());
+                    cx.notify();
+                });
+            }
+            Act::PickMod | Act::PickIcon => {
+                self.pick_file(matches!(action, Act::PickIcon), cx);
+            }
+            Act::ToggleMod(name) => {
+                if let Some(p) = self.profiles.get(self.selected) {
+                    self.dispatch(Command::ModToggle(p.id.clone(), name), cx);
+                }
+            }
+            Act::RemoveMod(name) => {
+                if let Some(p) = self.profiles.get(self.selected) {
+                    self.dispatch(Command::ModRemove(p.id.clone(), name), cx);
+                }
+            }
+            Act::Duplicate => {
+                if let Some(p) = self.profiles.get(self.selected) {
+                    self.dispatch(Command::Duplicate(p.clone()), cx);
+                }
+            }
+            Act::Delete => {
+                if !self.busy {
+                    self.modal = Some(Modal::Delete);
+                }
+            }
+            Act::ConfirmDelete => {
+                self.modal = None;
+                if let Some(p) = self.profiles.get(self.selected) {
+                    self.dispatch(Command::Delete(p.clone()), cx);
+                }
+            }
+            Act::OpenFolder => {
+                if !self.preview {
+                    if let Some(p) = self.profiles.get(self.selected) {
+                        match library::profile_root(&p.id) {
+                            Ok(path) => cx.reveal_path(&path),
+                            Err(e) => {
+                                self.error = true;
+                                self.status = e.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            Act::StoreDetail(i) => {
+                self.detail = Some(i);
+                self.version = 0;
+            }
+            Act::Version(i) => {
+                self.version = i;
+            }
+            Act::StoreInstall => {
+                if let Some(pack) = self.detail.and_then(|i| self.packs.get(i)).cloned() {
+                    let mut pack = pack;
+                    if self.version > 0 {
+                        if let Some(v) = pack.versions.get(self.version - 1) {
+                            pack.entry.pack_url = v.pack_url.clone();
+                        }
+                    }
+                    self.store_pending = Some((pack, false));
+                    self.modal = Some(Modal::Store);
+                }
+            }
+            Act::UpdatePack => {
+                if let Some(p) = self.profiles.get(self.selected) {
+                    if let Some(pack) = self.packs.iter().find(|s| s.entry.id == p.id).cloned() {
+                        self.store_pending = Some((pack, true));
+                        self.modal = Some(Modal::Store);
+                    } else {
+                        self.status="This is a personal pack. Check files or edit its Minecraft version instead.".into();
+                    }
+                }
+            }
+            Act::ConfirmStore => {
+                self.modal = None;
+                if let Some((pack, update)) = self.store_pending.take() {
+                    self.dispatch(Command::StoreInstall(pack, update), cx);
+                }
+            }
+            Act::ToggleSource(modrinth) => {
+                if modrinth {
+                    self.preferences.modrinth = !self.preferences.modrinth;
+                } else {
+                    self.preferences.curseforge = !self.preferences.curseforge;
+                }
+                self.provider = 0;
+                if !self.preview {
+                    if let Err(e) = store::save_preferences(&self.preferences) {
+                        self.error = true;
+                        self.status = e.to_string();
+                    }
+                }
+            }
+            Act::Category(category) => {
+                self.category = category;
+                self.detail = None;
+            }
+            Act::OpenData => {
+                if !self.preview {
+                    if let Ok(d) = launcher_core::prepare_launcher_directories() {
+                        cx.reveal_path(std::path::Path::new(&d.data_dir));
                     }
                 }
             }
@@ -425,6 +771,7 @@ impl Desktop {
             .flex()
             .items_center()
             .justify_center()
+            .rounded_lg()
             .border_1()
             .border_color(rgb(if primary { LIME } else { EDGE }))
             .bg(rgb(if primary { LIME } else { PANEL }))
@@ -443,387 +790,122 @@ impl Desktop {
             }))
             .child(label.into())
     }
-    fn heading(title: &str, subtitle: &str) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .mb_7()
-            .child(
-                div()
-                    .text_size(px(30.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.to_owned()),
-            )
-            .child(div().text_color(rgb(MUTED)).child(subtitle.to_owned()))
+    fn preview_mods() -> Vec<library::ModFile> {
+        [
+            "Embeddium-0.3.31.jar",
+            "FerriteCore-6.0.1.jar",
+            "Jade-11.12.0.jar",
+            "JourneyMap-5.10.3.jar",
+            "SnowRealMagic-10.6.1.jar",
+            "Example-optional.jar.disabled",
+        ]
+        .into_iter()
+        .map(|n| library::ModFile {
+            name: n.into(),
+            enabled: n.ends_with(".jar"),
+        })
+        .collect()
     }
-    fn panel(title: &str) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(EDGE))
-            .child(
-                div()
-                    .h(px(44.))
-                    .px_5()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(rgb(EDGE))
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .child(title.to_owned()),
-            )
+    fn memory_choice(&self) -> ram::Choice {
+        ram::pick(self.machine, self.memory_policy)
     }
-    fn world_list(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let mut list = div()
-            .id("world-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .overflow_y_scroll();
-        if self.profiles.is_empty() {
-            list = list.child(
-                div()
-                    .p_6()
-                    .text_color(rgb(MUTED))
-                    .child("No worlds yet. Create one or find a modpack."),
-            );
+    fn load_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.profiles.get(self.selected) {
+            self.memory_policy = if self.preview {
+                ram::Policy {
+                    min_mb: Some(4096),
+                    recommended_mb: Some(6144),
+                    manual_mb: None,
+                }
+            } else {
+                ram::load(&p.id)
+            };
+            if let Some(pack) = self.packs.iter().find(|s| s.entry.id == p.id) {
+                self.memory_policy.min_mb = pack.entry.min_ram.or(self.memory_policy.min_mb);
+                self.memory_policy.recommended_mb = pack
+                    .entry
+                    .recommended_ram
+                    .or(self.memory_policy.recommended_mb);
+            }
+            let values = [
+                p.name.clone(),
+                p.game_version.clone(),
+                model::loader(&p.loader).into(),
+                self.memory_choice().heap.to_string(),
+                p.java_runtime_override_path.clone().unwrap_or_default(),
+                p.jvm_args.join(" "),
+                String::new(),
+            ];
+            for (f, v) in self.edit_fields.iter().zip(values) {
+                f.update(cx, |f, cx| {
+                    f.set(v);
+                    cx.notify();
+                });
+            }
+            self.mod_files = if self.preview {
+                Self::preview_mods()
+            } else {
+                library::mods(&p.id).unwrap_or_default()
+            };
         }
-        for (i, p) in self.profiles.iter().enumerate() {
-            let selected = self.selected == i;
-            list = list.child(
-                div()
-                    .id(("world", i))
-                    .px_5()
-                    .py_4()
-                    .cursor_pointer()
-                    .border_b_1()
-                    .border_color(rgb(EDGE))
-                    .border_l_2()
-                    .border_color(rgb(if selected { LIME } else { PANEL }))
-                    .bg(rgb(if selected { SELECT } else { PANEL }))
-                    .hover(|d| d.bg(rgb(SELECT)))
-                    .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
-                        app.act(Act::Select(i), window, cx);
-                        if event.click_count() == 2 {
-                            app.act(Act::Play, window, cx);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if selected { LIME } else { TEXT }))
-                                    .child(model::clean(&p.name)),
-                            )
-                            .when(self.is_running(&p.id), |d| {
-                                d.child(
-                                    div()
-                                        .text_color(rgb(LIME))
-                                        .text_size(px(12.))
-                                        .child("Playing"),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(format!(
-                                "Minecraft {}  /  {}  /  {} MB",
-                                p.game_version,
-                                model::loader(&p.loader),
-                                p.memory_mb
-                            )),
-                    ),
-            );
-        }
-        list
     }
-    fn home(&self, cx: &Context<Self>) -> Div {
-        let mut cards = div().flex().gap_4().mb_7();
-        for (i, (title, label, action)) in [
-            (
-                "01  YOUR ACCOUNT",
-                if self.account.is_some() {
-                    "Account connected"
+    fn pick_file(&mut self, icon: bool, cx: &mut Context<Self>) {
+        if self.preview {
+            self.status = "Preview only. No files changed.".into();
+            return;
+        }
+        if self.busy {
+            return;
+        }
+        let Some(p) = self.profiles.get(self.selected) else {
+            return;
+        };
+        let id = p.id.clone();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: !icon,
+            prompt: Some(
+                if icon {
+                    "Choose pack art"
                 } else {
-                    "Sign in with Microsoft"
-                },
-                Act::Login,
+                    "Add trusted .jar mods"
+                }
+                .into(),
             ),
-            (
-                "02  PICK A PACK",
-                "Find modpacks",
-                Act::Page(Page::Discover),
-            ),
-            (
-                "03  MAKE IT YOURS",
-                "Open your library",
-                Act::Page(Page::Library),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            cards = cards.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .p_5()
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(EDGE))
-                    .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(title))
-                    .child(self.button(
-                        ("step", i),
-                        label,
-                        action,
-                        i == 0 && self.account.is_none(),
-                        !self.busy,
-                        cx,
-                    )),
-            );
-        }
-        let p = self.profiles.get(self.selected);
-        div().flex().flex_col().size_full()
-            .child(Self::heading("Let's play.", "Sign in, find something good, and make it your world."))
-            .child(cards)
-            .child(div().flex().gap_5().flex_1().min_h_0()
-                .child(Self::panel("YOUR WORLDS").flex_1().min_w_0().child(self.world_list(cx)))
-                .child(div().w(px(300.)).flex().flex_col().justify_between().p_6().bg(rgb(PANEL)).border_1().border_color(rgb(EDGE))
-                    .child(div().flex().flex_col().gap_4()
-                        .child(div().text_size(px(11.)).text_color(rgb(LIME)).child("YOUR NEXT SESSION"))
-                        .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child(p.map(|p| model::clean(&p.name)).unwrap_or("A world of your own".into())))
-                        .child(div().text_color(rgb(MUTED)).child(p.map(|p|format!("Minecraft {}\n{}\n\nReady when you are.",p.game_version,model::loader(&p.loader))).unwrap_or("Start fresh or install a pack.\nYour next adventure starts here.".into()))))
-                    .child(div().flex().flex_col().gap_3()
-                        .child(self.button("home-play", if p.is_some() {"Play"} else {"Create a world"}, if p.is_some() {Act::Play} else {Act::New}, true, !self.busy, cx))
-                        .child(self.button("home-new", "Create a world", Act::New, false, !self.busy, cx)))))
-    }
-    fn library(&self, cx: &Context<Self>) -> Div {
-        let p = self.profiles.get(self.selected);
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(Self::heading(
-                "Your library",
-                "Pick a world, then click Play. Double-click works too.",
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .mb_6()
-                    .child(self.button(
-                        "play",
-                        "Play",
-                        Act::Play,
-                        true,
-                        p.is_some() && !self.busy,
-                        cx,
-                    ))
-                    .child(self.button(
-                        "prepare",
-                        "Check files",
-                        Act::Prepare,
-                        false,
-                        p.is_some() && !self.busy,
-                        cx,
-                    ))
-                    .child(self.button("new", "Create world", Act::New, false, !self.busy, cx))
-                    .child(self.button(
-                        "stop",
-                        "Stop game",
-                        Act::Stop,
-                        false,
-                        p.is_some_and(|p| self.is_running(&p.id)),
-                        cx,
-                    ))
-                    .child(div().flex_1())
-                    .child(self.button("refresh", "Refresh", Act::Refresh, false, !self.busy, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_5()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        Self::panel("INSTALLED WORLDS")
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.world_list(cx)),
-                    )
-                    .child(
-                        Self::panel("ABOUT THIS WORLD").w(px(300.)).child(
-                            div()
-                                .p_6()
-                                .flex()
-                                .flex_col()
-                                .gap_5()
-                                .child(
-                                    div()
-                                        .text_size(px(21.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(
-                                            p.map(|p| model::clean(&p.name))
-                                                .unwrap_or("Nothing installed yet".into()),
-                                        ),
-                                )
-                                .child(
-                                    div().text_color(rgb(MUTED)).child(
-                                        p.map(|p| {
-                                            format!(
-                                                "Minecraft {}\n{}\n{} MB of memory",
-                                                p.game_version,
-                                                model::loader(&p.loader),
-                                                p.memory_mb
-                                            )
-                                        })
-                                        .unwrap_or(
-                                            "Create regular Minecraft, or find a modpack.".into(),
-                                        ),
-                                    ),
-                                )
-                                .child(div().text_color(rgb(LIME)).child(
-                                    if p.is_some_and(|p| self.is_running(&p.id)) {
-                                        "Playing now"
-                                    } else {
-                                        "Not running"
-                                    },
-                                ))
-                                .child(div().text_color(rgb(MUTED)).child(
-                                    "Missing files are downloaded automatically when you play.",
-                                )),
-                        ),
-                    ),
-            )
-    }
-    fn discover(&self, cx: &Context<Self>) -> Div {
-        let mut list = div()
-            .id("packs-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .overflow_y_scroll();
-        for (i, h) in self.hits.iter().enumerate() {
-            list = list.child(
-                div()
-                    .id(("hit", i))
-                    .px_5()
-                    .py_4()
-                    .border_b_1()
-                    .border_color(rgb(EDGE))
-                    .border_l_2()
-                    .border_color(rgb(if i == self.selected { LIME } else { PANEL }))
-                    .bg(rgb(if i == self.selected { SELECT } else { PANEL }))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(SELECT)))
-                    .on_click(
-                        cx.listener(move |app, _, window, cx| app.act(Act::Select(i), window, cx)),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(model::clean(&h.title)),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_color(rgb(MUTED))
-                            .text_size(px(12.))
-                            .child(format!(
-                                "By {}  /  {}",
-                                model::clean(&h.author),
-                                model::downloads(h.downloads)
-                            )),
-                    ),
-            );
-        }
-        if self.hits.is_empty() {
-            list = list.child(
-                div()
-                    .p_6()
-                    .text_color(rgb(MUTED))
-                    .child("What would you like to play?\nSearch for a pack above to begin."),
-            );
-        }
-        let h = self.hits.get(self.selected);
-        div().flex().flex_col().size_full()
-            .child(Self::heading("Find your next world", "Search for a modpack, choose one, and click Install."))
-            .child(div().flex().gap_3().mb_4()
-                .child(div().flex_1().min_w_0().child(self.search.clone()))
-                .child(self.button("search", "Search", Act::Search, true, !self.busy, cx)))
-            .child(div().flex().gap_3().items_center().mb_5()
-                .child(self.button("modrinth", "Modrinth", Act::Provider(0), self.provider == 0, !self.busy, cx))
-                .child(self.button("curseforge", "CurseForge", Act::Provider(1), self.provider == 1, !self.busy, cx))
-                .child(div().ml_2().text_color(rgb(MUTED)).text_size(px(12.)).child(format!("{} packs", self.hits.len()))))
-            .child(div().flex().gap_5().flex_1().min_h_0()
-                .child(Self::panel("MODPACKS").flex_1().min_w_0().child(list))
-                .child(Self::panel("ABOUT THIS PACK").w(px(320.)).child(div().p_6().flex().flex_col().gap_5().flex_1()
-                    .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(h.map(|h|model::clean(&h.title)).unwrap_or("Something for everyone.".into())))
-                    .child(div().text_color(rgb(MUTED)).child(h.map(|h|model::clean(&h.description)).unwrap_or("Browse packs from Modrinth or CurseForge. Installing a pack adds a new world to your library.".into())))
-                    .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(h.map(|h|format!("By {}\nMinecraft {}\n{}",model::clean(&h.author),h.game_versions.last().cloned().unwrap_or_default(),h.loaders.join(", "))).unwrap_or_default()))
-                    .child(div().flex_1())
-                    .child(self.button("install", "Install pack", Act::Install, true, h.is_some_and(|h|h.install_available) && !self.busy, cx)))))
-    }
-    fn settings_page(&self, cx: &Context<Self>) -> Div {
-        let mut fields = div().flex().flex_col().gap_6().flex_1();
-        for (i, (label, hint)) in [
-            (
-                "Offline player name",
-                "Used only when you play without a Microsoft account.",
-            ),
-            (
-                "Memory for new worlds (MB)",
-                "4096 MB is a good starting point for most packs.",
-            ),
-            (
-                "Java location (optional)",
-                "Leave blank to find a compatible Java runtime automatically.",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            fields = fields.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                    .child(self.fields[i].clone())
-                    .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(hint)),
-            );
-        }
-        div().flex().flex_col().size_full()
-            .child(Self::heading("Settings", "A few defaults. Most people can leave these alone."))
-            .child(div().flex().gap_8().flex_1()
-                .child(fields)
-                .child(Self::panel("YOUR MICROSOFT ACCOUNT").w(px(300.)).h(px(262.)).child(div().p_6().flex().flex_col().gap_5()
-                    .child(div().text_color(rgb(if self.account.is_some() {LIME} else {TEXT})).child(self.account.clone().unwrap_or("Not signed in".into())))
-                    .child(div().text_color(rgb(MUTED)).child("Sign in to play with your Minecraft account. Your password stays in your browser."))
-                    .child(self.button("settings-login", if self.auth_url.is_some() {"Open sign-in"} else {"Sign in with Microsoft"}, Act::Login, false, !self.busy || self.auth_url.is_some(), cx)))))
-            .child(div().mt_6().flex().gap_3()
-                .child(self.button("save", "Save changes", Act::Save, true, !self.busy, cx))
-                .child(div().flex().items_center().text_color(rgb(MUTED)).text_size(px(12.)).child("Stored locally on this computer.")))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await {
+                let _ = this.update(cx, |app, cx| {
+                    // UI serializes core work. Multiple-selection import is handled
+                    // one at a time to avoid silently dropping queued files.
+                    if paths.len() > 1 {
+                        app.status = "Choose one mod at a time.".into();
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(path) = paths.into_iter().next() {
+                        app.dispatch(
+                            if icon {
+                                Command::Icon(id, path)
+                            } else {
+                                Command::ModAdd(id, path)
+                            },
+                            cx,
+                        );
+                    }
+                });
+            }
+        })
+        .detach();
     }
     fn modal_view(&self, cx: &Context<Self>) -> Div {
         let modal = self.modal.unwrap();
         let (title, description, label, action) = match modal {
             Modal::New => ("Create a Minecraft world".to_owned(), "A fresh start. Leave the version blank for the latest release.", "Create world", Act::Create),
             Modal::Install => (format!("Install {}?", self.install_pending.as_ref().map(|h|model::clean(&h.title)).unwrap_or_default()), "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.", "Install pack", Act::ConfirmInstall),
+            Modal::Store => (format!("{} {}?",if self.store_pending.as_ref().is_some_and(|(_,u)|*u) {"Update"}else{"Install"},self.store_pending.as_ref().map(|(p,_)|p.name()).unwrap_or_default()),"Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.","Continue",Act::ConfirmStore),
+            Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
             Modal::Quit => ("Close the launcher?".into(), "Downloads will be cancelled. Games started by this launcher will be stopped.", "Close launcher", Act::ConfirmQuit),
         };
         let mut card = div()
@@ -898,101 +980,13 @@ impl Desktop {
             )
     }
 }
+mod views;
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.startup_report && !self.first_frame_queued {
-            self.first_frame_queued = true;
-            let started = self.started;
-            window.on_next_frame(move |_, _| {
-                eprintln!(
-                    "TBL_FIRST_FRAME_MS={:.3}",
-                    started.elapsed().as_secs_f64() * 1000.
-                )
-            });
-            window.request_animation_frame();
-        }
-        let mut nav = div().flex().flex_col().gap_2().flex_1();
-        for (i, page) in Page::ALL.into_iter().enumerate() {
-            nav = nav.child(
-                div()
-                    .id(("nav", i))
-                    .tab_index(0)
-                    .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            app.act(Act::Page(page), window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .h(px(48.))
-                    .px_5()
-                    .flex()
-                    .gap_4()
-                    .items_center()
-                    .bg(rgb(if self.page == page { SELECT } else { PANEL }))
-                    .border_l_2()
-                    .border_color(rgb(if self.page == page { LIME } else { PANEL }))
-                    .text_color(rgb(if self.page == page { LIME } else { MUTED }))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(SELECT)))
-                    .on_click(
-                        cx.listener(move |app, _, window, cx| app.act(Act::Page(page), window, cx)),
-                    )
-                    .child(div().text_size(px(11.)).child(format!("{:02}", i + 1)))
-                    .child(page.label()),
-            );
-        }
-        let content = match self.page {
-            Page::Home => self.home(cx),
-            Page::Library => self.library(cx),
-            Page::Discover => self.discover(cx),
-            Page::Settings => self.settings_page(cx),
-        };
-        div().relative().size_full().track_focus(&self.root_focus)
-            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "tab" => {
-                        if app.modal == Some(Modal::New) {
-                            let current = app.new_fields.iter().position(|f| f.read(cx).focus_handle(cx).is_focused(window)).unwrap_or(0);
-                            let next = (current + if event.keystroke.modifiers.shift { 2 } else { 1 }) % 3;
-                            window.focus(&app.new_fields[next].read(cx).focus_handle(cx));
-                        } else if app.modal.is_none() {
-                            if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); }
-                        }
-                        cx.stop_propagation();
-                    }
-                    "escape" => { app.act(Act::Close, window, cx); }
-                    "enter" if app.modal == Some(Modal::New) => app.act(Act::Create, window, cx),
-                    "enter" if app.modal == Some(Modal::Install) => app.act(Act::ConfirmInstall, window, cx),
-                    "enter" if app.modal == Some(Modal::Quit) => app.act(Act::ConfirmQuit, window, cx),
-                    "enter" if app.page == Page::Discover && app.modal.is_none() => app.act(Act::Search, window, cx),
-                    _ => {}
-                }
-            })).flex().flex_col().bg(rgb(BG)).text_color(rgb(TEXT)).text_size(px(14.)).font_family("DejaVu Sans")
-            .child(div().h(px(68.)).px_6().flex().items_center().justify_between().border_b_1().border_color(rgb(EDGE))
-                .child(div().flex().gap_2().font_weight(FontWeight::BOLD).text_size(px(15.))
-                    .child(div().text_color(rgb(LIME)).child("THE BOYS")).child("LAUNCHER"))
-                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child("Minecraft, made simple.")))
-            .child(div().flex().flex_1().min_h_0()
-                .child(div().w(px(212.)).flex_shrink_0().py_6().bg(rgb(PANEL)).border_r_1().border_color(rgb(EDGE)).flex().flex_col()
-                    .child(nav)
-                    .child(div().px_5().flex().flex_col().gap_3()
-                        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("YOUR ACCOUNT"))
-                        .child(self.account.clone().unwrap_or("Not signed in".into()))
-                        .child(self.button("sidebar-login", if self.auth_url.is_some() {"Open sign-in"} else {"Sign in"}, Act::Login, false, !self.busy || self.auth_url.is_some(), cx))))
-                .child(div().flex_1().min_w_0().p_7().child(content)))
-            .child(div().min_h(px(52.)).px_6().py_3().flex().items_center().gap_4().border_t_1().border_color(rgb(EDGE))
-                .child(div().size(px(6.)).bg(rgb(if self.error {RED} else if self.busy {LIME} else {MUTED})))
-                .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(if self.error {RED} else {MUTED})).child(self.status.clone()))
-                .when_some(self.progress, |d, percent|d.child(div().text_color(rgb(LIME)).child(format!("{percent}%"))))
-                .child(div().id("quit").cursor_pointer().text_color(rgb(MUTED)).text_size(px(12.))
-                    .on_click(cx.listener(|app, _, window, cx|app.act(Act::Quit,window,cx))).child("Close launcher")))
-            .when(self.auth_url.is_some(), |d|d.child(div().absolute().bottom(px(64.)).left(px(240.)).right(px(28.)).p_4().bg(rgb(PANEL)).border_1().border_color(rgb(LIME)).flex().flex_col().gap_2()
-                .child("Finish signing in in your browser. If it didn't open, copy this link on this computer.")
-                .child(div().text_size(px(11.)).text_color(rgb(LIME)).child(self.auth_url.clone().unwrap_or_default()))
-                .child(div().flex().gap_3().child(self.button("browser-retry","Open browser",Act::Browser,false,true,cx)).child(self.button("copy-auth","Copy sign-in link",Act::CopyAuth,false,true,cx)))))
-            .when(self.modal.is_some(), |d|d.child(self.modal_view(cx)))
+        self.render_shell(window, cx)
     }
 }
+
 fn main() {
     let started = std::time::Instant::now();
     let runtime = Arc::new(

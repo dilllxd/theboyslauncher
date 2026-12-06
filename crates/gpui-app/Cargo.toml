@@ -16,6 +16,11 @@ anyhow.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
+sha2.workspace = true
 async-channel = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 unicode-segmentation = "1"

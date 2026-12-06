@@ -1,0 +1,238 @@
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use shared::*;
+use std::path::{Component, Path, PathBuf};
+
+pub fn child(root: &Path, relative: &Path) -> Result<PathBuf> {
+    ensure!(
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+        "Unsafe relative path"
+    );
+    let mut p = root.to_path_buf();
+    ensure!(
+        !std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()),
+        "Linked instance folders are not supported"
+    );
+    for c in relative.components() {
+        p.push(c);
+        ensure!(
+            !std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()),
+            "Linked files are not supported"
+        );
+    }
+    Ok(p)
+}
+pub fn profile_root(id: &str) -> Result<PathBuf> {
+    ensure!(crate::store::safe_id(id), "Invalid profile id");
+    ensure!(
+        launcher_core::load_profiles()?.iter().any(|p| p.id == id),
+        "Profile no longer exists"
+    );
+    let root =
+        PathBuf::from(launcher_core::prepare_launcher_directories()?.data_dir).join("profiles");
+    std::fs::create_dir_all(&root)?;
+    let path = child(&root, Path::new(id))?;
+    std::fs::create_dir_all(&path)?;
+    Ok(path)
+}
+#[derive(Clone, Debug)]
+pub struct ModFile {
+    pub name: String,
+    pub enabled: bool,
+}
+pub fn mods(id: &str) -> Result<Vec<ModFile>> {
+    let root = profile_root(id)?;
+    let dir = child(&root, Path::new("mods"))?;
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
+    let mut files = vec![];
+    for e in std::fs::read_dir(&dir)? {
+        let e = e?;
+        if e.file_type()?.is_file() {
+            if let Some(n) = e.file_name().to_str() {
+                if n.ends_with(".jar") || n.ends_with(".jar.disabled") {
+                    files.push(ModFile {
+                        name: n.into(),
+                        enabled: n.ends_with(".jar"),
+                    });
+                }
+            }
+        }
+    }
+    files.sort_by_key(|m| m.name.to_lowercase());
+    Ok(files)
+}
+pub fn toggle(id: &str, name: &str) -> Result<()> {
+    ensure!(
+        name.ends_with(".jar") || name.ends_with(".jar.disabled"),
+        "Not a mod file"
+    );
+    let root = profile_root(id)?;
+    let from = child(&root, &Path::new("mods").join(name))?;
+    let target = if let Some(n) = name.strip_suffix(".disabled") {
+        n.to_owned()
+    } else {
+        format!("{name}.disabled")
+    };
+    let to = child(&root, &Path::new("mods").join(target))?;
+    ensure!(!to.exists(), "A file with this name already exists");
+    std::fs::rename(from, to)?;
+    Ok(())
+}
+pub fn remove(id: &str, name: &str) -> Result<()> {
+    ensure!(
+        name.ends_with(".jar") || name.ends_with(".jar.disabled"),
+        "Not a mod file"
+    );
+    let root = profile_root(id)?;
+    let file = child(&root, &Path::new("mods").join(name))?;
+    // Recoverable removal, not a permanent unlink.
+    let trash = child(&root, Path::new(".removed-mods"))?;
+    std::fs::create_dir_all(&trash)?;
+    std::fs::rename(file, trash.join(format!("{}-{name}", uuid::Uuid::new_v4())))?;
+    Ok(())
+}
+pub fn add(id: &str, path: &Path) -> Result<()> {
+    ensure!(
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jar"))
+            && path.is_file(),
+        "Choose a .jar mod"
+    );
+    let root = profile_root(id)?;
+    let filename = path.file_name().context("Missing mod filename")?;
+    let target = child(&root, &Path::new("mods").join(filename))?;
+    std::fs::create_dir_all(target.parent().unwrap())?;
+    // create_new prevents overwriting an existing mod or following a raced symlink.
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    std::io::copy(&mut std::fs::File::open(path)?, &mut out)?;
+    Ok(())
+}
+#[derive(Default, Deserialize, Serialize)]
+pub struct Metadata {
+    pub icon: Option<String>,
+}
+pub fn metadata(id: &str) -> Metadata {
+    profile_root(id)
+        .ok()
+        .and_then(|r| child(&r, Path::new(".desktop.json")).ok())
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+pub fn set_icon(id: &str, source: &Path) -> Result<()> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ensure!(
+        matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"),
+        "Choose PNG, JPEG or WebP artwork"
+    );
+    ensure!(
+        std::fs::metadata(source)?.len() <= 8 * 1024 * 1024,
+        "Icon must be smaller than 8 MB"
+    );
+    let root = profile_root(id)?;
+    let filename = format!(".pack-icon-{}.{ext}", uuid::Uuid::new_v4());
+    std::fs::copy(source, child(&root, Path::new(&filename))?)?;
+    crate::store::atomic_json(
+        &child(&root, Path::new(".desktop.json"))?,
+        &Metadata {
+            icon: Some(filename),
+        },
+    )
+}
+pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdateProfileRequest> {
+    let [name, version, loader, ram, java, args, _] = values;
+    ensure!(
+        !name.trim().is_empty() && name.len() <= 128,
+        "Enter a pack name"
+    );
+    ensure!(
+        !version.trim().is_empty()
+            && version.len() <= 64
+            && version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)),
+        "Enter a Minecraft version"
+    );
+    let loader = match loader.trim().to_lowercase().as_str() {
+        "vanilla" | "standard minecraft" => ModLoader::Vanilla,
+        "fabric" => ModLoader::Fabric,
+        "forge" => ModLoader::Forge,
+        "neoforge" => ModLoader::Neoforge,
+        "quilt" => ModLoader::Quilt,
+        _ => anyhow::bail!("Choose Vanilla, Fabric, Forge, NeoForge or Quilt"),
+    };
+    let memory = ram
+        .trim()
+        .parse::<u32>()
+        .context("Memory must be a number in MB")?;
+    ensure!(
+        (512..=131072).contains(&memory),
+        "Memory must be 512 to 131072 MB"
+    );
+    // One JVM argument per line/field token. No shell is ever invoked.
+    let jvm_args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+    ensure!(
+        jvm_args
+            .iter()
+            .all(|a| a.starts_with('-') && !a.chars().any(char::is_control)),
+        "Each Java argument must start with a dash"
+    );
+    Ok(UpdateProfileRequest {
+        id: p.id.clone(),
+        name: Some(name.trim().into()),
+        loader: Some(loader),
+        game_version: Some(version.trim().into()),
+        memory_mb: Some(memory),
+        jvm_args: Some(jvm_args),
+        resolution: None,
+        clear_resolution: false,
+        default_server: None,
+        clear_default_server: false,
+        java_runtime_override_path: (!java.trim().is_empty()).then(|| java.trim().into()),
+        clear_java_runtime_override: java.trim().is_empty(),
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn child_rejects_escape_and_links() {
+        let root = tempfile::tempdir().unwrap();
+        for path in ["../oops", "/tmp/elsewhere", "mods/../../oops", ""] {
+            assert!(child(root.path(), Path::new(path)).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/tmp", root.path().join("linked")).unwrap();
+            assert!(child(root.path(), Path::new("linked/file")).is_err());
+        }
+    }
+    #[test]
+    fn editor_validates_loader_and_keeps_unrelated_fields() {
+        let p = crate::model::sample_profiles().remove(0);
+        let r = edit_request(
+            &p,
+            ["Renamed", "1.20.1", "forge", "6144", "", "-XX:+UseG1GC", ""].map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(r.memory_mb, Some(6144));
+        assert!(!r.clear_default_server);
+        assert!(edit_request(
+            &p,
+            ["A", "../escape", "forge", "6144", "", "", ""].map(str::to_owned)
+        )
+        .is_err());
+    }
+}
