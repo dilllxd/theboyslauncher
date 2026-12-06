@@ -8,8 +8,8 @@ mod editor;
 mod effects;
 mod import_ui;
 mod import_view;
-mod install_view;
 mod input;
+mod install_view;
 mod library;
 mod mod_metadata;
 mod mod_options;
@@ -22,6 +22,7 @@ mod store;
 mod store_update;
 mod theme;
 mod titlebar;
+mod toast;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
@@ -149,7 +150,10 @@ struct Desktop {
     install_foreground: Option<String>,
     pending_installs: std::collections::HashMap<String, ProfileSummary>,
     install_aliases: std::collections::HashMap<String, String>,
-    install_toast: Option<String>,
+    toasts: toast::Toasts,
+    toast_epoch: std::time::Instant,
+    toast_seen: String,
+    toast_wake: Option<Task<()>>,
     preparations: std::collections::HashMap<String, (String, Option<u8>, bool)>,
     error: bool,
     status: String,
@@ -328,7 +332,10 @@ impl Desktop {
             install_foreground: None,
             pending_installs: Default::default(),
             install_aliases: Default::default(),
-            install_toast: None,
+            toasts: Default::default(),
+            toast_epoch: std::time::Instant::now(),
+            toast_seen: String::new(),
+            toast_wake: None,
             preparations: Default::default(),
             error: false,
             status: "Ready when you are.".into(),
@@ -497,7 +504,17 @@ impl Desktop {
                 if self.console.pack.is_none() {
                     self.console_sync();
                 }
+                let running_status_finished = self.profiles.iter().any(|p| {
+                    self.running_ids.contains(&p.id)
+                        && !ids.contains(&p.id)
+                        && (self.status == format!("{} is running", p.name)
+                            || self.status == "Stopping Minecraft…")
+                });
                 self.running_ids = ids;
+                if running_status_finished {
+                    self.status = "Minecraft closed.".into();
+                    self.error = false;
+                }
             }
             Message::UpdateTick => {
                 if let Some(u) = &self.updater {
@@ -523,7 +540,9 @@ impl Desktop {
                 let selected_id = self.profiles.get(self.selected).map(|p| p.id.clone());
                 self.profiles = profiles;
                 for p in self.pending_installs.values() {
-                    if !self.profiles.iter().any(|x| x.id == p.id) { self.profiles.push(p.clone()); }
+                    if !self.profiles.iter().any(|x| x.id == p.id) {
+                        self.profiles.push(p.clone());
+                    }
                 }
                 self.profiles
                     .sort_by(|a, b| b.last_played.cmp(&a.last_played));
@@ -554,13 +573,22 @@ impl Desktop {
             }
             Message::PendingPreparations(ids) => {
                 for id in ids {
-                    self.preparations.entry(id).or_insert(("Installation incomplete. Retry to finish.".into(), None, false));
+                    self.preparations.entry(id).or_insert((
+                        "Installation incomplete. Retry to finish.".into(),
+                        None,
+                        false,
+                    ));
                 }
             }
             Message::PreparationStarted(id) => {
-                self.preparations.insert(id.clone(), ("Preparing pack".into(), Some(0), true));
-                if self.install_foreground.as_ref().is_none_or(|current|
-                    !self.preparations.get(current).is_some_and(|(_, _, active)| *active)) {
+                self.preparations
+                    .insert(id.clone(), ("Preparing pack".into(), Some(0), true));
+                if self.install_foreground.as_ref().is_none_or(|current| {
+                    !self
+                        .preparations
+                        .get(current)
+                        .is_some_and(|(_, _, active)| *active)
+                }) {
                     self.install_foreground = Some(id);
                     self.page = Page::Library;
                 }
@@ -568,10 +596,19 @@ impl Desktop {
             Message::InstallQueued(profile) => {
                 let id = profile.id.clone();
                 self.pending_installs.insert(id.clone(), profile.clone());
-                if !self.profiles.iter().any(|p| p.id == id) { self.profiles.push(profile); }
-                self.preparations.insert(id.clone(), ("Reading pack information".into(), Some(0), true));
-                if self.install_foreground.as_ref().is_none_or(|current|
-                    !self.preparations.get(current).is_some_and(|(_, _, active)| *active)) {
+                if !self.profiles.iter().any(|p| p.id == id) {
+                    self.profiles.push(profile);
+                }
+                self.preparations.insert(
+                    id.clone(),
+                    ("Reading pack information".into(), Some(0), true),
+                );
+                if self.install_foreground.as_ref().is_none_or(|current| {
+                    !self
+                        .preparations
+                        .get(current)
+                        .is_some_and(|(_, _, active)| *active)
+                }) {
                     self.install_foreground = Some(id);
                 }
                 self.page = Page::Library;
@@ -584,11 +621,18 @@ impl Desktop {
                 if old != id {
                     self.install_aliases.insert(old.clone(), id.clone());
                     self.profiles.retain(|p| p.id != old);
-                    if let Some(state) = self.preparations.remove(&old) { self.preparations.insert(id.clone(), state); }
-                    if self.install_foreground.as_deref() == Some(&old) { self.install_foreground = Some(id.clone()); }
+                    if let Some(state) = self.preparations.remove(&old) {
+                        self.preparations.insert(id.clone(), state);
+                    }
+                    if self.install_foreground.as_deref() == Some(&old) {
+                        self.install_foreground = Some(id.clone());
+                    }
                 }
-                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) { *p = profile; }
-                else { self.profiles.push(profile); }
+                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) {
+                    *p = profile;
+                } else {
+                    self.profiles.push(profile);
+                }
             }
             Message::Preparation(id, text, percent, active) => {
                 let id = self.install_aliases.get(&id).cloned().unwrap_or(id);
@@ -598,12 +642,23 @@ impl Desktop {
                     self.page = Page::Library;
                 }
                 if !active {
-                    let name = self.profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str()).unwrap_or("Pack");
-                    self.install_toast = Some(format!("{name}. {}", model::clean(&text)));
+                    let name = self
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("Pack");
+                    let message = format!("{name}. {}", model::clean(&text));
+                    let error = model::clean(&text) != "Ready to play";
+                    self.show_toast(message, error, cx);
                 }
-                let previous = self.preparations.get(&id).and_then(|(_, percent, _)| *percent);
+                let previous = self
+                    .preparations
+                    .get(&id)
+                    .and_then(|(_, percent, _)| *percent);
                 let percent = percent.or(previous);
-                self.preparations.insert(id, (model::clean(&text), percent, active));
+                self.preparations
+                    .insert(id, (model::clean(&text), percent, active));
             }
             Message::Progress(text, percent) => {
                 self.status = model::clean(&text);
@@ -730,15 +785,19 @@ impl Desktop {
             .unwrap_or_default()
             .iter()
             .any(|p| {
-                p.state == ManagedProcessState::Running
-                    && p.command
-                        .env
-                        .iter()
-                        .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == id)
+                matches!(
+                    p.state,
+                    ManagedProcessState::Running | ManagedProcessState::StopRequested
+                ) && p
+                    .command
+                    .env
+                    .iter()
+                    .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == id)
             })
     }
     fn active(&self) -> bool {
-        self.busy || self.preparations.values().any(|(_, _, active)| *active)
+        self.busy
+            || self.preparations.values().any(|(_, _, active)| *active)
             || self.profiles.iter().any(|p| self.is_running(&p.id))
     }
     fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -952,19 +1011,24 @@ impl Desktop {
             }
             Act::Stop | Act::StopForUpdate => {
                 let id = if matches!(action, Act::StopForUpdate) {
-                    self.store_pending.as_ref().map(|(pack, _)| pack.entry.id.clone())
+                    self.store_pending
+                        .as_ref()
+                        .map(|(pack, _)| pack.entry.id.clone())
                 } else {
                     self.profiles.get(self.selected).map(|p| p.id.clone())
                 };
                 if let Some(id) = id {
                     let ids = store_update::stop_targets(
-                        &self.service.processes.list().unwrap_or_default(), &id);
+                        &self.service.processes.list().unwrap_or_default(),
+                        &id,
+                    );
                     if !ids.is_empty() {
                         self.stop_target = Some((id, ids));
                         self.modal = Some(Modal::StopGame);
                     } else {
                         self.modal = None;
-                        self.status = "Minecraft is closed. Check for updates again to continue.".into();
+                        self.status =
+                            "Minecraft is closed. Check for updates again to continue.".into();
                     }
                 }
             }
@@ -976,14 +1040,16 @@ impl Desktop {
                 }
                 if let Some((profile_id, ids)) = target {
                     for process in self.service.processes.list().unwrap_or_default() {
-                        if process.state == ManagedProcessState::Running
-                            && ids.contains(&process.id.to_string())
+                        if matches!(
+                            process.state,
+                            ManagedProcessState::Running | ManagedProcessState::StopRequested
+                        ) && ids.contains(&process.id.to_string())
                             && process.command.env.iter().any(|e| {
                                 e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == profile_id
                             })
                         {
                             self.status = match self.service.processes.stop(process.id) {
-                                Ok(_) => "Game stopped.".into(),
+                                Ok(_) => "Stopping Minecraft…".into(),
                                 Err(_) => "Could not stop the game.".into(),
                             };
                         }
@@ -1205,8 +1271,12 @@ impl Desktop {
                 self.modal = None;
                 if let Some((pack, update)) = self.store_pending.take() {
                     if update && self.is_running(&pack.entry.id) {
-                        let name = self.profiles.iter().find(|p| p.id == pack.entry.id)
-                            .map(|p| p.name.clone()).unwrap_or_else(|| pack.name());
+                        let name = self
+                            .profiles
+                            .iter()
+                            .find(|p| p.id == pack.entry.id)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| pack.name());
                         self.status = store_update::close_to_update(&name);
                         self.store_pending = Some((pack, update));
                         self.modal = Some(Modal::CloseForUpdate);
@@ -1657,7 +1727,13 @@ impl Desktop {
 mod views;
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_shell(window, cx)
+        self.sync_status_toast(cx);
+        let toast = self.toast_layer(cx);
+        div()
+            .size_full()
+            .relative()
+            .child(self.render_shell(window, cx))
+            .children(toast)
     }
 }
 

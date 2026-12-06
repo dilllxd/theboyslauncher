@@ -3,12 +3,14 @@ use anyhow::Result;
 use shared::{ManagedProcessState, ManagedProcessSummary, ProfileSummary};
 
 pub fn owns_running_process(process: &ManagedProcessSummary, pack_id: &str) -> bool {
-    process.state == ManagedProcessState::Running
-        && process
-            .command
-            .env
-            .iter()
-            .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == pack_id)
+    matches!(
+        process.state,
+        ManagedProcessState::Running | ManagedProcessState::StopRequested
+    ) && process
+        .command
+        .env
+        .iter()
+        .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == pack_id)
 }
 
 pub fn stop_targets(processes: &[ManagedProcessSummary], pack_id: &str) -> Vec<String> {

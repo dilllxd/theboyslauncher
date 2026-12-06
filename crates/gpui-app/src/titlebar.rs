@@ -2,6 +2,23 @@ use crate::*;
 
 pub const HEIGHT: f32 = 44.;
 
+struct VersionTooltip(String);
+impl Render for VersionTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(EDGE))
+            .bg(rgb(0x252525))
+            .text_xs()
+            .text_color(rgb(TEXT))
+            .shadow_md()
+            .child(format!("Version {}", self.0))
+    }
+}
+
 impl Desktop {
     pub fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let drag = div()
@@ -62,6 +79,11 @@ impl Desktop {
             })
             .child(
                 div()
+                    .id("titlebar-brand-version")
+                    .tooltip({
+                        let version = self.update_state.version.clone();
+                        move |_, cx| cx.new(|_| VersionTooltip(version.clone())).into()
+                    })
                     .w(px(208.))
                     .h_full()
                     .flex_shrink_0()

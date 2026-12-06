@@ -201,7 +201,8 @@ impl Desktop {
         let accent = if running { theme::PANEL } else { accent };
         let installation = self.preparations.get(pack_id);
         let installing = installation.is_some_and(|(_, _, active)| *active);
-        let unfinished = installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
+        let unfinished =
+            installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
         let enabled = running || (!self.busy && !unfinished);
         let motion = !running && !self.preferences.reduce_motion && effect != theme::Effect::None;
         let burst = self
@@ -283,10 +284,20 @@ impl Desktop {
                     cx.stop_propagation();
                 }
             }))
-            .child(if running { "Stop".to_owned() } else if installing {
-                format!("Installing {}%", installation.and_then(|(_, p, _)| *p).unwrap_or(0))
-            } else if unfinished { "Installation incomplete".into() }
-            else if signed_in { "Play".into() } else { "Sign in to play".into() });
+            .child(if running {
+                "Stop".to_owned()
+            } else if installing {
+                format!(
+                    "Installing {}%",
+                    installation.and_then(|(_, p, _)| *p).unwrap_or(0)
+                )
+            } else if unfinished {
+                "Installation incomplete".into()
+            } else if signed_in {
+                "Play".into()
+            } else {
+                "Sign in to play".into()
+            });
         if particles {
             let key = if let Some((_, _, nonce)) = burst {
                 format!("burst-{nonce}")
@@ -309,20 +320,40 @@ impl Desktop {
                 Some(percent) => format!("{text} ({percent}%)"),
                 None => text.clone(),
             };
-            control = control.child(div().text_xs().text_color(rgb(MUTED)).max_w(px(340.)).child(label));
+            control = control.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .max_w(px(340.))
+                    .child(label),
+            );
             if *active {
-                control = control.child(div().h(px(3.)).w_full().rounded_full().bg(rgb(EDGE))
-                    .child(div().h_full().rounded_full().bg(rgb(accent))
-                        .w(relative(percent.unwrap_or(12) as f32 / 100.))));
+                control = control.child(
+                    div().h(px(3.)).w_full().rounded_full().bg(rgb(EDGE)).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(accent))
+                            .w(relative(percent.unwrap_or(12) as f32 / 100.)),
+                    ),
+                );
             }
         }
         if unfinished && !installing {
             let retry_id = pack_id.to_owned();
-            control = control.child(div().id(SharedString::from(format!("retry-{pack_id}")))
-                .text_sm().text_color(rgb(TEXT)).cursor_pointer().child("Retry installation")
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned() { app.begin_install(&p, cx); }
-                })));
+            control = control.child(
+                div()
+                    .id(SharedString::from(format!("retry-{pack_id}")))
+                    .text_sm()
+                    .text_color(rgb(TEXT))
+                    .cursor_pointer()
+                    .child("Retry installation")
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned() {
+                            app.begin_install(&p, cx);
+                        }
+                    })),
+            );
         }
         control.into_any_element()
     }
@@ -590,14 +621,45 @@ impl Desktop {
                                 p.game_version,
                                 model::loader(&p.loader)
                             )))
-                            .when_some(self.preparations.get(&p.id), |d, (text, percent, active)| {
-                                let d = d.child(div().text_xs().text_color(rgb(MUTED)).truncate()
-                                    .child(if *active { format!("Installing {}%. {text}", percent.unwrap_or(0)) }
-                                    else if text == "Ready to play" { "Ready to play".into() } else { "Installation incomplete".into() }));
-                                if *active { d.child(div().h(px(3.)).w_full().rounded_full().bg(rgb(EDGE))
-                                    .child(div().h_full().rounded_full().bg(rgb(self.pack_accent(&p.id)))
-                                        .w(relative(percent.unwrap_or(0) as f32 / 100.)))) } else { d }
-                            }),
+                            .when_some(
+                                self.preparations.get(&p.id),
+                                |d, (text, percent, active)| {
+                                    let d = d.child(
+                                        div().text_xs().text_color(rgb(MUTED)).truncate().child(
+                                            if *active {
+                                                format!(
+                                                    "Installing {}%. {text}",
+                                                    percent.unwrap_or(0)
+                                                )
+                                            } else if text == "Ready to play" {
+                                                "Ready to play".into()
+                                            } else {
+                                                "Installation incomplete".into()
+                                            },
+                                        ),
+                                    );
+                                    if *active {
+                                        d.child(
+                                            div()
+                                                .h(px(3.))
+                                                .w_full()
+                                                .rounded_full()
+                                                .bg(rgb(EDGE))
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .rounded_full()
+                                                        .bg(rgb(self.pack_accent(&p.id)))
+                                                        .w(relative(
+                                                            percent.unwrap_or(0) as f32 / 100.,
+                                                        )),
+                                                ),
+                                        )
+                                    } else {
+                                        d
+                                    }
+                                },
+                            ),
                     ),
             );
         }
@@ -672,7 +734,10 @@ impl Desktop {
         );
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
         let pending = self.pending_installs.contains_key(&p.id);
-        let unfinished = self.preparations.get(&p.id).is_some_and(|(text, _, _)| text != "Ready to play");
+        let unfinished = self
+            .preparations
+            .get(&p.id)
+            .is_some_and(|(text, _, _)| text != "Ready to play");
         let mut detail=unclipped_panel().flex_1().min_w_0().flex().flex_col()
             .child(div().h(px(240.)).min_h(px(240.)).max_h(px(240.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
             .child(div().p_6().flex().flex_col().gap_5()
@@ -1302,7 +1367,9 @@ impl Desktop {
                     panel()
                         .id(SharedString::from(format!("store-card-{i}")))
                         .cursor_pointer()
-                        .on_click(cx.listener(move |app, _, w, cx| app.act(Act::StoreDetail(i), w, cx)))
+                        .on_click(
+                            cx.listener(move |app, _, w, cx| app.act(Act::StoreDetail(i), w, cx)),
+                        )
                         .w(relative(0.48))
                         .flex()
                         .flex_col()
@@ -1325,7 +1392,11 @@ impl Desktop {
                                         .child(p.name()),
                                 )
                                 .child(muted(p.entry.description.clone().unwrap_or_default()))
-                                .child(self.store_cta(i, SharedString::from(format!("store-pack-{i}")), cx)),
+                                .child(self.store_cta(
+                                    i,
+                                    SharedString::from(format!("store-pack-{i}")),
+                                    cx,
+                                )),
                         ),
                 );
             }
@@ -1603,7 +1674,12 @@ impl Desktop {
                 }
             }))
     }
-    fn store_cta(&self, index: usize, id: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
+    fn store_cta(
+        &self,
+        index: usize,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = id.into();
         let Some(p) = self.packs.get(index) else {
             return div().into_any_element();
@@ -1628,7 +1704,13 @@ impl Desktop {
         .border_color(rgb(accent))
         .into_any_element()
     }
-    fn pack_header(&self, p: &store::Pack, index: usize, gutter: f32, cx: &mut Context<Self>) -> Div {
+    fn pack_header(
+        &self,
+        p: &store::Pack,
+        index: usize,
+        gutter: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .flex_shrink_0()
             .px(px(gutter))
@@ -1639,9 +1721,21 @@ impl Desktop {
             .flex()
             .items_center()
             .gap_4()
-            .child(self.button("pack-back", "Discover", Act::Back, false, true, cx).h(px(40.)).text_xs())
-            .child(div().flex_1().min_w_0().truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(p.name()))
-            .child(self.store_cta(index, "store-cta-top", cx).w(px(180.)))
+            .child(
+                self.button("pack-back", "Discover", Act::Back, false, true, cx)
+                    .h(px(40.))
+                    .text_xs(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(p.name()),
+            )
+            .child(div().w(px(180.)).child(self.store_cta(index, "store-cta-top", cx)))
     }
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
@@ -1814,58 +1908,59 @@ impl Desktop {
                 }),
             );
         }
-        let sidebar =
-            div()
-                .w(px(SIDEBAR_WIDTH))
-                .flex_shrink_0()
-                .h_full()
-                .bg(rgb(0x191919))
-                .border_r_1()
-                .border_color(rgb(EDGE))
-                .flex()
-                .flex_col()
-                .child(div().px_3().pt_4().child(nav))
-                .when_some(
-                    self.update_state.download_percent.filter(|_| !self.update_state.ready),
-                    |d, pct| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .mt_4()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_between()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(div().child("Downloading update"))
-                                        .child(div().child(format!("{}%", pct.min(100)))),
-                                )
-                                .child(progress_bar(pct)),
-                        )
-                    },
-                )
-                .when(self.update_state.ready, |d| {
+        let sidebar = div()
+            .w(px(SIDEBAR_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(0x191919))
+            .border_r_1()
+            .border_color(rgb(EDGE))
+            .flex()
+            .flex_col()
+            .child(div().px_3().pt_4().child(nav))
+            .when_some(
+                self.update_state
+                    .download_percent
+                    .filter(|_| !self.update_state.ready),
+                |d, pct| {
                     d.child(
-                        div().px_3().mt_4().child(
-                            self.button(
-                                "update-pill",
-                                "Restart to update",
-                                Act::RestartUpdate,
-                                false,
-                                !self.active(),
-                                cx,
+                        div()
+                            .px_3()
+                            .mt_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(div().child("Downloading update"))
+                                    .child(div().child(format!("{}%", pct.min(100)))),
                             )
-                            .text_xs()
-                            .w_full(),
-                        ),
+                            .child(progress_bar(pct)),
                     )
-                })
-                .child(div().flex_1())
-                .child(self.account_footer(cx));
+                },
+            )
+            .when(self.update_state.ready, |d| {
+                d.child(
+                    div().px_3().mt_4().child(
+                        self.button(
+                            "update-pill",
+                            "Restart to update",
+                            Act::RestartUpdate,
+                            false,
+                            !self.active(),
+                            cx,
+                        )
+                        .text_xs()
+                        .w_full(),
+                    ),
+                )
+            })
+            .child(div().flex_1())
+            .child(self.account_footer(cx));
         let status = if self.preview {
             "Design preview · Sample library. Nothing will be installed.".to_owned()
         } else {
@@ -1987,9 +2082,9 @@ impl Desktop {
                                         cx.stop_propagation();
                                     }
                                 }))
-                                .on_click(cx.listener(|app, _, w, cx| {
-                                    app.act(Act::ConsoleOpen, w, cx)
-                                }))
+                                .on_click(
+                                    cx.listener(|app, _, w, cx| app.act(Act::ConsoleOpen, w, cx)),
+                                )
                                 .child(log_label),
                         )
                     }),
@@ -2116,7 +2211,7 @@ impl Desktop {
         if self.modal.is_some() {
             body = body.child(self.modal_view(cx));
         }
-        if self.modal.is_none() && (self.install_foreground.is_some() || self.install_toast.is_some()) {
+        if self.modal.is_none() && (self.install_foreground.is_some()) {
             body = body.child(self.install_layer(cx));
         }
         root.child(body)
@@ -2136,7 +2231,13 @@ const SIDEBAR_WIDTH: f32 = 208.;
 impl PageLayout {
     fn for_width(width: f32) -> Self {
         Self {
-            gutter: if width >= 2200. { 64. } else if width >= 1600. { 48. } else { 32. },
+            gutter: if width >= 2200. {
+                64.
+            } else if width >= 1600. {
+                48.
+            } else {
+                32.
+            },
             max_width: f32::MAX,
         }
     }
@@ -2176,7 +2277,8 @@ mod layout_tests {
     #[::core::prelude::v1::test]
     fn discover_actions_keep_no_global_selection() {
         let src = include_str!("views.rs");
-        let external = &src[src.find("fn external_store_v2").unwrap()..src.find("fn settings_v2").unwrap()];
+        let external =
+            &src[src.find("fn external_store_v2").unwrap()..src.find("fn settings_v2").unwrap()];
         assert!(!external.contains("Act::Select"));
         assert!(!external.contains("Act::Install,"));
         assert!(external.contains("external-install-{i}"));

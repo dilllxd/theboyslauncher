@@ -54,6 +54,8 @@ impl Channel {
 }
 #[derive(Clone, Debug)]
 pub struct State {
+    pub version: String,
+    pub download_percent: Option<u8>,
     pub channel: Channel,
     pub ready: bool,
     pub working: bool,
@@ -62,6 +64,8 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            version: installed_version(),
+            download_percent: None,
             channel: Channel::Stable,
             ready: false,
             working: false,
@@ -69,6 +73,27 @@ impl Default for State {
         }
     }
 }
+/// Prefer the installed package identity, not the shared Rust crate version.
+pub fn installed_version() -> String {
+    use velopack::locator::{auto_locate_app_manifest, LocationContext};
+    auto_locate_app_manifest(LocationContext::FromCurrentExe)
+        .map(|locator| locator.get_manifest_version_full_string())
+        .unwrap_or_else(|_| {
+            option_env!("TBL_RELEASE_VERSION")
+                .unwrap_or("Development build")
+                .to_owned()
+        })
+}
+
+fn record_download_progress(state: &Arc<Mutex<State>>, percent: i16) {
+    if let Ok(mut state) = state.lock() {
+        let percent = percent.clamp(0, 100) as u8;
+        let percent = state.download_percent.unwrap_or(0).max(percent);
+        state.download_percent = Some(percent);
+        state.text = format!("Downloading launcher update {percent}%");
+    }
+}
+
 #[derive(Clone)]
 pub struct Updater {
     pub state: Arc<Mutex<State>>,
@@ -159,6 +184,7 @@ impl Updater {
         let mut state = self.state.lock().unwrap();
         state.channel = channel;
         state.ready = false;
+        state.download_percent = None;
         state.text = "Checking your chosen update channel…".into();
         Ok(())
     }
@@ -187,13 +213,27 @@ impl Updater {
         {
             let mut s = self.state.lock().unwrap();
             s.working = true;
+            s.download_percent = None;
+            s.text = "Checking for launcher updates…".into();
         }
         let result = (|| -> Result<bool> {
             let manager = self
                 .manager(channel)
                 .context("Not an installed Velopack build")?;
             if let UpdateCheck::UpdateAvailable(info) = manager.check_for_updates()? {
-                manager.download_updates(&info, None)?;
+                record_download_progress(&self.state, 0);
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let progress_state = Arc::clone(&self.state);
+                // The SDK drops its sender when downloading/fallback finishes. Join
+                // before clearing progress, so late messages cannot revive the bar.
+                let reader = std::thread::spawn(move || {
+                    for percent in receiver {
+                        record_download_progress(&progress_state, percent);
+                    }
+                });
+                let downloaded = manager.download_updates(&info, Some(sender));
+                let _ = reader.join();
+                downloaded?;
                 // Do not use get_update_pending_restart: Velopack only returns NEWER
                 // packages there, which silently breaks dev-to-stable downgrades.
                 write_json(
@@ -207,6 +247,7 @@ impl Updater {
         })();
         let mut s = self.state.lock().unwrap();
         s.working = false;
+        s.download_percent = None;
         match result {
             Ok(ready) => {
                 s.ready = ready;
@@ -388,4 +429,26 @@ pub(crate) fn windowless(command: &mut std::process::Command) -> &mut std::proce
         command.creation_flags(0x08000000);
     }
     command
+}
+
+#[cfg(test)]
+mod download_progress_tests {
+    use super::*;
+    #[test]
+    fn launcher_download_progress_is_bounded_and_never_moves_backwards() {
+        let state = Arc::new(Mutex::new(State::default()));
+        record_download_progress(&state, -5);
+        assert_eq!(state.lock().unwrap().download_percent, Some(0));
+        record_download_progress(&state, 70);
+        record_download_progress(&state, 15); // delta fallback to a full download
+        assert_eq!(state.lock().unwrap().download_percent, Some(70));
+        record_download_progress(&state, 120);
+        assert_eq!(state.lock().unwrap().download_percent, Some(100));
+    }
+    #[test]
+    fn launcher_identity_is_never_the_shared_crate_version() {
+        let version = installed_version();
+        assert!(!version.trim().is_empty());
+        assert_ne!(version, "0.1.0");
+    }
 }

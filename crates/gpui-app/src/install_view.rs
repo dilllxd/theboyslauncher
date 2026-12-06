@@ -1,5 +1,5 @@
 //! Foreground by default, with a background escape hatch and profile-owned cancellation.
-use crate::theme::{BG, EDGE, MUTED, PANEL, TEXT};
+use crate::theme::{BG, EDGE, MUTED, PANEL};
 use crate::{model::Page, Desktop};
 use gpui::{prelude::*, *};
 use shared::ProfileSummary;
@@ -8,7 +8,11 @@ impl Desktop {
     pub fn begin_install(&mut self, profile: &ProfileSummary, cx: &mut Context<Self>) {
         self.install_foreground = Some(profile.id.clone());
         self.page = Page::Library;
-        if !self.preparations.get(&profile.id).is_some_and(|(_, _, active)| *active) {
+        if !self
+            .preparations
+            .get(&profile.id)
+            .is_some_and(|(_, _, active)| *active)
+        {
             self.preparations.insert(
                 profile.id.clone(),
                 ("Preparing installation".into(), Some(0), true),
@@ -114,27 +118,6 @@ impl Desktop {
                     } else if ready { "Everything is downloaded. Sign in with Microsoft to play." }
                     else { "Your pack and downloaded files are kept. Retry to finish safely. Play stays unavailable until installation completes." }))
                     .child(buttons)
-            );
-        } else if let Some(text) = &self.install_toast {
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .right_5()
-                    .bottom_5()
-                    .max_w(px(420.))
-                    .p_4()
-                    .rounded_lg()
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(EDGE))
-                    .text_color(rgb(TEXT))
-                    .id("install-toast")
-                    .cursor_pointer()
-                    .child(text.clone())
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.install_toast = None;
-                        cx.notify();
-                    })),
             );
         }
         layer
