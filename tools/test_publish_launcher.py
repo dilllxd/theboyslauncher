@@ -7,6 +7,14 @@ publisher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
 
 class FeedTests(unittest.TestCase):
+    def test_publish_job_checks_out_tools_before_using_them(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("launcher-velopack.yml", "v4-release-channels.yml"):
+            text = (root / ".github" / "workflows" / name).read_text()
+            publish_job = text.split("  publish:", 1)[1]
+            self.assertLess(publish_job.index("uses: actions/checkout@v4"), publish_job.index("uses: actions/download-artifact@v4"))
+            self.assertIn("tools/publish-launcher.py", publish_job)
+
     def test_preserves_history_and_is_idempotent(self):
         a = {"Assets": [{"FileName": "old.nupkg", "Version": "5.0.0-dev.1"}]}
         b = {"Assets": [{"FileName": "new.nupkg", "Version": "5.0.0-dev.2"}]}
