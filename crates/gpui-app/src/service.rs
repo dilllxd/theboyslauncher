@@ -35,6 +35,8 @@ pub enum Command {
     Login,
 }
 pub enum Message {
+    ModsChanged(String),
+    Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     Catalog(Vec<crate::store::Pack>, String),
     Progress(String, Option<u8>),
     AuthUrl(String),
@@ -213,6 +215,7 @@ impl Service {
                 if !crate::mod_options::toggle(&root, &name).await? {
                     crate::library::toggle(&id, &name)?;
                 }
+                self.send(Message::ModsChanged(id))?;
                 Ok("Mods changed".into())
             }
             Command::ModAdd(id, path) => {
@@ -222,6 +225,7 @@ impl Service {
                     .context("Pack not found")?;
                 self.ensure_stopped(&p)?;
                 crate::library::add(&id, &path)?;
+                self.send(Message::ModsChanged(id))?;
                 Ok("Pack changed".into())
             }
             Command::ModRemove(id, name) => {
@@ -231,6 +235,7 @@ impl Service {
                     .context("Pack not found")?;
                 self.ensure_stopped(&p)?;
                 crate::library::remove(&id, &name)?;
+                self.send(Message::ModsChanged(id))?;
                 Ok("Mod moved to .removed-mods (recoverable)".into())
             }
             Command::Icon(id, path) => {

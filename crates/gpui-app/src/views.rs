@@ -991,7 +991,10 @@ impl Desktop {
                     .overflow_y_scroll()
                     .child(mods),
             );
-        if optional_count == 0 && !self.show_required {
+        if self.mods_loading {
+            mod_panel = mod_panel.child(muted("Reading mods…"));
+        }
+        if optional_count == 0 && !self.show_required && !self.mods_loading {
             mod_panel = mod_panel.child(muted("This pack has no optional mods yet."));
         }
         mod_panel = mod_panel

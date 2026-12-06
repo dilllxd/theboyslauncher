@@ -114,6 +114,8 @@ struct Desktop {
     editing: bool,
     edit_fields: [Entity<TextInput>; 7],
     mod_files: Vec<library::ModFile>,
+    mod_generation: u64,
+    mods_loading: bool,
     memory_policy: ram::Policy,
     machine: ram::Machine,
     catalog_field: Entity<TextInput>,
@@ -260,6 +262,8 @@ impl Desktop {
             editing: requested == "library-edit",
             edit_fields: std::array::from_fn(|_| cx.new(|cx| TextInput::new("", "", cx))),
             mod_files: vec![],
+            mod_generation: 0,
+            mods_loading: false,
             memory_policy: ram::Policy::default(),
             machine: if preview {
                 ram::Machine {
@@ -341,6 +345,26 @@ impl Desktop {
     }
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
+            Message::ModsChanged(id) => {
+                if self.editing && self.profiles.get(self.selected).is_some_and(|p| p.id == id) {
+                    self.request_mods(cx);
+                }
+            }
+            Message::Mods(id, generation, result) => {
+                if self.editing
+                    && generation == self.mod_generation
+                    && self.profiles.get(self.selected).is_some_and(|p| p.id == id)
+                {
+                    self.mods_loading = false;
+                    match result {
+                        Ok(mods) => self.mod_files = mods,
+                        Err(e) => {
+                            self.error = true;
+                            self.status = format!("Could not read mods: {e}");
+                        }
+                    }
+                }
+            }
             Message::Catalog(packs, source) => {
                 self.packs = packs;
                 self.catalog_status = source;
@@ -401,11 +425,6 @@ impl Desktop {
                         self.art_accents
                             .insert(p.id.clone(), theme::accessible_accent(accent));
                     }
-                    self.mod_files = if self.preview {
-                        Self::preview_mods()
-                    } else {
-                        library::mods(&p.id).unwrap_or_default()
-                    };
                     if let (Ok(root), Some(icon)) =
                         (library::profile_root(&p.id), library::metadata(&p.id).icon)
                     {
@@ -955,6 +974,25 @@ impl Desktop {
     fn memory_choice(&self) -> ram::Choice {
         ram::pick(self.machine, self.memory_policy)
     }
+    fn request_mods(&mut self, cx: &mut Context<Self>) {
+        self.mod_generation = self.mod_generation.wrapping_add(1);
+        if self.preview {
+            self.mod_files = Self::preview_mods();
+            self.mods_loading = false;
+            return;
+        }
+        let Some(id) = self.profiles.get(self.selected).map(|p| p.id.clone()) else {
+            return;
+        };
+        self.mods_loading = true;
+        let generation = self.mod_generation;
+        let tx = self.result_tx.clone();
+        self.runtime.spawn_blocking(move || {
+            let result = library::mods(&id).map_err(|e| e.to_string());
+            let _ = tx.send(Message::Mods(id, generation, result));
+        });
+        cx.notify();
+    }
     fn load_editor(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.profiles.get(self.selected) {
             self.memory_policy = if self.preview {
@@ -988,11 +1026,7 @@ impl Desktop {
                     cx.notify();
                 });
             }
-            self.mod_files = if self.preview {
-                Self::preview_mods()
-            } else {
-                library::mods(&p.id).unwrap_or_default()
-            };
+            self.request_mods(cx);
         }
         self.editor_saved = self.editor_fingerprint(cx);
         self.editor_save_error = None;
