@@ -148,6 +148,7 @@ impl super::Desktop {
             stack = stack.child(
                 div()
                     .id(("toast", id as usize))
+                    .w(px(420.))
                     .max_w(px(420.))
                     .p_4()
                     .pr_3()
@@ -165,11 +166,18 @@ impl super::Desktop {
                         app.schedule_toast_wake(cx);
                         cx.notify();
                     }))
-                    .child(div().flex_1().child(t.text.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(t.text.clone()),
+                    )
                     .child(
                         div()
                             .id(("toast-close", id as usize))
                             .cursor_pointer()
+                            .flex_shrink_0()
                             .px_2()
                             .child("Close")
                             .on_click(cx.listener(move |app, _, _, cx| {
