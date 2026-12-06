@@ -416,7 +416,11 @@ mod tests {
         let Some(expected) = std::env::var_os("TBL_GUARDIAN_CWD_PROBE") else {
             return;
         };
-        assert_eq!(std::env::current_dir().unwrap(), PathBuf::from(expected));
+        // macOS resolves /var to /private/var when reporting the working directory.
+        assert_eq!(
+            std::env::current_dir().unwrap().canonicalize().unwrap(),
+            PathBuf::from(expected).canonicalize().unwrap()
+        );
         std::io::stdout().write_all(b"ready\n").unwrap();
         std::io::stdout().flush().unwrap();
         let mut release = [0];
@@ -442,6 +446,15 @@ mod tests {
         let cmd = guardian_command(&tx.backup.join("transaction.json")).unwrap();
         // Retain the production executable and working directory, but invoke
         // this test binary's pipe-controlled helper instead of the application.
+        // Exercise the same alias-versus-real-path case on Linux as on macOS.
+        #[cfg(unix)]
+        let expected_cwd = {
+            let alias = tx.backup.with_file_name("backup-alias");
+            std::os::unix::fs::symlink(&tx.backup, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let expected_cwd = tx.backup.clone();
         let mut probe = Command::new(cmd.get_program());
         probe.current_dir(cmd.get_current_dir().unwrap());
         probe
@@ -450,7 +463,7 @@ mod tests {
                 "recovery::tests::guardian_directory_lock_probe",
                 "--nocapture",
             ])
-            .env("TBL_GUARDIAN_CWD_PROBE", &tx.backup)
+            .env("TBL_GUARDIAN_CWD_PROBE", &expected_cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
