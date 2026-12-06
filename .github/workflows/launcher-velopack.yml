@@ -56,6 +56,11 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("$pwd/tools/Upgrade-Legacy.ps1", [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
+      - name: Windows game process tree regression tests
+        if: runner.os == 'Windows'
+        env:
+          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
+        run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
       - name: Build and package unsigned installers
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
