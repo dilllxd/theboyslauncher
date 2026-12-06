@@ -320,7 +320,10 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
         return Ok(vec![s]);
     }
     if path.join("config.json").is_file() {
-        let v = json(path.join("config.json"))?;
+        let mut v = json(path.join("config.json"))?;
+        if let Some(a)=v.get("modloader").and_then(Value::as_array).cloned() {
+            v["loader"]=serde_json::json!({"loaderType":a.first(),"mcVersion":a.get(1),"loaderVersion":a.get(2),"projectID":a.get(3),"fileID":a.get(4),"source":a.get(5)});
+        }
         ensure!(
             v.pointer("/loader/mcVersion").is_some(),
             "Not a recognized GDLauncher legacy instance"
@@ -336,11 +339,22 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
         s.playtime_seconds = number(&v, &["/timePlayed"]).map(|n| n * 60);
         return Ok(vec![s]);
     }
-    if path.join("bin/version.json").is_file() {
-        let v = json(path.join("bin/version.json"))?;
-        let mut s = base(&path, ImportFormat::Technic);
-        s.game_version = string(&v, &["/inheritsFrom", "/id"]);
-        s.warnings.push("Technic custom launch patches/legacy modpack.jar are not supported; this copies game data, not custom launcher code.".into());
+    if path.join("bin/version.json").is_file() || path.join("bin/modpack.jar").is_file() {
+        let mut s=base(&path,ImportFormat::Technic);
+        let parsed=if path.join("bin/version.json").is_file() {
+            technic_modloader_from_version_json(&fs::read_to_string(path.join("bin/version.json"))?)
+        } else {
+            let mut jar=zip::ZipArchive::new(fs::File::open(path.join("bin/modpack.jar"))?)?;
+            let version = if let Ok(f)=jar.by_name("version.json") {
+                ensure!(f.size()<=16*1024*1024,"Technic metadata too large");
+                Some(serde_json::from_reader::<_,Value>(f)?)
+            } else {None};
+            if let Some(v)=version {technic_modloader_from_version_json(&serde_json::to_string(&v)?)} else {technic_modloader_from_legacy_modpack_jar(&mut jar)}
+        }?;
+        s.game_version=parsed.0;s.loader=Some(parsed.1);s.loader_version=parsed.2;
+        if s.game_version.is_none() {
+            s.warnings.push("Technic legacy metadata does not declare Minecraft version. Import is blocked until a supported exact version is available.".into());
+        }
         return Ok(vec![s]);
     }
     bail!("No supported launcher metadata found in {}", path.display())
@@ -644,8 +658,6 @@ fn blocked_name(name: &str) -> bool {
             | "mmc-pack.json"
             | "instance.json"
             | "minecraftinstance.json"
-            | "config.json"
-            | "profile.json"
             | ".lock"
             | ".ds_store"
     ) || n.contains("access_token")
@@ -657,7 +669,13 @@ fn blocked_name(name: &str) -> bool {
 fn excluded_root(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "assets"
+        "config.json"
+            | "profile.json"
+            | "import-metadata.json"
+            | "imported-mods.json"
+            | "packinfo.json"
+            | ".theboys"
+            | "assets"
             | "libraries"
             | "versions"
             | "runtime"
@@ -742,6 +760,11 @@ pub fn plan_import(
     let source = request.source;
     let version=source.game_version.as_ref().filter(|v| !v.is_empty()).context("Minecraft version could not be resolved. This source is not supported for a launchable import.")?;
     let kind=source.loader.clone().context("Modloader could not be resolved. Custom/legacy launcher patches cannot be imported safely.")?;
+    if kind != ModLoader::Vanilla {
+        let pin=source.loader_version.as_deref().filter(|s|!s.trim().is_empty())
+            .context("Exact modloader version is missing; refusing to substitute latest")?;
+        ensure_safe_path_segment(pin,"imported loader version")?;
+    }
     let mut id = profile_id_from_name(name);
     let base_id = id.clone();
     let existing =
@@ -1021,8 +1044,15 @@ pub async fn execute_import(
             copy_verified(file, &src, &staged)?;
         }
     }
+    let mut warnings = plan.warnings.clone();
+    // Identity resolution is best-effort and never changes copied mod bytes.
+    if let Err(error) = tokio::time::timeout(
+        Duration::from_secs(8), resolve_imported_mods(&staged)
+    ).await.unwrap_or_else(|_| Err(anyhow!("Mod identity lookup timed out"))) {
+        warnings.push(format!("Mod identity lookup unavailable: {error}. Copied mods remain usable, but unresolved mods are not managed."));
+    }
     // Keep non-native metadata without ever importing launcher hooks/accounts.
-    let meta = serde_json::json!({"schemaVersion":1,"sourceFormat":plan.source.format,"sourceId":plan.source.id,"loaderVersion":plan.source.loader_version,"playtimeSeconds":plan.source.playtime_seconds,"lastPlayed":plan.source.last_played,"files":plan.files,"warnings":plan.warnings});
+    let meta = serde_json::json!({"schemaVersion":1,"sourceFormat":plan.source.format,"sourceId":plan.source.id,"loader":plan.profile.loader,"gameVersion":plan.profile.game_version,"loaderVersion":plan.source.loader_version,"playtimeSeconds":plan.source.playtime_seconds,"lastPlayed":plan.source.last_played,"files":plan.files,"warnings":warnings});
     fs::write(
         staged.join("import-metadata.json"),
         serde_json::to_vec_pretty(&meta)?,
@@ -1059,7 +1089,7 @@ pub async fn execute_import(
         destination_path: display_path(&dest),
         files_copied: plan.files.len(),
         bytes_copied: plan.total_bytes,
-        warnings: plan.warnings.clone(),
+        warnings,
     })
 }
 fn copy_verified(file: &ImportFile, source_root: &Path, stage: &Path) -> Result<()> {
@@ -1167,5 +1197,81 @@ async fn execute_archive(
         }
         _ => bail!("not an archive import"),
     }
+    Ok(())
+}
+
+
+/// Imported loader pins apply only while Minecraft and loader still match.
+/// Called by every core loader-plan path, including explicit-version(None).
+pub fn imported_loader_version(profile: &ProfileSummary, dirs: &LauncherDirectories) -> Result<Option<String>> {
+    let path = profile_data_dir(dirs, &profile.id)?.join("import-metadata.json");
+    if !path.is_file() { return Ok(None); }
+    let v = json(path)?;
+    let kind: Option<ModLoader> = v.get("loader").cloned().and_then(|l|serde_json::from_value(l).ok());
+    if kind.as_ref()!=Some(&profile.loader) || v.get("gameVersion").and_then(Value::as_str)!=Some(&profile.game_version) { return Ok(None); }
+    let version = string(&v, &["/loaderVersion"]);
+    if let Some(version)=&version { ensure_safe_path_segment(version, "imported loader version")?; }
+    Ok(version)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct ImportedModIdentity {
+    pub relative_path: String,
+    pub sha1: String,
+    pub project_id: Option<String>,
+    pub version_id: Option<String>,
+    pub version_number: Option<String>,
+}
+
+fn apply_modrinth_identities(mods: &mut [ImportedModIdentity], response: &Value) {
+    for m in mods {
+        let Some(v)=response.get(&m.sha1) else {continue};
+        // Require the returned version to explicitly contain the queried file hash.
+        let verified=v.get("files").and_then(Value::as_array).is_some_and(|files|
+            files.iter().any(|f|f.pointer("/hashes/sha1").and_then(Value::as_str)==Some(m.sha1.as_str())));
+        if verified && string(v,&["/project_id"]).is_some() && string(v,&["/id"]).is_some() {
+            m.project_id=string(v,&["/project_id"]);m.version_id=string(v,&["/id"]);
+            m.version_number=string(v,&["/version_number"]);
+        }
+    }
+}
+
+/// Offline reading for future mod-management UI. Unmatched hashes have no identity.
+pub fn load_imported_mod_identities(profile: &ProfileSummary, dirs: &LauncherDirectories) -> Result<Vec<ImportedModIdentity>> {
+    let p=profile_data_dir(dirs,&profile.id)?.join("imported-mods.json");
+    if !p.is_file() {return Ok(vec![])}
+    Ok(serde_json::from_value(json(p)?)?)
+}
+
+async fn resolve_imported_mods(stage: &Path) -> Result<()> {
+    let mut mods=vec![];
+    if let Ok(entries)=fs::read_dir(stage.join("mods")) {
+        for e in entries {
+            let e=e?; let p=e.path(); let name=e.file_name().to_string_lossy().into_owned();
+            if !e.file_type()?.is_file() || !(name.ends_with(".jar")||name.ends_with(".jar.disabled")) {continue}
+            let mut file=fs::File::open(&p)?;let mut hash=Sha1::new();let mut bytes=[0u8;65536];
+            loop {let n=file.read(&mut bytes)?;if n==0 {break} hash.update(&bytes[..n]);}
+            mods.push(ImportedModIdentity{relative_path:format!("mods/{name}"),sha1:format!("{:x}",hash.finalize()),project_id:None,version_id:None,version_number:None});
+        }
+    }
+    mods.sort_by(|a,b|a.relative_path.cmp(&b.relative_path));
+    let path=stage.join("imported-mods.json");
+    // Persist unresolved local inventory before any networking, including timeouts.
+    fs::write(&path,serde_json::to_vec_pretty(&mods)?)?;
+    if mods.is_empty() {return Ok(())}
+    let client=reqwest::Client::builder().timeout(Duration::from_secs(6)).redirect(reqwest::redirect::Policy::none())
+        .user_agent("dilllxd/theboyslauncher (import identity lookup)").build()?;
+    for batch in mods.chunks_mut(200) {
+        let hashes:Vec<_>=batch.iter().map(|m|m.sha1.clone()).collect();
+        let mut response=client.post("https://api.modrinth.com/v2/version_files").json(&serde_json::json!({"hashes":hashes,"algorithm":"sha1"})).send().await?.error_for_status()?;
+        let mut body=Vec::new();
+        while let Some(chunk)=response.chunk().await? {
+            ensure!(body.len()+chunk.len()<=16*1024*1024,"mod identity response too large");
+            body.extend_from_slice(&chunk);
+        }
+        apply_modrinth_identities(batch,&serde_json::from_slice::<Value>(&body)?);
+    }
+    fs::write(path,serde_json::to_vec_pretty(&mods)?)?;
     Ok(())
 }

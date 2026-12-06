@@ -17184,6 +17184,10 @@ fn build_modloader_download_plan_for_profile_and_version(
     loader_version_override: Option<&str>,
     directories: &LauncherDirectories,
 ) -> Result<DownloadPlan> {
+    let imported_loader_version = if loader_version_override.is_none() {
+        imports::imported_loader_version(profile, directories)?
+    } else { None };
+    let loader_version_override = loader_version_override.or(imported_loader_version.as_deref());
     ensure!(
         profile.loader != ModLoader::Vanilla,
         "vanilla profiles do not require a modloader download plan"
