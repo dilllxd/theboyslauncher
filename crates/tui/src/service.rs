@@ -1,0 +1,316 @@
+use std::{path::PathBuf, sync::{mpsc::SyncSender, Arc}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use anyhow::{bail, ensure, Context, Result};
+use launcher_core as core;
+use serde::Deserialize;
+use shared::*;
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+pub enum Command {
+    Refresh,
+    Search(String, String),
+    Install(DiscoverModpackSearchResult),
+    Prepare(ProfileSummary),
+    Play(ProfileSummary),
+    Create(CreateProfileRequest),
+    Settings(LauncherSettings),
+    Login,
+    Friends,
+}
+pub enum Message {
+    Progress(String, Option<u8>),
+    AuthUrl(String),
+    Snapshot(Vec<ProfileSummary>, LauncherSettings, Option<String>),
+    Search(Vec<DiscoverModpackSearchResult>),
+    Friends(Vec<String>),
+    Done(Result<String, String>),
+}
+#[derive(Clone)]
+pub struct Service {
+    pub processes: Arc<core::ProcessRegistry>,
+    tx: SyncSender<Message>,
+}
+impl Service {
+    pub fn new(tx: SyncSender<Message>) -> Self {
+        Self { tx, processes: Arc::new(core::ProcessRegistry::new()) }
+    }
+    fn note(&self, text: impl Into<String>, percent: Option<u8>) {
+        let _ = self.tx.try_send(Message::Progress(text.into(), percent));
+    }
+    pub async fn run(&self, command: Command) {
+        // Error strings from OAuth/HTTP clients may include credentials or callback codes.
+        let sensitive = matches!(command, Command::Login | Command::Friends);
+        let result = self.execute(command).await;
+        let result = result.map_err(|e| if sensitive {
+            "Sign-in or friends request failed. Check your connection and sign in again.".to_owned()
+        } else { format!("{e:#}") });
+        let _ = self.tx.send(Message::Done(result));
+    }
+    async fn execute(&self, command: Command) -> Result<String> {
+        match command {
+            Command::Refresh => { self.snapshot()?; Ok("Library refreshed".into()) }
+            Command::Search(provider, query) => {
+                self.note(format!("Searching {provider}"), None);
+                let hits = core::search_discover_modpacks(provider, query, 40).await?;
+                let n = hits.len();
+                self.tx.send(Message::Search(hits))?;
+                Ok(format!("{n} packs found"))
+            }
+            Command::Create(request) => {
+                let p = core::create_profile(request)?;
+                self.snapshot()?;
+                Ok(format!("Created {}. Play will prepare game files.", p.name))
+            }
+            Command::Settings(settings) => {
+                core::save_settings(&settings)?;
+                self.snapshot()?;
+                Ok("Settings saved".into())
+            }
+            Command::Prepare(p) => {
+                self.ensure_stopped(&p)?;
+                self.prepare(&p, None).await?;
+                Ok(format!("{} is ready", p.name))
+            }
+            Command::Play(p) => {
+                self.ensure_stopped(&p)?;
+                self.play(&p).await?;
+                self.snapshot()?;
+                Ok(format!("{} is running", p.name))
+            }
+            Command::Install(hit) => {
+                ensure!(hit.install_available, "This provider does not offer an automatic download for this pack");
+                self.install(&hit).await?;
+                self.snapshot()?;
+                Ok(format!("{} installed", hit.title))
+            }
+            Command::Login => { self.login().await?; self.snapshot()?; Ok("Microsoft account connected".into()) }
+            Command::Friends => {
+                let rows = self.friends().await?;
+                let count = rows.len();
+                self.tx.send(Message::Friends(rows))?;
+                Ok(format!("{count} friend relationships loaded"))
+            }
+        }
+    }
+    fn snapshot(&self) -> Result<()> {
+        // Never forward stored sessions or tokens to the UI.
+        self.tx.send(Message::Snapshot(core::load_profiles()?, core::load_settings()?,
+            core::load_minecraft_session()?.map(|s| s.session.username)))?;
+        Ok(())
+    }
+    fn ensure_stopped(&self, p: &ProfileSummary) -> Result<()> {
+        ensure!(!self.processes.list()?.iter().any(|x| x.command.env.iter().any(|v| v.key == "THEBOYSLAUNCHER_PROFILE_ID" && v.value == p.id)
+            && x.state == ManagedProcessState::Running), "This instance is already running");
+        Ok(())
+    }
+    async fn downloads(&self, plan: &DownloadPlan) -> Result<()> {
+        let log = core::LauncherEventLog::new();
+        core::execute_download_plan_with_event_callback(plan, |event| {
+            let percent = event.progress_percent;
+            // Core normalizes raw artifact events into player-facing categories.
+            let rows = log.record_event(event)?;
+            if let Some(row) = rows.last() { self.note(row.message.clone(), percent); }
+            Ok(())
+        }).await?;
+        Ok(())
+    }
+    async fn java(&self, p: &ProfileSummary, dirs: &LauncherDirectories) -> Result<()> {
+        let settings = core::load_settings()?;
+        if p.java_runtime_override_path.is_some() || settings.java_runtime_override_path.is_some() {
+            return Ok(());
+        }
+        let required = core::required_java_major_for_minecraft(&p.game_version);
+        if core::discover_java_runtimes().iter().any(|j|
+            j.major_version == required || (required != 8 && j.major_version >= required)) {
+            return Ok(());
+        }
+        self.note("Preparing a compatible Java runtime", None);
+        let entry = core::fetch_recommended_java_runtime_manifest().await?.into_iter()
+            .filter(|j| j.major_version == required || (required != 8 && j.major_version >= required))
+            .min_by_key(|j| j.major_version).context("Install compatible Java or set its path in Settings")?;
+        let request = core::java_runtime_request_from_manifest_entry(&entry);
+        let plan = core::build_managed_java_runtime_download_plan(request, dirs)?;
+        self.downloads(&plan).await?;
+        core::execute_managed_java_runtime_install(&plan)?;
+        Ok(())
+    }
+    async fn prepare(&self, p: &ProfileSummary, loader_version: Option<&str>) -> Result<()> {
+        let dirs = core::prepare_launcher_directories()?;
+        self.java(p, &dirs).await?;
+        self.note("Preparing Minecraft", None);
+        let vanilla = core::build_vanilla_download_plan(Some(&p.game_version), &dirs).await?;
+        self.downloads(&vanilla).await?;
+        core::extract_native_libraries_from_download_plan(&vanilla)?;
+        if p.loader != ModLoader::Vanilla {
+            self.note("Preparing mod loader", None);
+            let loader = core::build_modloader_download_plan_for_profile_with_loader_version(p, loader_version, &dirs)?;
+            self.downloads(&loader).await?;
+            core::extract_modloader_installer_metadata_for_profile(p, &loader, &dirs)?;
+            if let Some(deps) = core::build_modloader_dependency_download_plan_for_profile(p, &dirs)? {
+                self.downloads(&deps).await?;
+            }
+            core::execute_modloader_installer_processors_for_profile_with_event_callback(p, &core::load_settings()?, &dirs, |e| {
+                self.note(e.message, e.progress_percent); Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    async fn play(&self, p: &ProfileSummary) -> Result<()> {
+        let settings = core::load_settings()?;
+        let dirs = core::prepare_launcher_directories()?;
+        let mut saved = core::load_minecraft_session()?;
+        if let Some(session) = &saved {
+            if session.expires_at_unix_seconds.is_none_or(|expires| expires <= now() + 60) {
+                self.note("Refreshing Microsoft session", None);
+                saved = Some(core::refresh_saved_minecraft_session().await
+                    .map_err(|_| anyhow::anyhow!("Sign in again before launching this account"))?);
+            }
+        }
+        let plan = || -> Result<LaunchPlan> {
+            match &saved {
+                Some(s) => core::build_stored_authenticated_launch_plan(&p.id, &settings, &dirs, s, None),
+                None => core::build_offline_launch_plan(&p.id, &settings, &dirs),
+            }
+        };
+        // Fully cached instances launch without network access.
+        let spec = match plan().and_then(|p| core::build_process_command_spec(&p)) {
+            Ok(spec) => spec,
+            Err(_) => {
+                self.prepare(p, None).await?;
+                core::build_process_command_spec(&plan()?)?
+            }
+        };
+        self.note("Starting game", None);
+        let child = self.processes.spawn(spec)?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let running = self.processes.list()?.iter().any(|x| x.id == child.id && x.state == ManagedProcessState::Running);
+        ensure!(running, "Game exited during startup. Check Java and instance configuration.");
+        core::mark_profile_launched(&p.id)?;
+        Ok(())
+    }
+    async fn install(&self, hit: &DiscoverModpackSearchResult) -> Result<()> {
+        let dirs = core::prepare_launcher_directories()?;
+        self.note("Resolving pack archive", None);
+        let (archive, download) = if hit.provider == "modrinth" {
+            let resolved = match &hit.latest_version_id {
+                Some(version) => core::resolve_modrinth_modpack_archive_version(&hit.project_id, version).await?,
+                None => core::resolve_modrinth_modpack_archive(&hit.project_id).await?,
+            };
+            // Do not trust a provider-supplied filename as a filesystem path.
+            let path = PathBuf::from(&dirs.cache_dir).join("tui-downloads").join(format!("{}.mrpack", uuid::Uuid::new_v4()));
+            let item = DownloadItem {
+                id: "tui-pack-archive".into(), kind: DownloadKind::PackFile,
+                url: resolved.url, size: resolved.size, destination: path.to_string_lossy().into_owned(),
+                sha1: None, sha256: None, sha512: None, md5: None, murmur2: None,
+            };
+            (path, DownloadPlan { version_id: resolved.version_id, items: vec![item] })
+        } else if hit.provider == "curseforge" {
+            let plan = core::fetch_curseforge_modpack_download_plan(&InstallDiscoveredModpackRequest {
+                provider: hit.provider.clone(), project_id: hit.project_id.clone(),
+                version_id: hit.latest_version_id.clone(), name: Some(hit.title.clone()),
+            }, &dirs).await?;
+            (plan.archive_path, plan.archive_download_plan)
+        } else { bail!("Only Modrinth and CurseForge installs are supported in the TUI"); };
+        self.downloads(&download).await?;
+        // Validate the planned ID before extracting anything. Never overwrite an existing instance.
+        let (p, loader, files) = if core::modpack_archive_contains_modrinth_index(&archive)? {
+            let plan = core::build_modrinth_modpack_archive_install_plan(&archive, Some(&hit.title), &dirs)?;
+            self.check_new_profile(&plan.profile, &dirs)?;
+            core::extract_modrinth_modpack_archive(&archive, &plan, &dirs)?;
+            (plan.profile, plan.loader_version, plan.file_download_plan)
+        } else {
+            let plan = core::build_curseforge_modpack_archive_install_plan(&archive, Some(&hit.title), &dirs)?;
+            self.check_new_profile(&plan.profile, &dirs)?;
+            let files = core::resolve_curseforge_modpack_mod_download_plan(&archive, &plan, &dirs).await?;
+            core::extract_curseforge_modpack_archive(&archive, &plan, &dirs)?;
+            (plan.profile, plan.loader_version, files)
+        };
+        self.downloads(&files).await?;
+        self.prepare(&p, loader.as_deref()).await?;
+        core::persist_installed_pack_profile(p)?;
+        let _ = std::fs::remove_file(archive);
+        Ok(())
+    }
+    fn check_new_profile(&self, p: &ProfileSummary, dirs: &LauncherDirectories) -> Result<()> {
+        ensure!(!core::load_profiles()?.iter().any(|x| x.id == p.id), "An instance with this name already exists");
+        ensure!(!PathBuf::from(&dirs.data_dir).join("profiles").join(&p.id).exists(),
+            "An instance directory with this name already exists. Choose a different pack name.");
+        Ok(())
+    }
+    async fn login(&self) -> Result<()> {
+        let v4 = TcpListener::bind("127.0.0.1:53682").await.ok();
+        let v6 = TcpListener::bind("[::1]:53682").await.ok();
+        ensure!(v4.is_some() || v6.is_some(), "Microsoft callback port is busy");
+        let id = std::env::var("THEBOYS_MICROSOFT_CLIENT_ID").unwrap_or_else(|_| "d10dfc60-1a42-44a8-b3af-edf4f5ee2c1f".into());
+        let flow = core::start_microsoft_auth_flow(&id)?;
+        self.tx.send(Message::AuthUrl(flow.auth_url.clone()))?;
+        let _ = open_url(&flow.auth_url);
+        self.note("Waiting for Microsoft sign-in in your browser", None);
+        tokio::time::timeout(Duration::from_secs(180), async {
+            loop {
+                async fn accept(l: &Option<TcpListener>) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+                    match l { Some(l) => l.accept().await, None => std::future::pending().await }
+                }
+                let (mut stream, _) = tokio::select! { r = accept(&v4) => r?, r = accept(&v6) => r? };
+                let mut bytes = [0u8; 8192];
+                let count = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut bytes)).await??;
+                let line = String::from_utf8_lossy(&bytes[..count]);
+                let target = line.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
+                let callback = format!("http://localhost:53682{target}");
+                let plan = core::plan_microsoft_token_exchange(MicrosoftAuthCallback {
+                    callback_url: callback, expected_state: flow.state.clone(),
+                    code_verifier: flow.code_verifier.clone(), client_id: flow.client_id.clone(),
+                });
+                let Ok(plan) = plan else {
+                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    continue;
+                };
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 46\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\nYou can return to TheBoysLauncher terminal now.\n").await;
+                let tokens = core::exchange_microsoft_authorization_code(plan).await?;
+                core::authenticate_and_save_minecraft_session(&tokens).await?;
+                return Ok::<(), anyhow::Error>(());
+            }
+        }).await??;
+        Ok(())
+    }
+    async fn friends(&self) -> Result<Vec<String>> {
+        let mut s = core::load_minecraft_session()?.context("Sign in first")?;
+        if s.expires_at_unix_seconds.is_none_or(|x| x <= now() + 60) {
+            s = core::refresh_saved_minecraft_session().await?;
+        }
+        // Fixed trusted HTTPS origin. Never send Minecraft credentials to user-supplied URLs.
+        let origin = "https://launcher.dylan.lol";
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build()?;
+        let response = client.post(format!("{origin}/sessions/minecraft")).json(&serde_json::json!({
+            "minecraftUuid": s.session.uuid, "minecraftName": s.session.username,
+            "accessToken": s.session.access_token, "expiresAtUnixSeconds": s.expires_at_unix_seconds
+        })).send().await?.error_for_status()?;
+        #[derive(Deserialize)]
+        #[serde(rename_all="camelCase")]
+        struct Session { account_id: uuid::Uuid, access_token: String }
+        let session: Session = response.json().await?;
+        #[derive(Deserialize)]
+        #[serde(rename_all="camelCase")]
+        struct Friend { account_id: uuid::Uuid, status: String, muted: bool }
+        let friends: Vec<Friend> = client.get(format!("{origin}/friends/{}", session.account_id))
+            .bearer_auth(session.access_token).send().await?.error_for_status()?.json().await?;
+        Ok(friends.into_iter().map(|f| format!("{}  {}{}", f.account_id, f.status,
+            if f.muted { " (muted)" } else { "" })).collect())
+    }
+    pub fn stop_all(&self) {
+        if let Ok(rows) = self.processes.list() {
+            for row in rows { if row.state == ManagedProcessState::Running { let _ = self.processes.stop(row.id); } }
+        }
+    }
+}
+pub fn open_url(url: &str) -> Result<()> {
+    ensure!(url.starts_with("https://login.live.com/"), "Only Microsoft sign-in URLs can be opened");
+    #[cfg(target_os="linux")]
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(target_os="macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(windows)]
+    let mut cmd = { let mut c = std::process::Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c };
+    cmd.arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;
+    Ok(())
+}
+fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }

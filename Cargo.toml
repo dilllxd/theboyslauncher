@@ -3,6 +3,7 @@ members = [
   "src-tauri",
   "crates/shared",
   "crates/launcher-core",
+  "crates/tui",
   "crates/social-backend",
 ]
 resolver = "2"
