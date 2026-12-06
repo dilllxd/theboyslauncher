@@ -437,6 +437,20 @@ impl Desktop {
             }
             app.profiles = model::sample_profiles();
             app.hits = model::sample_hits();
+            if requested == "discover-modrinth" {
+                app.page = Page::Discover;
+                app.preferences.modrinth = true;
+                app.provider = 1;
+                // Exact-identity fixture. First two results are uninstalled; the third
+                // is installed under a different local name to prove title independence.
+                if let (Some(hit), Some(template)) = (app.hits.get(2), app.profiles.first()) {
+                    let mut profile = template.clone();
+                    profile.id = "preview-external-installed".into();
+                    profile.name = "Renamed external pack".into();
+                    app.discovery_origins.insert(profile.id.clone(), (hit.provider.clone(), hit.project_id.clone()));
+                    app.profiles.push(profile);
+                }
+            }
             app.status = "Preview only. Sample worlds are not installed.".into();
         }
         // The first-frame callback starts the initial refresh. Starting it here
