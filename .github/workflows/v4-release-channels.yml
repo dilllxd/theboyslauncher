@@ -31,6 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gpui-native-release
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
@@ -76,7 +79,7 @@ jobs:
           if ! gh release view "$tag" --repo dilllxd/theboyslauncher >/dev/null 2>&1; then
             flags=()
             if [ "$RELEASE_CHANNEL" = dev ]; then flags+=(--prerelease); fi
-            gh release create "$tag" --repo dilllxd/theboyslauncher --title "Launcher $RELEASE_CHANNEL" --notes "Unsigned launcher installers and delta updates." "${flags[@]}"
+            gh release create "$tag" --repo dilllxd/theboyslauncher --target "${{ github.sha }}" --title "Launcher $RELEASE_CHANNEL" --notes "Unsigned launcher installers and delta updates." "${flags[@]}"
           fi
       - name: Upload packages and platform-specific feeds
         env:

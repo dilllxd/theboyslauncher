@@ -68,10 +68,11 @@ def main():
         print("No previous feed yet. This platform's first release will be full-only.")
     else:
         run("vpk", "download", "http", "--url", url, "--channel", channel, "--outputDir", out)
+    icon = ROOT / "crates/gpui-app/assets/logo" / {"win": "tbl.ico", "linux": "tbl-256.png", "osx": "tbl.icns"}[os_name]
     run("vpk", "pack", "--packId", "TheBoysLauncher", "--packTitle", "TheBoysLauncher",
         "--packVersion", args.version, "--packDir", stage, "--mainExe", exe,
         "--runtime", f"{os_name}-{arch}", "--channel", channel, "--outputDir", out,
-        "--delta", "BestSpeed")
+        "--delta", "BestSpeed", "--icon", icon)
     # A macOS user installs this zip into ~/Applications instead of a system-wide pkg.
     # Velopack's update package still contains the .app and UpdateMac.
     if os_name == "osx":
