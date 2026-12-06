@@ -614,7 +614,7 @@ fn official_unresolved_alias_is_a_label_not_an_installable_version() {
         "raw-id":{"name":"  ","type":"latest-snapshot","lastVersionId":"latest-snapshot","gameDir":"snapshot-worlds"}
     }}"#,
     );
-    let source = inspect_source(t.path()).unwrap().remove(0);
+    let source = official_with_manifest(t.path(), || None).unwrap().remove(0);
     assert_eq!(source.name, "Latest snapshot");
     assert_eq!(source.version_label.as_deref(), Some("Latest snapshot"));
     assert!(source.game_version.is_none());

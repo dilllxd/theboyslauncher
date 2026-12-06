@@ -494,7 +494,65 @@ fn technic_registry(root: &Path) -> Result<Vec<ImportSource>> {
     Ok(sources)
 }
 
+// Successful lookups are reused for this launch, without writing into the source.
+static OFFICIAL_IMPORT_MANIFEST: OnceLock<Value> = OnceLock::new();
+
+fn official_manifest() -> Result<Value> {
+    if let Some(manifest) = OFFICIAL_IMPORT_MANIFEST.get() {
+        return Ok(manifest.clone());
+    }
+    // Discovery runs on the service's blocking worker. A private runtime also
+    // allows library callers already inside a runtime to inspect safely.
+    let manifest = std::thread::spawn(|| -> Result<Value> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let client = metadata_http_client_with_timeout(Duration::from_secs(5))?;
+                let mut response = client
+                    .get(VERSION_MANIFEST_URL)
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                let mut body = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    ensure!(
+                        body.len().saturating_add(chunk.len()) <= 16 * 1024 * 1024,
+                        "Minecraft version manifest exceeds 16 MiB"
+                    );
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(serde_json::from_slice::<Value>(&body)?)
+            })
+    })
+    .join()
+    .map_err(|_| anyhow!("Minecraft manifest lookup failed"))??;
+    let _ = OFFICIAL_IMPORT_MANIFEST.set(manifest.clone());
+    Ok(manifest)
+}
+
+fn official_alias(version: &str) -> Option<(&'static str, &'static str)> {
+    match version {
+        "latest-release" => Some(("release", "Latest release")),
+        "latest-snapshot" => Some(("snapshot", "Latest snapshot")),
+        _ => None,
+    }
+}
+
+fn official_latest(manifest: &Value, key: &str) -> Option<String> {
+    string(manifest, &[&format!("/latest/{key}")]).filter(|v| looks_like_minecraft_version(v))
+}
+
 fn official(path: &Path) -> Result<Vec<ImportSource>> {
+    official_with_manifest(path, || official_manifest().ok())
+}
+
+fn official_with_manifest(
+    path: &Path,
+    mut fetch_manifest: impl FnMut() -> Option<Value>,
+) -> Result<Vec<ImportSource>> {
+    // At most one network attempt per inspection, even if it fails.
+    let mut fetched_manifest: Option<Option<Value>> = None;
     let metadata = [
         "launcher_profiles.json",
         "launcher_profiles_microsoft_store.json",
@@ -514,26 +572,18 @@ fn official(path: &Path) -> Result<Vec<ImportSource>> {
         let mut s = base(path, ImportFormat::Official);
         s.id.push_str(&format!(":{id}"));
         let kind = string(p, &["/type"]).unwrap_or_default();
-        let alias = match kind.as_str() {
-            "latest-release" => Some(("release", "Latest release")),
-            "latest-snapshot" => Some(("snapshot", "Latest snapshot")),
-            _ => None,
-        };
+        let alias = official_alias(&kind);
         s.name = string(p, &["/name"]).unwrap_or_else(|| {
             alias
                 .map(|(_, label)| label.to_owned())
                 .unwrap_or_else(|| "Minecraft".into())
         });
         let requested = string(p, &["/lastVersionId"]).or_else(|| alias.map(|_| kind.clone()));
-        let alias_key = match requested.as_deref() {
-            Some("latest-release") => Some(("release", "Latest release")),
-            Some("latest-snapshot") => Some(("snapshot", "Latest snapshot")),
-            _ => None,
-        };
+        let alias_key = requested.as_deref().and_then(official_alias);
         let version = if let Some((key, label)) = alias_key {
             s.version_label = Some(label.into());
-            // Discovery remains read-only/offline. Never guess a concrete release
-            // or put a UI label into game_version (which later drives installation).
+            // Prefer the source's offline metadata; fetch only missing/invalid aliases.
+            // Pin the result now so preview and import use exactly the same version.
             [
                 "version_manifest_v2.json",
                 "version_manifest.json",
@@ -542,7 +592,13 @@ fn official(path: &Path) -> Result<Vec<ImportSource>> {
             ]
             .iter()
             .filter_map(|name| json(path.join(name)).ok())
-            .find_map(|manifest| string(&manifest, &[&format!("/latest/{key}")]))
+            .find_map(|manifest| official_latest(&manifest, key))
+            .or_else(|| {
+                fetched_manifest
+                    .get_or_insert_with(&mut fetch_manifest)
+                    .as_ref()
+                    .and_then(|manifest| official_latest(manifest, key))
+            })
         } else {
             requested
         };
@@ -1637,3 +1693,157 @@ async fn resolve_imported_mods(stage: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod official_dynamic_tests {
+    use super::*;
+
+    fn fixture(profiles: Value) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("launcher_profiles.json"),
+            serde_json::to_vec(&serde_json::json!({ "profiles": profiles })).unwrap(),
+        )
+        .unwrap();
+        root
+    }
+
+    fn manifest() -> Value {
+        serde_json::json!({"latest":{"release":"1.21.11","snapshot":"25w45a"}})
+    }
+
+    #[test]
+    fn uncached_dynamic_versions_resolve_once_without_changing_sources() {
+        let root = fixture(serde_json::json!({
+            "release": {"name":"My release","lastVersionId":"latest-release","gameDir":"release"},
+            "snapshot": {"name":"My snapshot","lastVersionId":"latest-snapshot","gameDir":"snapshot"}
+        }));
+        let before = fs::read(root.path().join("launcher_profiles.json")).unwrap();
+        let mut calls = 0;
+        let sources = official_with_manifest(root.path(), || {
+            calls += 1;
+            Some(manifest())
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(sources[0].name, "My release");
+        assert_eq!(sources[0].game_version.as_deref(), Some("1.21.11"));
+        assert_eq!(sources[1].game_version.as_deref(), Some("25w45a"));
+        assert_eq!(
+            fs::read(root.path().join("launcher_profiles.json")).unwrap(),
+            before
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn offline_cached_aliases_and_profile_type_fallback() {
+        let root = fixture(serde_json::json!({
+            "release": {"type":"latest-release","gameDir":"release"},
+            "snapshot": {"type":"latest-snapshot","lastVersionId":"","gameDir":"snapshot"}
+        }));
+        fs::create_dir(root.path().join("versions")).unwrap();
+        fs::write(
+            root.path().join("versions/version_manifest.json"),
+            serde_json::to_vec(&manifest()).unwrap(),
+        )
+        .unwrap();
+        let sources =
+            official_with_manifest(root.path(), || panic!("cache must avoid network")).unwrap();
+        assert_eq!(sources[0].name, "Latest release");
+        assert_eq!(sources[0].game_version.as_deref(), Some("1.21.11"));
+        assert_eq!(sources[1].game_version.as_deref(), Some("25w45a"));
+    }
+
+    #[test]
+    fn explicit_and_custom_versions_do_not_follow_profile_type() {
+        let root = fixture(serde_json::json!({
+            "explicit": {"name":"Pinned","type":"latest-release","lastVersionId":"1.20.1","gameDir":"pinned"},
+            "custom": {"name":"Fabric worlds","type":"latest-release","lastVersionId":"fabric-custom","gameDir":"fabric"}
+        }));
+        fs::create_dir_all(root.path().join("versions/fabric-custom")).unwrap();
+        fs::write(root.path().join("versions/fabric-custom/fabric-custom.json"),
+            r#"{"inheritsFrom":"1.20.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.16.10"}]}"#).unwrap();
+        let sources =
+            official_with_manifest(root.path(), || panic!("explicit versions must not fetch"))
+                .unwrap();
+        let custom = sources.iter().find(|s| s.name == "Fabric worlds").unwrap();
+        assert_eq!(custom.game_version.as_deref(), Some("1.20.1"));
+        assert_eq!(custom.loader, Some(ModLoader::Fabric));
+        assert_eq!(custom.loader_version.as_deref(), Some("0.16.10"));
+        let pinned = sources.iter().find(|s| s.name == "Pinned").unwrap();
+        assert_eq!(pinned.game_version.as_deref(), Some("1.20.1"));
+        assert!(pinned.version_label.is_none());
+    }
+
+    #[test]
+    fn invalid_cache_fetches_but_offline_failure_never_guesses() {
+        let root = fixture(serde_json::json!({
+            "release": {"type":"latest-release","gameDir":"release"},
+            "snapshot": {"type":"latest-snapshot","gameDir":"snapshot"}
+        }));
+        fs::write(
+            root.path().join("version_manifest_v2.json"),
+            r#"{"latest":{"release":"../escape","snapshot":"latest-snapshot"}}"#,
+        )
+        .unwrap();
+        let mut attempts = 0;
+        let unresolved = official_with_manifest(root.path(), || {
+            attempts += 1;
+            None
+        })
+        .unwrap();
+        assert_eq!(attempts, 1);
+        assert!(unresolved.iter().all(|s| s.game_version.is_none()));
+        assert!(unresolved.iter().all(|s| s.version_label.is_some()));
+        let resolved = official_with_manifest(root.path(), || Some(manifest())).unwrap();
+        assert_eq!(resolved[0].game_version.as_deref(), Some("1.21.11"));
+        assert_eq!(resolved[1].game_version.as_deref(), Some("25w45a"));
+    }
+
+    #[tokio::test]
+    async fn dynamic_import_pins_version_and_cancellation_leaves_source_untouched() {
+        let root = fixture(serde_json::json!({
+            "release": {"name":"My worlds","type":"latest-release"}
+        }));
+        fs::create_dir_all(root.path().join("saves/world")).unwrap();
+        fs::write(root.path().join("saves/world/level.dat"), b"world").unwrap();
+        let source = official_with_manifest(root.path(), || Some(manifest()))
+            .unwrap()
+            .remove(0);
+        let destination = tempfile::tempdir().unwrap();
+        let dirs = LauncherDirectories {
+            data_dir: display_path(&destination.path().join("data")),
+            cache_dir: display_path(&destination.path().join("cache")),
+            config_dir: display_path(&destination.path().join("config")),
+            log_dir: display_path(&destination.path().join("logs")),
+        };
+        let plan = plan_import(
+            FullImportRequest {
+                name: source.name.clone(),
+                source,
+                mode: ImportMode::Copy,
+            },
+            &dirs,
+        )
+        .unwrap();
+        assert_eq!(plan.profile.game_version, "1.21.11");
+        let mut cancelled = false;
+        let result = execute_import_with_progress(&plan, &dirs, |label, _| {
+            if label == "Copying pack files" {
+                cancelled = true;
+                bail!("cancelled");
+            }
+            Ok(())
+        })
+        .await;
+        assert!(cancelled);
+        assert!(result.is_err());
+        assert!(!Path::new(&plan.destination_path).exists());
+        assert_eq!(
+            fs::read(root.path().join("saves/world/level.dat")).unwrap(),
+            b"world"
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+}
