@@ -1645,7 +1645,7 @@ impl Desktop {
                     .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Reduce motion")).child(muted("Turns off every particle effect and seasonal background.")))
                     .child(self.button("motion-toggle",if self.preferences.reduce_motion{"On"}else{"Off"},Act::ToggleMotion,self.preferences.reduce_motion,true,cx).w(px(110.))))
                 .child(div().pt_4().border_t_1().border_color(rgb(EDGE)).flex().items_center().gap_6()
-                    .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Seasonal background")).child(muted(if self.preferences.reduce_motion{"Paused while Reduce motion is on."}else{"A little snowfall in December. Quiet the rest of the year."})))
+                    .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Seasonal background")))
                     .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"Automatic"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("These choices save immediately.")))
             .child(div().mt_8().flex().gap_8().items_start()
