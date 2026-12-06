@@ -137,11 +137,14 @@ pub(crate) fn prepare(config: &Path, root: &Path) -> Result<PathBuf> {
     )?;
     Ok(path)
 }
-pub(crate) fn start_guardian(path: &Path) -> Result<()> {
+fn guardian_command(path: &Path) -> Result<Command> {
     let dir = path.parent().context("Recovery path")?;
     let exe = fs::read_to_string(dir.join("guardian-path"))?;
     let mut cmd = Command::new(exe);
-    cmd.arg("--launcher-update-watch")
+    // Windows keeps a process working directory open, blocking Velopack's rename.
+    // The helper must release the installed tree even while it waits for health.
+    cmd.current_dir(dir)
+        .arg("--launcher-update-watch")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -151,7 +154,11 @@ pub(crate) fn start_guardian(path: &Path) -> Result<()> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut child = cmd.spawn()?;
+    Ok(cmd)
+}
+pub(crate) fn start_guardian(path: &Path) -> Result<()> {
+    let dir = path.parent().context("Recovery path")?;
+    let mut child = guardian_command(path)?.spawn()?;
     let start = Instant::now();
     while !dir.join("watching").exists() {
         ensure!(child.try_wait()?.is_none(), "Recovery helper stopped");
@@ -262,6 +269,8 @@ fn watch_for(path: &Path, timeout: Duration, restart: bool) -> Result<()> {
     } else {
         Command::new(&tx.executable)
     };
+    // Keep recovery launches independent of the tree that an updater replaces.
+    cmd.current_dir(&tx.backup);
     if restart {
         crate::windowless(&mut cmd);
         cmd.spawn()?;
@@ -347,6 +356,97 @@ mod tests {
         };
         (d, tx)
     }
+    #[test]
+    fn guardian_command_uses_backup_directory_outside_install() {
+        let (_d, tx) = fixture();
+        let executable = std::env::current_exe().unwrap();
+        fs::write(
+            tx.backup.join("guardian-path"),
+            executable.to_str().unwrap(),
+        )
+        .unwrap();
+        let path = tx.backup.join("transaction.json");
+        let cmd = guardian_command(&path).unwrap();
+        assert_eq!(cmd.get_program(), executable.as_os_str());
+        assert_eq!(cmd.get_current_dir(), Some(tx.backup.as_path()));
+        assert!(!cmd.get_current_dir().unwrap().starts_with(&tx.install));
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                std::ffi::OsStr::new("--launcher-update-watch"),
+                path.as_os_str()
+            ]
+        );
+    }
+
+    // A separate test process holds the command's actual working directory open.
+    // Pipes synchronize its lifetime without timing guesses or polling.
+    #[test]
+    fn guardian_directory_lock_probe() {
+        use std::io::{Read, Write};
+        let Some(expected) = std::env::var_os("TBL_GUARDIAN_CWD_PROBE") else {
+            return;
+        };
+        assert_eq!(std::env::current_dir().unwrap(), PathBuf::from(expected));
+        std::io::stdout().write_all(b"ready\n").unwrap();
+        std::io::stdout().flush().unwrap();
+        let mut release = [0];
+        std::io::stdin().read_exact(&mut release).unwrap();
+    }
+
+    #[test]
+    fn installed_tree_can_be_renamed_while_guardian_process_runs() {
+        use std::io::{BufRead, BufReader, Write};
+        struct Probe(std::process::Child);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let (_d, tx) = fixture();
+        fs::write(
+            tx.backup.join("guardian-path"),
+            std::env::current_exe().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let cmd = guardian_command(&tx.backup.join("transaction.json")).unwrap();
+        // Retain the production executable and working directory, but invoke
+        // this test binary's pipe-controlled helper instead of the application.
+        let mut probe = Command::new(cmd.get_program());
+        probe.current_dir(cmd.get_current_dir().unwrap());
+        probe
+            .args([
+                "--exact",
+                "recovery::tests::guardian_directory_lock_probe",
+                "--nocapture",
+            ])
+            .env("TBL_GUARDIAN_CWD_PROBE", &tx.backup)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = Probe(probe.spawn().unwrap());
+        let mut output = BufReader::new(child.0.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "Probe stopped before ready"
+            );
+            if line.ends_with("ready\n") {
+                break;
+            }
+        }
+        assert!(child.0.try_wait().unwrap().is_none());
+        let renamed = tx.install.with_file_name("installed.old");
+        fs::rename(&tx.install, &renamed).unwrap();
+        assert_eq!(fs::read(renamed.join("version")).unwrap(), b"broken");
+        child.0.stdin.take().unwrap().write_all(b"x").unwrap();
+        assert!(child.0.wait().unwrap().success());
+    }
+
     #[test]
     fn watchdog_timeout_restores_binary_and_config() {
         let (_d, mut tx) = fixture();
