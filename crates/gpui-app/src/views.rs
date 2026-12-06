@@ -1,7 +1,7 @@
 use super::*;
 
 fn settings_cards_row() -> Div {
-    let mut row = div().mt_8().flex().gap_8();
+    let mut row = div().mt_8().flex().flex_wrap().gap_8();
     // Let the taller card size the row, including the dev-to-stable notice.
     row.style().align_items = Some(AlignItems::Stretch);
     row
@@ -1636,71 +1636,6 @@ impl Desktop {
         ))
     }
     fn settings_v2(&self, cx: &mut Context<Self>) -> Div {
-        let mut account = panel()
-            .p_7()
-            .flex()
-            .items_center()
-            .gap_8()
-            .child(
-                div()
-                    .size(px(45.))
-                    .rounded_full()
-                    .bg(rgb(SELECT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(LIME))
-                    .font_weight(FontWeight::BOLD)
-                    .child("MC"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.account.clone().unwrap_or_else(|| "Account".into())),
-                    )
-                    .child(muted(if self.account.is_some() {
-                        "Microsoft account connected"
-                    } else {
-                        "Sign in with Microsoft to play. A Minecraft account is required."
-                    })),
-            )
-            .child(self.button(
-                "account-sign-in",
-                if self.account.is_some() {
-                    "Switch account"
-                } else {
-                    "Sign in with Microsoft"
-                },
-                Act::Login,
-                true,
-                !self.busy,
-                cx,
-            ));
-        if self.auth_url.is_some() {
-            account = account
-                .child(self.button(
-                    "auth-browser",
-                    "Open sign-in",
-                    Act::Browser,
-                    false,
-                    true,
-                    cx,
-                ))
-                .child(self.button(
-                    "auth-copy",
-                    "Copy sign-in link",
-                    Act::CopyAuth,
-                    false,
-                    true,
-                    cx,
-                ));
-        }
         let data = if self.preview {
             "~/.local/share/theboyslauncher".into()
         } else {
@@ -1710,7 +1645,6 @@ impl Desktop {
         };
         div().flex().flex_col()
             .child(self.page_heading("Settings"))
-            .child(account)
             .child(panel().mt_6().p_6().flex().flex_col().gap_4()
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Appearance and motion"))
                 .child(div().flex().items_center().gap_6()
@@ -1721,7 +1655,7 @@ impl Desktop {
                     .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"On"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("These choices save immediately.")))
             .child(settings_cards_row()
-                .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
+                .child(panel().flex_1().min_w(px(SETTINGS_CARD_MIN)).p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game"))
                     .child(muted("Memory and Java are chosen automatically for every pack. To change them for one pack, open Edit pack."))
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
@@ -1729,7 +1663,7 @@ impl Desktop {
                         .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(data))
                         .child(self.button("settings-data","Open folder",Act::OpenData,false,true,cx))
                         .child(self.button("settings-import","Run importer",Act::OpenImport,false,!self.busy,cx))))
-                .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
+                .child(panel().flex_1().min_w(px(SETTINGS_CARD_MIN)).p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Your Discover page"))
                     .child(muted("TheBoysStore is always first. Add other stores only if you want them."))
                     .child(div().flex().items_center().justify_between().child(div().child("Modrinth")).child(self.button("toggle-modrinth",if self.preferences.modrinth{"On"}else{"Off"},Act::ToggleSource(true),self.preferences.modrinth,!self.busy,cx)))
@@ -1820,7 +1754,7 @@ impl Desktop {
         }
         let sidebar =
             div()
-                .w(px(208.))
+                .w(px(SIDEBAR_WIDTH))
                 .flex_shrink_0()
                 .h_full()
                 .bg(rgb(0x191919))
@@ -2106,11 +2040,13 @@ struct PageLayout {
     gutter: f32,
     max_width: f32,
 }
+const SETTINGS_CARD_MIN: f32 = 380.;
+const SIDEBAR_WIDTH: f32 = 208.;
 impl PageLayout {
     fn for_width(width: f32) -> Self {
         Self {
-            gutter: if width >= 1600. { 48. } else { 32. },
-            max_width: 1480.,
+            gutter: if width >= 2200. { 64. } else if width >= 1600. { 48. } else { 32. },
+            max_width: f32::MAX,
         }
     }
 }
@@ -2125,15 +2061,24 @@ mod layout_tests {
     }
 
     #[::core::prelude::v1::test]
-    fn target_sizes_keep_breathing_room_and_bound_content() {
-        let compact = PageLayout::for_width(1280.);
-        let wide = PageLayout::for_width(1920.);
-        assert_eq!(compact.gutter, 32.);
-        assert_eq!(wide.gutter, 48.);
-        assert_eq!(
-            (1280. - 208. - 2. * compact.gutter).min(compact.max_width),
-            1008.
-        );
-        assert_eq!((1920. - 208. - 2. * wide.gutter).min(wide.max_width), 1480.);
+    fn content_grows_with_window_without_a_cap() {
+        for (w, gutter) in [(1280., 32.), (1920., 48.), (2560., 64.)] {
+            let l = PageLayout::for_width(w);
+            assert_eq!(l.gutter, gutter);
+            let content = w - SIDEBAR_WIDTH - 2. * l.gutter;
+            assert!(content.min(l.max_width) == content);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn settings_cards_reflow_by_breakpoint() {
+        let per_row = |w: f32| {
+            let l = PageLayout::for_width(w);
+            let c = w - SIDEBAR_WIDTH - 2. * l.gutter;
+            ((c + 32.) / (SETTINGS_CARD_MIN + 32.)).floor() as u32
+        };
+        assert_eq!(per_row(1280.), 2);
+        assert!(per_row(1920.) >= 3);
+        assert!(per_row(2560.) >= per_row(1920.));
     }
 }
