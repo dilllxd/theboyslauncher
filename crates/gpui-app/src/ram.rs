@@ -91,13 +91,40 @@ pub fn apply(profile: &mut ProfileSummary, choice: &Choice) {
         profile.jvm_args.push("-XX:+UseG1GC".into());
     }
 }
+/// Optional launcher-specific packwiz hints, in MiB. Catalog policy wins.
+pub fn with_manifest(root: &std::path::Path, mut policy: Policy) -> Policy {
+    let read = || -> Option<toml::Value> {
+        let path = crate::library::child(root, std::path::Path::new("pack.toml")).ok()?;
+        if std::fs::metadata(&path).ok()?.len() > 65536 {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()?.parse().ok()
+    };
+    if let Some(doc) = read() {
+        let value = |key: &str| {
+            doc.get("options")
+                .and_then(|v| v.get("theboys"))
+                .and_then(|v| v.get(key))
+                .or_else(|| doc.get(key))
+                .and_then(toml::Value::as_integer)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| (512..=131072).contains(v))
+        };
+        policy.min_mb = policy.min_mb.or_else(|| value("minRam"));
+        policy.recommended_mb = policy.recommended_mb.or_else(|| value("recommendedRam"));
+    }
+    policy
+}
 pub fn load(id: &str) -> Policy {
-    crate::library::profile_root(id)
+    let policy = crate::library::profile_root(id)
         .ok()
         .and_then(|r| crate::library::child(&r, std::path::Path::new(".memory.json")).ok())
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    crate::library::profile_root(id)
+        .map(|root| with_manifest(&root, policy))
+        .unwrap_or(policy)
 }
 pub fn save(id: &str, p: Policy) -> anyhow::Result<()> {
     let root = crate::library::profile_root(id)?;
@@ -109,6 +136,33 @@ pub fn save(id: &str, p: Policy) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manifest_hints_are_optional_bounded_and_catalog_has_priority() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pack.toml");
+        std::fs::write(&path, "[options.theboys]\nminRam=4096\nrecommendedRam=6144").unwrap();
+        let p = with_manifest(root.path(), Policy::default());
+        assert_eq!(p.min_mb, Some(4096));
+        assert_eq!(p.recommended_mb, Some(6144));
+        let p = with_manifest(
+            root.path(),
+            Policy {
+                min_mb: Some(2048),
+                manual_mb: Some(5120),
+                ..Policy::default()
+            },
+        );
+        assert_eq!(p.min_mb, Some(2048));
+        assert_eq!(p.recommended_mb, Some(6144));
+        assert_eq!(p.manual_mb, Some(5120));
+        std::fs::write(&path, "minRam=-1\nrecommendedRam=9999999").unwrap();
+        let p = with_manifest(root.path(), Policy::default());
+        assert!(p.min_mb.is_none() && p.recommended_mb.is_none());
+        std::fs::write(&path, "not [toml").unwrap();
+        assert!(with_manifest(root.path(), Policy::default())
+            .min_mb
+            .is_none());
+    }
     #[test]
     fn machine_sizes_and_busy_pcs() {
         let p = Policy {

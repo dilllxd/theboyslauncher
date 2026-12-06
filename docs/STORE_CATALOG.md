@@ -2,7 +2,7 @@ TheBoys Store catalog
 
 The desktop app reads https://modpacks.dylan.lol/modpacks.json by default. Host the existing JSON and packwiz files on any HTTPS static host. Settings can change the catalog URL. A validated, URL-specific cache is used offline, then the bundled WinterPack listing. Offline browsing does not bundle Minecraft or mod files. The actual hosted catalog currently contains one pack; the app does not invent additional store listings.
 
-The catalog is an array, or an object wrapping the array in `modpacks` or `packs`. Each item needs a unique `id` (ASCII letters, digits, hyphens and underscores), `instanceName`, and HTTPS `packUrl` pointing at packwiz's pack.toml. Existing optional fields remain compatible. These include `displayName`, `description`, `author`, `tags`, `category`, `default`, `lastUpdated`, `changelog`, `minRam` and `recommendedRam`. RAM values are MiB. Minecraft, loader and exact loader version come from pack.toml, not editable profile fields.
+The catalog is an array, or an object wrapping the array in `modpacks` or `packs`. Each item needs a unique `id` (ASCII letters, digits, hyphens and underscores), `instanceName`, and HTTPS `packUrl` pointing at packwiz's pack.toml. Existing optional fields remain compatible. These include `displayName`, `description`, `author`, `tags`, `category`, `default`, `lastUpdated`, `changelog`, `minRam` and `recommendedRam`. RAM values are MiB. If a catalog value is absent, an installed pack.toml may provide minRam and recommendedRam either at top level or under [options.theboys]. Catalog values take priority; invalid hints are ignored and manifest reads are capped at 64 KiB. Minecraft, loader and exact loader version come from pack.toml, not editable profile fields.
 
 ```json
 [

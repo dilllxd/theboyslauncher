@@ -147,6 +147,7 @@ impl Service {
                     },
                 )
                 .await?;
+                resolved.policy = crate::ram::with_manifest(&root, resolved.policy);
                 let choice = crate::ram::pick(crate::ram::Machine::detect(), resolved.policy);
                 crate::ram::apply(&mut resolved.profile, &choice);
                 core::persist_installed_pack_profile(resolved.profile)?;

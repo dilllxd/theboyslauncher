@@ -4,9 +4,9 @@ Source is on the local gpui-v2 branch. Builds and headless checks ran on Linux x
 
 Current checks
 
-The current desktop debug build passes. All-target desktop clippy passes with --no-deps and warnings denied. Desktop tests report 25 passed and 2 ignored. One ignored test downloads and executes a real Minecraft client and remains unrun. The other is the opt-in live packwiz metadata test, which was explicitly run separately and passed against https://modpacks.dylan.lol/winterpack-modpack/pack.toml. It resolved Minecraft 1.20.1, Forge 47.4.0, and a 581-file native download plan. This verifies live metadata/provider resolution, not a full game install or launch.
+The current desktop debug build passes. All-target desktop clippy passes with --no-deps and warnings denied. Desktop tests report 26 passed and 2 ignored. One ignored test downloads and executes a real Minecraft client and remains unrun. The other is the opt-in live packwiz metadata test, which was explicitly run separately and passed against https://modpacks.dylan.lol/winterpack-modpack/pack.toml. It resolved Minecraft 1.20.1, Forge 47.4.0, and a 581-file native download plan. This verifies live metadata/provider resolution, not a full game install or launch.
 
-The new launcher-core optional-inventory fixture test passes. It verifies that the new inventory API includes initially disabled optional client mods, excludes server-only mods, and preserves the older API's default filtering. Desktop tests cover archive mod names/icons, optional choices, required locks, path safety, incremental file ownership, memory choices and theme contrast.
+The new launcher-core optional-inventory fixture test passes. It verifies that the new inventory API includes initially disabled optional client mods, excludes server-only mods, and preserves the older API's default filtering. Desktop tests cover archive mod names/icons, optional choices, required locks, path safety, incremental file ownership, memory choices, bounded manifest RAM hints and theme contrast.
 
 Full workspace tests are not claimed green. Existing launcher-core platform-specific fixtures have Windows-native/classpath assumptions that fail on Linux; those unrelated fixtures were not rewritten. Cargo also reports a transitive proc-macro-error2 future-incompatibility notice.
 
