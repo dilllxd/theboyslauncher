@@ -42,6 +42,7 @@ pub enum Message {
     Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     ImportFound(Vec<launcher_core::imports::ImportSource>),
     ImportPlans(crate::import_ui::Plans),
+    UpdateTick,
     Catalog(Vec<crate::store::Pack>, String),
     Progress(String, Option<u8>),
     AuthUrl(String),

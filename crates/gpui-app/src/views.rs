@@ -1672,7 +1672,12 @@ impl Desktop {
                     .child(muted("CurseForge needs CURSEFORGE_API_KEY. Provider toggles save immediately.").w_full())
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
-                        .child(muted("Development build · install launcher updates manually. Pack updates are available in your library.")))))
+
+                        .child(muted(self.update_state.text.clone()))
+                        .child(self.button("update-channel",if self.update_state.channel==launcher_update::Channel::Dev {"Get early updates (dev) · On"}else{"Get early updates (dev) · Off"},Act::UpdateChannel,false,!self.update_state.working,cx))
+                        .child(muted("Downloads quietly. Restarts only when you are not playing. Switching off dev can install an older stable version."))
+                        .child(self.button("uninstall-launcher","Uninstall launcher…",Act::Uninstall,false,!self.active(),cx))
+                        .when(self.update_state.ready,|d|d.child(self.button("settings-update","Restart to update",Act::RestartUpdate,true,!self.active(),cx))))))
     }
     fn move_page_scroll(&self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let max = f32::from(self.page_scroll.max_offset().height);
@@ -1697,6 +1702,9 @@ impl Desktop {
             let weak = cx.entity().downgrade();
             window.on_next_frame(move |_, cx| {
                 let _ = weak.update(cx, |app, cx| {
+                    if !app.preview {
+                        launcher_update::mark_healthy();
+                    }
                     if app.startup_report {
                         eprintln!("FIRST_FRAME_MS={}", app.started.elapsed().as_millis());
                     }
@@ -1748,6 +1756,22 @@ impl Desktop {
                 .flex()
                 .flex_col()
                 .child(div().px_3().pt_4().child(nav))
+                .when(self.update_state.ready, |d| {
+                    d.child(
+                        div().px_3().mt_4().child(
+                            self.button(
+                                "update-pill",
+                                "Restart to update",
+                                Act::RestartUpdate,
+                                false,
+                                !self.active(),
+                                cx,
+                            )
+                            .text_xs()
+                            .w_full(),
+                        ),
+                    )
+                })
                 .child(div().flex_1())
                 .child(
                     div()
@@ -1916,6 +1940,7 @@ impl Desktop {
                         Some(Modal::Install) => app.act(Act::ConfirmInstall, w, cx),
                         Some(Modal::New) => app.act(Act::Create, w, cx),
                         Some(Modal::Quit) => app.act(Act::ConfirmQuit, w, cx),
+                        Some(Modal::Uninstall) => {}
                         None => {}
                     }
                 }

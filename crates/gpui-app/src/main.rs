@@ -58,6 +58,11 @@ enum Act {
     Advanced,
     Danger,
     ShowRequired,
+    UpdateChannel,
+    Uninstall,
+    ToggleRemoveSettings,
+    ConfirmUninstall,
+    RestartUpdate,
 
     Select(usize),
     OpenImport,
@@ -94,9 +99,13 @@ enum Modal {
     Quit,
     Delete,
     Store,
+    Uninstall,
 }
 
 struct Desktop {
+    remove_settings: bool,
+    updater: Option<launcher_update::Updater>,
+    update_state: launcher_update::State,
     root_focus: FocusHandle,
     memory_focus: FocusHandle,
     page_scroll: ScrollHandle,
@@ -239,7 +248,32 @@ impl Desktop {
         }
         let catalog_field =
             cx.new(|cx| TextInput::new(preferences.catalog_url.clone(), "Catalog URL", cx));
+        let updater = if preview {
+            None
+        } else {
+            launcher_core::prepare_launcher_directories()
+                .ok()
+                .and_then(|d| launcher_update::Updater::new(d.config_dir.into()).ok())
+        };
+        let mut update_state = updater.as_ref().map(|u| u.snapshot()).unwrap_or_default();
+        if preview {
+            update_state.text = "Ready when you are. Your game can keep running.".into();
+            update_state.ready = true;
+        }
+        if let Some(u) = &updater {
+            u.start();
+            let tick = tx.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if tick.send(Message::UpdateTick).is_err() {
+                    break;
+                }
+            });
+        }
         let mut app = Self {
+            remove_settings: false,
+            updater,
+            update_state,
             root_focus: cx.focus_handle(),
             memory_focus: cx.focus_handle().tab_stop(true),
             page_scroll: ScrollHandle::new(),
@@ -366,6 +400,15 @@ impl Desktop {
         if requested == "pack-detail" {
             app.page = Page::Discover;
         }
+        if !preview {
+            if let Ok(d) = launcher_core::prepare_launcher_directories() {
+                if let Some(notice) =
+                    launcher_update::take_notice(std::path::Path::new(&d.config_dir))
+                {
+                    app.status = notice;
+                }
+            }
+        }
         if app.editing {
             app.load_editor(cx);
         }
@@ -391,6 +434,11 @@ impl Desktop {
                             self.status = format!("Could not read mods: {e}");
                         }
                     }
+                }
+            }
+            Message::UpdateTick => {
+                if let Some(u) = &self.updater {
+                    self.update_state = u.snapshot();
                 }
             }
             Message::Catalog(packs, source) => {
@@ -580,6 +628,8 @@ impl Desktop {
                     | Act::ConfirmQuit
                     | Act::ConfirmDelete
                     | Act::ConfirmStore
+                    | Act::ToggleRemoveSettings
+                    | Act::ConfirmUninstall
             )
         {
             return;
@@ -625,6 +675,58 @@ impl Desktop {
             Act::Advanced => self.advanced = !self.advanced,
             Act::ShowRequired => self.show_required = !self.show_required,
             Act::Danger => self.danger = !self.danger,
+            Act::Uninstall => {
+                self.remove_settings = false;
+                self.modal = Some(Modal::Uninstall);
+            }
+            Act::ToggleRemoveSettings => self.remove_settings = !self.remove_settings,
+            Act::ConfirmUninstall => {
+                if self.active() || java_running() {
+                    self.error = true;
+                    self.status = "Finish playing before uninstalling.".into();
+                } else if self.preview {
+                    self.modal = None;
+                    self.status = "Preview only. Nothing removed.".into();
+                } else {
+                    let result = launcher_core::prepare_launcher_directories().and_then(|d| {
+                        launcher_update::uninstall(
+                            std::path::Path::new(&d.config_dir),
+                            self.remove_settings,
+                        )
+                    });
+                    match result {
+                        Ok(()) => cx.quit(),
+                        Err(e) => {
+                            self.error = true;
+                            self.status = e.to_string();
+                        }
+                    }
+                }
+            }
+            Act::UpdateChannel => {
+                let next = if self.update_state.channel == launcher_update::Channel::Stable {
+                    launcher_update::Channel::Dev
+                } else {
+                    launcher_update::Channel::Stable
+                };
+                if let Some(u) = &self.updater {
+                    if let Err(e) = u.switch(next) {
+                        self.status = e.to_string();
+                        self.error = true;
+                    }
+                    self.update_state = u.snapshot();
+                } else {
+                    self.update_state.channel = next;
+                }
+            }
+            Act::RestartUpdate => {
+                if let Some(u) = &self.updater {
+                    if let Err(e) = u.apply(self.active() || java_running()) {
+                        self.status = e.to_string();
+                        self.error = true;
+                    }
+                }
+            }
             Act::MoreActions => self.more_actions = !self.more_actions,
             Act::Page(page) => {
                 self.page = page;
@@ -1250,6 +1352,7 @@ impl Desktop {
             Modal::Install => (format!("Install {}?", self.install_pending.as_ref().map(|h|model::clean(&h.title)).unwrap_or_default()), "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.", "Install pack", Act::ConfirmInstall),
             Modal::Store => (format!("{} {}?",if self.store_pending.as_ref().is_some_and(|(_,u)|*u) {"Update"}else{"Install"},self.store_pending.as_ref().map(|(p,_)|p.name()).unwrap_or_default()),"Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.","Continue",Act::ConfirmStore),
             Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
+            Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds and Minecraft files will stay. Keep launcher settings too, unless you choose to remove them below.","Uninstall",Act::ConfirmUninstall),
             Modal::Quit => ("Close the launcher?".into(), "Downloads will be cancelled. Games started by this launcher will be stopped.", "Close launcher", Act::ConfirmQuit),
         };
         let mut card = div()
@@ -1282,6 +1385,20 @@ impl Desktop {
                         .child(self.new_fields[i].clone()),
                 );
             }
+        }
+        if modal == Modal::Uninstall {
+            card = card.child(self.button(
+                "remove-user-settings",
+                if self.remove_settings {
+                    "Remove launcher settings and sign-in data · On"
+                } else {
+                    "Remove launcher settings and sign-in data · Off"
+                },
+                Act::ToggleRemoveSettings,
+                false,
+                true,
+                cx,
+            ));
         }
         if self.error {
             card = card.child(div().text_color(rgb(RED)).child(self.status.clone()));
@@ -1331,7 +1448,34 @@ impl Render for Desktop {
     }
 }
 
+fn java_running() -> bool {
+    let system = sysinfo::System::new_all();
+    system.processes().values().any(|p| {
+        let name = p.name().to_string_lossy().to_ascii_lowercase();
+        matches!(name.as_str(), "java" | "javaw" | "java.exe" | "javaw.exe")
+            || (p.pid().as_u32() != std::process::id()
+                && matches!(name.as_str(), "tbl-desktop" | "tbl-desktop.exe"))
+    })
+}
 fn main() {
+    match launcher_update::early_start() {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("Update recovery failed: {e:#}");
+            return;
+        }
+    }
+    velopack_start();
+    if !std::env::args().any(|a| a == "--preview" || a == "--launcher-update-health") {
+        if let Ok(d) = launcher_core::prepare_launcher_directories() {
+            if let Ok(u) = launcher_update::Updater::new(d.config_dir.into()) {
+                if let Err(e) = u.startup_apply(java_running()) {
+                    eprintln!("Update deferred: {e:#}");
+                }
+            }
+        }
+    }
     let started = std::time::Instant::now();
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -1378,4 +1522,8 @@ fn main() {
         .expect("open launcher window");
         cx.activate(true);
     });
+}
+
+fn velopack_start() {
+    launcher_update::initialize();
 }
