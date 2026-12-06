@@ -93,17 +93,7 @@ jobs:
             if [ "$RELEASE_CHANNEL" = dev ]; then flags+=(--prerelease); fi
             gh release create "$tag" --repo dilllxd/theboyslauncher --target "${{ github.sha }}" --title "Launcher $RELEASE_CHANNEL" --notes "Unsigned launcher installers and delta updates." "${flags[@]}"
           fi
-      - name: Upload packages and platform-specific feeds
-        env:
-          VPK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish packages then merge rolling platform feeds
         run: |
-          for dir in dist/velopack/*; do
-            channel=$(basename "$dir")
-            flags=()
-            if [ "$RELEASE_CHANNEL" = dev ]; then flags+=(--pre); fi
-            vpk upload github --repoUrl https://github.com/dilllxd/theboyslauncher --channel "$channel" --outputDir "$dir" --tag "launcher-$RELEASE_CHANNEL" --releaseName "Launcher $RELEASE_CHANNEL" --publish --merge "${flags[@]}"
-          done
-
-      - name: Upload guarded Windows upgrade helper
-        run: |
-          gh release upload "launcher-$RELEASE_CHANNEL" dist/velopack/*/Upgrade-Legacy.ps1 --repo dilllxd/theboyslauncher --clobber
+          python3 -m unittest discover -s tools -p test_publish_launcher.py
+          python3 tools/publish-launcher.py --channel "$RELEASE_CHANNEL"
