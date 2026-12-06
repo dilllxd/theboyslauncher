@@ -1760,7 +1760,17 @@ impl Desktop {
                             .child(muted(model::clean(&h.description)))
                             .child(muted(model::downloads(h.downloads))),
                     )
-                    .child({
+                    .child(if let Some(profile) = external_installed_index(
+                        self.profiles.iter().map(|q| q.id.as_str()),
+                        &self.discovery_origins,
+                        &h.provider,
+                        &h.project_id,
+                    ) {
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(self.play_button(SharedString::from(format!("external-play-{i}")), profile, cx))
+                            .into_any_element()
+                    } else {
                         let hit = h.clone();
                         self.click_button(
                             SharedString::from(format!("external-install-{i}")),
@@ -1777,6 +1787,7 @@ impl Desktop {
                                 }
                             },
                         )
+                        .into_any_element()
                     }),
             );
         }
@@ -2216,6 +2227,20 @@ impl Desktop {
     }
 }
 
+fn external_installed_index<'a>(
+    profile_ids: impl Iterator<Item = &'a str>,
+    origins: &std::collections::HashMap<String, (String, String)>,
+    provider: &str,
+    project_id: &str,
+) -> Option<usize> {
+    profile_ids.enumerate().find_map(|(index, id)| {
+        origins
+            .get(id)
+            .filter(|(p, q)| p == provider && q == project_id)
+            .map(|_| index)
+    })
+}
+
 /// Both target window sizes share a readable content boundary.
 #[derive(Clone, Copy, Debug)]
 struct PageLayout {
@@ -2280,5 +2305,19 @@ mod layout_tests {
         assert!(external.contains("external-install-{i}"));
         assert!(src.contains("store-card-{i}"));
         assert!(src.contains("fn pack_header"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn external_origin_lookup_never_guesses_by_title() {
+        let mut origins = std::collections::HashMap::new();
+        origins.insert("a".to_string(), ("modrinth".to_string(), "p1".to_string()));
+        origins.insert("b".to_string(), ("curseforge".to_string(), "p1".to_string()));
+        origins.insert("c".to_string(), ("modrinth".to_string(), "p2".to_string()));
+        let ids = ["legacy", "a", "b", "c"];
+        let find = |prov, proj| external_installed_index(ids.iter().copied(), &origins, prov, proj);
+        assert_eq!(find("modrinth", "p1"), Some(1));
+        assert_eq!(find("curseforge", "p1"), Some(2));
+        assert_eq!(find("modrinth", "p2"), Some(3));
+        assert_eq!(find("modrinth", "p3"), None);
     }
 }
