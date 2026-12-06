@@ -179,7 +179,8 @@ impl Desktop {
         let accent = self.pack_accent(pack_id);
         let effect = self.pack_effect(pack_id);
         let running = self.is_running(pack_id);
-        let accent = if running { 0xc96a6a } else { accent };
+        let hover_accent = if running { 0xc96a6a } else { accent };
+        let accent = if running { theme::PANEL } else { accent };
         let enabled = running || !self.busy;
         let motion = !running && !self.preferences.reduce_motion && effect != theme::Effect::None;
         let burst = self
@@ -200,14 +201,27 @@ impl Desktop {
             .justify_center()
             .rounded_lg()
             .bg(rgb(if enabled { accent } else { PANEL }))
-            .text_color(rgb(if enabled { BG } else { MUTED }))
+            .text_color(rgb(if !enabled {
+                MUTED
+            } else if running {
+                TEXT
+            } else {
+                BG
+            }))
             .border_1()
-            .border_color(rgb(if enabled { accent } else { EDGE }))
+            .border_color(rgb(if running || !enabled { EDGE } else { accent }))
             .font_weight(FontWeight::BOLD)
             .focus(|s| s.border_color(rgb(TEXT)))
             .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(theme::mix(accent, TEXT, 0.2))))
+                d.cursor_pointer().hover(move |s| {
+                    if running {
+                        s.bg(rgb(hover_accent))
+                            .text_color(rgb(BG))
+                            .border_color(rgb(hover_accent))
+                    } else {
+                        s.bg(rgb(theme::mix(accent, TEXT, 0.2)))
+                    }
+                })
             })
             .on_hover(cx.listener(move |app, hovered, _, cx| {
                 app.hovered_play = if *hovered {

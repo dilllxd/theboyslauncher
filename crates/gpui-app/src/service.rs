@@ -43,6 +43,7 @@ pub enum Message {
     ImportFound(Vec<launcher_core::imports::ImportSource>),
     ImportPlans(crate::import_ui::Plans),
     UpdateTick,
+    GameTick,
     Catalog(Vec<crate::store::Pack>, String),
     Progress(String, Option<u8>),
     AuthUrl(String),

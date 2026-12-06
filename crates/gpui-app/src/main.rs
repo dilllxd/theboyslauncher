@@ -154,6 +154,8 @@ struct Desktop {
     store_pending: Option<(store::Pack, bool)>,
 
     hovered_play: Option<String>,
+    stop_target: Option<(String, Vec<String>)>,
+    running_ids: Vec<String>,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
     art_accents: std::collections::HashMap<String, u32>,
@@ -276,6 +278,15 @@ impl Desktop {
                 }
             });
         }
+        if !preview {
+            let tick = tx.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if tick.send(Message::GameTick).is_err() {
+                    break;
+                }
+            });
+        }
         let auto_import = !preview && !preferences.importer_checked;
         let mut app = Self {
             auto_import,
@@ -353,6 +364,8 @@ impl Desktop {
             store_pending: None,
 
             hovered_play: None,
+            stop_target: None,
+            running_ids: vec![],
             burst_play: None,
             effect_nonce: 0,
             art_accents: [
@@ -444,6 +457,19 @@ impl Desktop {
                         }
                     }
                 }
+            }
+            Message::GameTick => {
+                let mut ids: Vec<String> = self
+                    .profiles
+                    .iter()
+                    .filter(|p| self.is_running(&p.id))
+                    .map(|p| p.id.clone())
+                    .collect();
+                ids.sort();
+                if ids == self.running_ids {
+                    return;
+                }
+                self.running_ids = ids;
             }
             Message::UpdateTick => {
                 if let Some(u) = &self.updater {
@@ -837,23 +863,40 @@ impl Desktop {
                 }
             }
             Act::Stop => {
-                if self.is_running(self.profiles.get(self.selected).map(|p| p.id.as_str()).unwrap_or("")) {
-                    self.modal = Some(Modal::StopGame);
+                if let Some(p) = self.profiles.get(self.selected) {
+                    let ids: Vec<String> = self
+                        .service
+                        .processes
+                        .list()
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|x| {
+                            x.state == ManagedProcessState::Running
+                                && x.command.env.iter().any(|e| {
+                                    e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == p.id
+                                })
+                        })
+                        .map(|x| x.id.to_string())
+                        .collect();
+                    if !ids.is_empty() {
+                        self.stop_target = Some((p.id.clone(), ids));
+                        self.modal = Some(Modal::StopGame);
+                    }
                 }
             }
             Act::ConfirmStop => {
                 self.modal = None;
+                let target = self.stop_target.take();
                 if self.preview {
                     return;
                 }
-                if let Some(p) = self.profiles.get(self.selected) {
+                if let Some((profile_id, ids)) = target {
                     for process in self.service.processes.list().unwrap_or_default() {
                         if process.state == ManagedProcessState::Running
-                            && process
-                                .command
-                                .env
-                                .iter()
-                                .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == p.id)
+                            && ids.contains(&process.id.to_string())
+                            && process.command.env.iter().any(|e| {
+                                e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == profile_id
+                            })
                         {
                             self.status = match self.service.processes.stop(process.id) {
                                 Ok(_) => "Game stopped.".into(),
@@ -1147,6 +1190,7 @@ impl Desktop {
             }
             Act::Close => {
                 self.modal = None;
+                self.stop_target = None;
                 self.install_pending = None;
             }
             Act::Quit => {
