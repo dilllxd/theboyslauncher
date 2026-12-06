@@ -1,0 +1,34 @@
+Pack installation behavior
+
+Creating a pack, installing from the store and importing a pack prepare its
+Minecraft version, Java, selected mod loader, libraries, assets and pack files.
+A library entry appears before background preparation finishes. Installation
+opens a foreground panel with the current step and percentage. Keep using
+launcher dismisses only that panel, not the installation.
+
+An installing card shows progress and keeps Play unavailable until all its
+steps complete. Completion produces a dismissible toast. Failed and cancelled
+installations retain their pack and checked downloads, show Retry installation,
+and cannot masquerade as ready. A trusted preparation record outside the pack
+folder preserves exact loader pins and missing pack downloads across restarts.
+Archive overrides cannot forge that record. Deleting a pack removes its record.
+
+Each profile has one owned preparation worker. Play at the service boundary
+joins it rather than downloading twice. Dropping a waiter does not stop that
+worker. Cancellation targets only its profile and aborts the worker's owned
+async downloads; other profiles continue. Installer callbacks also check the
+cancellation flag. An already-running synchronous loader processor can finish
+its current operation before the abort is observed. Shared Java/cache writes
+are serialized between profiles, including while that operation finishes.
+
+Microsoft authentication is required before a game is launched. Preparing a
+pack does not require signing in. Stop remains available for a running game.
+Editing, deleting or updating an actively preparing pack is rejected.
+
+Fixture coverage includes shared waiters, retry after failure, panic cleanup,
+waiter independence, per-profile cancellation, service-level progress routing,
+restart-pending metadata and keeping preparation records outside imported roots.
+The disposable launch fixture starts only a shell sleep process. Real game
+launch, real user-pack downloads and native Windows execution were not performed
+for this batch. The pre-foreground snapshot passed 42 GPUI tests with two live
+acceptance tests ignored. The final combined snapshot is validated separately.

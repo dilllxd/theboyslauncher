@@ -7120,7 +7120,9 @@ pub fn java_runtime_request_from_manifest_entry(
 }
 
 pub fn inspect_java_runtime(path: &Path, source: JavaRuntimeSource) -> Result<JavaRuntimeSummary> {
-    match Command::new(path).arg("-version").output() {
+    let mut command = Command::new(path);
+    apply_windowless_child_process(&mut command);
+    match command.arg("-version").output() {
         Ok(output) => {
             let version_text = format!(
                 "{}{}",
@@ -14411,6 +14413,8 @@ fn save_minecraft_session_to_paths(
     accounts_path: &Path,
     session: StoredMinecraftSession,
 ) -> Result<StoredMinecraftSession> {
+    // Keep a pre-multi-account session: the legacy file is about to be overwritten.
+    migrate_legacy_minecraft_session(session_path, accounts_path)?;
     let saved = save_minecraft_session_to_path(session_path, session)?;
     let account_id = stored_session_account_id(&saved);
     let mut document = load_minecraft_accounts_document_from_path(accounts_path)?.unwrap_or(
@@ -14464,6 +14468,22 @@ fn clear_active_minecraft_session_at_paths(
     clear_minecraft_session_at_path(session_path)
 }
 
+fn migrate_legacy_minecraft_session(session_path: &Path, accounts_path: &Path) -> Result<()> {
+    if load_minecraft_accounts_document_from_path(accounts_path)?.is_some() {
+        return Ok(());
+    }
+    if let Some(session) = load_minecraft_session_from_path(session_path)? {
+        save_minecraft_accounts_document_to_path(
+            accounts_path,
+            &StoredMinecraftAccountsDocument {
+                active_account_id: Some(stored_session_account_id(&session)),
+                accounts: vec![session],
+            },
+        )?;
+    }
+    Ok(())
+}
+
 fn list_minecraft_accounts_from_paths(
     session_path: &Path,
     accounts_path: &Path,
@@ -14514,6 +14534,7 @@ fn select_minecraft_account_at_paths(
 ) -> Result<StoredMinecraftSession> {
     let account_id = account_id.trim();
     ensure!(!account_id.is_empty(), "Minecraft account id is required");
+    migrate_legacy_minecraft_session(session_path, accounts_path)?;
     let mut document = load_minecraft_accounts_document_from_path(accounts_path)?
         .ok_or_else(|| anyhow!("no stored Minecraft accounts are available"))?;
     let session = document
@@ -25621,6 +25642,69 @@ version = "safeVersion"
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].account_id, "legacy-account");
         assert!(accounts[0].active);
+    }
+
+    #[test]
+    fn adding_account_keeps_legacy_session_and_removing_active_switches() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let sp = root.path().join("minecraft-session.json");
+        let ap = root.path().join("minecraft-accounts.json");
+        let mk = |name: &str, id: &str, uuid: &str| StoredMinecraftSession {
+            session: MinecraftSession {
+                username: name.to_owned(),
+                uuid: Uuid::parse_str(uuid).expect("uuid"),
+                access_token: format!("token-{id}"),
+            },
+            account_id: Some(id.to_owned()),
+            expires_at_unix_seconds: Some(2_000),
+            microsoft_refresh_token: Some(format!("refresh-{id}")),
+            microsoft_client_id: Some("client-123".to_owned()),
+            microsoft_user_id: Some(format!("ms-{id}")),
+            microsoft_scopes: Some("XboxLive.signin offline_access".to_owned()),
+            stored_at_unix_seconds: 1_000,
+        };
+        let old = mk("OldMain", "old", "12345678-1234-5678-9234-567812345678");
+        let new = mk("NewAlt", "new", "22345678-1234-5678-9234-567812345678");
+        save_minecraft_session_to_path(&sp, old.clone()).expect("legacy");
+        save_minecraft_session_to_paths(&sp, &ap, new.clone()).expect("add");
+        let list = list_minecraft_accounts_from_paths(&sp, &ap).expect("list");
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|a| a.account_id == "old" && !a.active));
+        assert!(list.iter().any(|a| a.account_id == "new" && a.active));
+        // switching syncs the legacy file every launcher path reads
+        select_minecraft_account_at_paths(&sp, &ap, "old").expect("switch");
+        assert_eq!(load_minecraft_session_from_path(&sp).expect("load"), Some(old.clone()));
+        // removing the active account activates the remaining one
+        let next = remove_minecraft_account_at_paths(&sp, &ap, "old").expect("remove");
+        assert_eq!(next, Some(new.clone()));
+        assert_eq!(load_minecraft_session_from_path(&sp).expect("load"), Some(new));
+        let list = list_minecraft_accounts_from_paths(&sp, &ap).expect("list");
+        assert_eq!(list.len(), 1);
+        assert!(list[0].active);
+    }
+
+    #[test]
+    fn switching_from_legacy_only_storage_migrates_without_losing_it() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let sp = root.path().join("minecraft-session.json");
+        let ap = root.path().join("minecraft-accounts.json");
+        let s = StoredMinecraftSession {
+            session: MinecraftSession {
+                username: "Solo".to_owned(),
+                uuid: Uuid::parse_str("12345678-1234-5678-9234-567812345678").expect("uuid"),
+                access_token: "t".to_owned(),
+            },
+            account_id: Some("solo".to_owned()),
+            expires_at_unix_seconds: Some(2_000),
+            microsoft_refresh_token: None,
+            microsoft_client_id: Some("client-123".to_owned()),
+            microsoft_user_id: Some("ms-solo".to_owned()),
+            microsoft_scopes: Some("XboxLive.signin offline_access".to_owned()),
+            stored_at_unix_seconds: 1_000,
+        };
+        save_minecraft_session_to_path(&sp, s.clone()).expect("legacy");
+        assert_eq!(select_minecraft_account_at_paths(&sp, &ap, "solo").expect("select"), s);
+        assert_eq!(list_minecraft_accounts_from_paths(&sp, &ap).expect("list").len(), 1);
     }
 
     #[test]

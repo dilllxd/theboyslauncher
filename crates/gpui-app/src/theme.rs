@@ -119,6 +119,12 @@ mod tests {
         }
     }
     #[test]
+    fn seasonal_background_defaults_on_and_has_only_two_states() {
+        assert_eq!(Season::default(), Season::Auto);
+        assert_eq!(Season::default().next(), Season::Off);
+        assert_eq!(Season::default().next().next(), Season::Auto);
+    }
+    #[test]
     fn motion_policy_and_colors() {
         assert!(seasonal_snow(Season::Auto, 12, false));
         assert!(!seasonal_snow(Season::Auto, 11, false));

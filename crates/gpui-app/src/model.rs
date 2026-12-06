@@ -43,9 +43,11 @@ pub fn default_settings() -> LauncherSettings {
         java_runtime_override_path: None,
     }
 }
+#[allow(dead_code)] // kept for legacy settings tests; the UI has no settings text fields
 pub struct SettingsDraft {
     values: [String; 3],
 }
+#[allow(dead_code)]
 impl From<&LauncherSettings> for SettingsDraft {
     fn from(s: &LauncherSettings) -> Self {
         Self::new([
@@ -65,6 +67,7 @@ fn memory(s: &str) -> Result<u32, String> {
     }
     Ok(value)
 }
+#[allow(dead_code)]
 impl SettingsDraft {
     pub fn new(values: [String; 3]) -> Self {
         Self { values }

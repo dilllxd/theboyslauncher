@@ -1,0 +1,13 @@
+Dev.3 batch validation, 2026-12-06
+
+All 23 requested source changes are implemented. Native Windows interaction, real Microsoft login, Minecraft installation/launch, a real account switch and real updater/rollback remain human acceptance tests, not claims established by Linux fixtures.
+
+The frozen combined source passed 56 GPUI tests, with 3 live tests ignored; 19 core import tests; 8 updater tests; and 12 Python release/verifier tests. Additional targeted core suites passed 13 process registry, 2 safe-delete and 4 Minecraft account tests. The live NeoForge metadata mapping test was run explicitly and passed. A native Linux launcher build passed.
+
+The GPUI service integration test includes actual loopback HTTP cancellation during archive/file downloads, staged source metadata cancellation, Create cancellation before first poll, original-Pack store update retry, profile ID handoff, cancellation before retry, and cleanup/recovery assertions. These are part of the single integration fixture, not separate test names.
+
+Native Xvfb interaction verified the Create dialog loaded live Mojang latest metadata and displayed all controls, and the Library More popover appeared near its trigger, above other layers, without clipping. Screenshots are in ~/tbl-dev3-captures on fireboy-build. Native preview samples are not real-user game or account tests.
+
+A full core suite attempt had 351 pass, 16 fail, 23 ignored. This reproduces the pre-existing baseline's 16 failures documented in INTEGRATION.md: three Windows-path expectation failures when run on Linux and thirteen follow-on poisoned global-mutex failures. Targeted changed-subsystem suites above pass. Do not represent the full core suite as green.
+
+Both release workflows require serial native Windows Job Object lifecycle fixtures before Windows packaging. The packaged PE GUI subsystem and common-controls manifest are verified. Only the dev prerelease is authorized. Main and stable remain untouched.

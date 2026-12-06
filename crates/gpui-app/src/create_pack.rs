@@ -2,9 +2,9 @@
 //! Metadata comes from the public Mojang, Fabric, Quilt, Forge and NeoForge services.
 //! Results return over a private channel so shared service code is untouched.
 use crate::input::TextInput;
-use crate::service::{Command, Message};
+use crate::service::Message;
 use crate::theme::{BG, EDGE, MUTED, PANEL, TEXT};
-use crate::{ram, Act, Desktop, LIME, RED, SELECT};
+use crate::{ram, Desktop, LIME, RED, SELECT};
 use gpui::{prelude::*, *};
 use shared::{CreateProfileRequest, DeleteProfileRequest, ModLoader, ProfileSummary};
 use std::{cell::Cell, rc::Rc};
@@ -437,7 +437,7 @@ impl Desktop {
                 self.pack.creating = false;
                 self.modal = None;
                 self.receive(snapshot, cx);
-                self.dispatch(Command::Prepare(profile), cx);
+                self.begin_install(&profile, cx);
             }
             Event::Created(Err(e)) => {
                 self.pack.creating = false;
@@ -1027,6 +1027,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
     #[test]
     fn maven_parsing_and_forge_lists() {
         let xml = "<versions><version>1.20.1-47.4.9</version><version>1.20.1-47.4.10</version><version>1.21-51.0.1</version></versions>";

@@ -1,3 +1,6 @@
+#[path = "preparation.rs"]
+mod preparation;
+
 use anyhow::{bail, ensure, Context, Result};
 use launcher_core as core;
 use shared::*;
@@ -15,9 +18,29 @@ use tokio::{
     net::TcpListener,
 };
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PreparationRecipe {
+    loader: Option<String>,
+    files: Option<DownloadPlan>,
+    store: Option<(
+        crate::store::Pack,
+        crate::ram::Policy,
+        Vec<crate::mod_options::Mod>,
+    )>,
+    pending: bool,
+}
+
+#[derive(Clone)]
+enum InstallSource {
+    Store(crate::store::Pack, bool),
+    Provider(DiscoverModpackSearchResult),
+    Import(core::imports::FullImportPlan),
+}
+
 pub enum Command {
     Catalog(crate::store::Preferences),
     StoreInstall(crate::store::Pack, bool),
+    StoreCheckUpdates(crate::store::Pack),
     Edit(UpdateProfileRequest, crate::ram::Policy),
     Duplicate(ProfileSummary),
     Delete(ProfileSummary),
@@ -33,6 +56,8 @@ pub enum Command {
     Create(CreateProfileRequest),
     Settings(LauncherSettings),
     Login,
+    AccountSwitch(String),
+    AccountRemove(String),
     ImportScan,
     ImportCheck(Vec<launcher_core::imports::ImportSource>),
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
@@ -44,11 +69,18 @@ pub enum Message {
     ImportPlans(crate::import_ui::Plans),
     UpdateTick,
     GameTick,
+    Preparation(String, String, Option<u8>, bool),
+    PendingPreparations(Vec<String>),
+    InstallQueued(ProfileSummary),
+    InstallRegistered(String, ProfileSummary),
     Catalog(Vec<crate::store::Pack>, String),
+    StoreChecked(crate::store::Pack, bool),
+    StoreUpdateBlocked(crate::store::Pack),
     Progress(String, Option<u8>),
     AuthUrl(String),
     Snapshot(Vec<ProfileSummary>, LauncherSettings, Option<String>),
     Search(Vec<DiscoverModpackSearchResult>),
+    Accounts(Vec<crate::account_switcher::AccountView>),
     Done(Result<String, String>),
 }
 #[derive(Clone)]
@@ -57,6 +89,14 @@ pub struct Service {
     tx: SyncSender<Message>,
     pub wake: Arc<tokio::sync::Notify>,
     stopping: Arc<AtomicBool>,
+    preparations: Arc<preparation::Jobs>,
+    job_start: Arc<std::sync::Mutex<()>>,
+    cancellation: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
+    preparation_io: Arc<tokio::sync::Mutex<()>>,
+    launch_lock: Arc<tokio::sync::Mutex<()>>,
+    install_sources: Arc<std::sync::Mutex<std::collections::HashMap<String, InstallSource>>>,
+    progress_profile: Option<String>,
+    cancelled: Arc<AtomicBool>,
 }
 impl Service {
     pub fn new(tx: SyncSender<Message>) -> Self {
@@ -65,14 +105,36 @@ impl Service {
             wake: Arc::new(tokio::sync::Notify::new()),
             processes: Arc::new(core::ProcessRegistry::new()),
             stopping: Arc::new(AtomicBool::new(false)),
+            preparations: Arc::new(preparation::Jobs::default()),
+            job_start: Default::default(),
+            cancellation: Default::default(),
+            preparation_io: Arc::new(tokio::sync::Mutex::new(())),
+            launch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            install_sources: Default::default(),
+            progress_profile: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
     fn note(&self, text: impl Into<String>, percent: Option<u8>) {
-        if self
-            .tx
-            .try_send(Message::Progress(text.into(), percent))
-            .is_ok()
-        {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        let text = text.into();
+        if let Some(id) = &self.progress_profile {
+            let _order = self.job_start.lock().unwrap_or_else(|e| e.into_inner());
+            if self.cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+            if self
+                .tx
+                .try_send(Message::Preparation(id.clone(), text, percent, true))
+                .is_ok()
+            {
+                self.wake.notify_one();
+            }
+            return;
+        }
+        if self.tx.try_send(Message::Progress(text, percent)).is_ok() {
             self.wake.notify_one();
         }
     }
@@ -100,99 +162,65 @@ impl Service {
                 if let Some(packs) = crate::store::cached(&preferences) {
                     self.send(Message::Catalog(
                         packs,
-                        "Saved catalog. Checking for updates.".into(),
+                        "Saved store. Checking for updates.".into(),
                     ))?;
                 }
                 let (packs, source) = crate::store::fetch(&preferences).await?;
                 self.send(Message::Catalog(packs, source))?;
                 Ok("Store refreshed".into())
             }
+            Command::StoreCheckUpdates(pack) => {
+                let installed = core::load_profiles()?
+                    .into_iter()
+                    .find(|p| p.id == pack.entry.id)
+                    .context("This pack is not installed")?;
+                let available = crate::store_update::check(&pack, &installed).await?;
+                let text = if available {
+                    format!("An update is available for {}", installed.name)
+                } else {
+                    format!("{} is up to date", installed.name)
+                };
+                self.send(Message::StoreChecked(pack, available))?;
+                Ok(text)
+            }
             Command::StoreInstall(pack, update) => {
-                let dirs = core::prepare_launcher_directories()?;
-                let mut resolved = crate::packwiz::resolve(&pack, &dirs).await?;
                 let existing = core::load_profiles()?
                     .into_iter()
                     .find(|p| p.id == pack.entry.id);
                 ensure!(
                     existing.is_some() == update,
-                    if update {
-                        "This pack is not installed"
-                    } else {
-                        "This pack is already installed"
-                    }
+                    "This pack's installed state changed. Refresh and try again"
                 );
-                let root = PathBuf::from(&dirs.data_dir)
-                    .join("profiles")
-                    .join(&pack.entry.id);
-                let mut reservation = None;
-                if let Some(old) = existing {
-                    self.ensure_stopped(&old)?;
-                    // Keep personal options while updating source-controlled metadata.
-                    let game_version = resolved.profile.game_version.clone();
-                    let loader = resolved.profile.loader.clone();
-                    let version = resolved.profile.installed_pack_version.clone();
-                    resolved.profile = old;
-                    resolved.profile.game_version = game_version;
-                    resolved.profile.loader = loader;
-                    resolved.profile.installed_pack_version = version;
-                    let saved = crate::ram::load(&pack.entry.id);
-                    resolved.policy.manual_mb = saved.manual_mb;
-                } else {
-                    reservation = Some(self.reserve_profile(&resolved.profile, &dirs)?);
+                if let Some(old) = &existing {
+                    if let Some(message) = crate::store_update::apply_blocked(
+                        &self.processes.list()?,
+                        &old.id,
+                        &old.name,
+                    ) {
+                        self.send(Message::StoreUpdateBlocked(pack.clone()))?;
+                        bail!("{message}");
+                    }
+                    self.ensure_mutable(old)?;
                 }
-                self.prepare(&resolved.profile, resolved.loader_version.as_deref())
-                    .await?;
-                let version = resolved
-                    .profile
-                    .installed_pack_version
-                    .clone()
-                    .unwrap_or_default();
-                self.note("Updating pack files", None);
-                let kept = crate::packwiz::apply(
-                    &root,
-                    &resolved.files,
-                    &pack.entry.pack_url,
-                    &version,
-                    |text, percent| {
-                        ensure!(!self.stopping.load(Ordering::SeqCst), "Launcher is closing");
-                        self.note(text, percent);
-                        Ok(())
-                    },
-                )
-                .await?;
-                resolved.policy = crate::ram::with_manifest(&root, resolved.policy);
-                let choice = crate::ram::pick(crate::ram::Machine::detect(), resolved.policy);
-                crate::ram::apply(&mut resolved.profile, &choice);
-                core::persist_installed_pack_profile(resolved.profile)?;
-                crate::ram::save(&pack.entry.id, resolved.policy)?;
-                crate::store::atomic_json(
-                    &crate::library::child(&root, std::path::Path::new(".store-pack.json"))?,
-                    &pack,
-                )?;
-                crate::mod_options::save(&root, &resolved.mods)?;
-                if let Some(r) = &mut reservation {
-                    r.commit();
-                }
-                self.snapshot()?;
-                Ok(format!(
-                    "{} {}. {kept} personal files kept.",
-                    pack.name(),
-                    if update { "updated" } else { "installed" }
-                ))
+                let profile = existing
+                    .unwrap_or_else(|| Self::pending_profile(pack.entry.id.clone(), pack.name()));
+                let name = profile.name.clone();
+                self.queue_install(profile, InstallSource::Store(pack, update))?;
+                Ok(format!("Installing {name}"))
             }
             Command::Edit(request, policy) => {
                 let p = core::load_profiles()?
                     .into_iter()
                     .find(|p| p.id == request.id)
                     .context("Pack not found")?;
-                self.ensure_stopped(&p)?;
+                self.ensure_mutable(&p)?;
                 let p = core::update_profile(request)?;
                 crate::ram::save(&p.id, policy)?;
                 self.snapshot()?;
                 Ok("Pack settings saved".into())
             }
             Command::Duplicate(p) => {
-                self.ensure_stopped(&p)?;
+                self.ensure_mutable(&p)?;
                 let copy = core::duplicate_profile(DuplicateProfileRequest {
                     id: p.id,
                     name: Some(format!("{} copy", p.name)),
@@ -213,9 +241,10 @@ impl Service {
                 Ok("Pack duplicated".into())
             }
             Command::Delete(p) => {
-                self.ensure_stopped(&p)?;
+                self.ensure_mutable(&p)?;
                 crate::library::profile_root(&p.id)?;
-                core::delete_profile(DeleteProfileRequest { id: p.id })?;
+                core::delete_profile(DeleteProfileRequest { id: p.id.clone() })?;
+                let _ = std::fs::remove_file(self.recipe_path(&p.id)?);
                 self.snapshot()?;
                 Ok("Pack deleted".into())
             }
@@ -224,7 +253,7 @@ impl Service {
                     .into_iter()
                     .find(|p| p.id == id)
                     .context("Pack not found")?;
-                self.ensure_stopped(&p)?;
+                self.ensure_mutable(&p)?;
                 let root = crate::library::profile_root(&id)?;
                 if !crate::mod_options::toggle(&root, &name).await? {
                     crate::library::toggle(&id, &name)?;
@@ -237,7 +266,7 @@ impl Service {
                     .into_iter()
                     .find(|p| p.id == id)
                     .context("Pack not found")?;
-                self.ensure_stopped(&p)?;
+                self.ensure_mutable(&p)?;
                 crate::library::add(&id, &path)?;
                 self.send(Message::ModsChanged(id))?;
                 Ok("Pack changed".into())
@@ -247,7 +276,7 @@ impl Service {
                     .into_iter()
                     .find(|p| p.id == id)
                     .context("Pack not found")?;
-                self.ensure_stopped(&p)?;
+                self.ensure_mutable(&p)?;
                 crate::library::remove(&id, &name)?;
                 self.send(Message::ModsChanged(id))?;
                 Ok("Mod moved to .removed-mods (recoverable)".into())
@@ -257,7 +286,7 @@ impl Service {
                     .into_iter()
                     .find(|p| p.id == id)
                     .context("Pack not found")?;
-                self.ensure_stopped(&p)?;
+                self.ensure_mutable(&p)?;
                 crate::library::set_icon(&id, &path)?;
                 Ok("Pack artwork saved".into())
             }
@@ -317,28 +346,12 @@ impl Service {
                 Ok("Checked. Nothing was copied yet".into())
             }
             Command::ImportRun(plans) => {
-                let dirs = core::prepare_launcher_directories()?;
                 let n = plans.len();
-                for (i, plan) in plans.into_iter().enumerate() {
-                    let name = plan.profile.name.clone();
-                    self.note(
-                        format!("Copying {name} ({} of {n})", i + 1),
-                        Some((i * 100 / n) as u8),
-                    );
-                    let report = launcher_core::imports::execute_import(&plan, &dirs)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{name} could not be imported: {e:#}"))?;
-                    // The engine only copies files. Register the pack after the copy fully succeeded.
-                    core::persist_installed_pack_profile(report.profile).map_err(|e| {
-                        anyhow::anyhow!(
-                            "{name} was copied but could not be added to the library: {e:#}"
-                        )
-                    })?;
+                for plan in plans {
+                    self.queue_install(plan.profile.clone(), InstallSource::Import(plan))?;
                 }
-                self.snapshot()?;
                 Ok(format!(
-                    "Imported {n} pack{}. Your originals were not touched",
-                    if n == 1 { "" } else { "s" }
+                    "Installing {n} imported packs. Your originals are untouched"
                 ))
             }
             Command::Refresh => {
@@ -361,8 +374,9 @@ impl Service {
                         .release;
                 }
                 let p = core::create_profile(request)?;
+                self.start_preparation(&p, None);
                 self.snapshot()?;
-                Ok(format!("Created {}. Play will prepare game files.", p.name))
+                Ok(format!("Created {}. Preparing in the background.", p.name))
             }
             Command::Settings(settings) => {
                 core::save_settings(&settings)?;
@@ -371,7 +385,10 @@ impl Service {
             }
             Command::Prepare(p) => {
                 self.ensure_stopped(&p)?;
-                self.prepare(&p, None).await?;
+                self.start_preparation(&p, None)
+                    .wait()
+                    .await
+                    .map_err(anyhow::Error::msg)?;
                 Ok(format!("{} is ready", p.name))
             }
             Command::Play(p) => {
@@ -385,16 +402,432 @@ impl Service {
                     hit.install_available,
                     "This provider does not offer an automatic download for this pack"
                 );
-                self.install(&hit).await?;
-                self.snapshot()?;
-                Ok(format!("{} installed", hit.title))
+                let profile =
+                    Self::pending_profile(Self::provider_install_id(&hit), hit.title.clone());
+                self.queue_install(profile, InstallSource::Provider(hit))?;
+                Ok("Installing pack".into())
             }
             Command::Login => {
                 self.login().await?;
                 self.snapshot()?;
                 Ok("Microsoft account connected".into())
             }
+            Command::AccountSwitch(id) => {
+                // Also rewrites the legacy session file every launch path reads.
+                let session = core::select_minecraft_account(&id)?;
+                self.snapshot()?;
+                Ok(format!("Switched to {}", session.session.username))
+            }
+            Command::AccountRemove(id) => {
+                core::remove_minecraft_account(&id)?;
+                self.snapshot()?;
+                Ok("Account removed".into())
+            }
         }
+    }
+    fn provider_install_id(hit: &DiscoverModpackSearchResult) -> String {
+        use sha2::{Digest, Sha256};
+        let key = serde_json::to_vec(&(&hit.provider, &hit.project_id, &hit.latest_version_id))
+            .expect("string tuple");
+        format!("install-{:x}", Sha256::digest(key))
+    }
+    fn pending_profile(id: String, name: String) -> ProfileSummary {
+        ProfileSummary {
+            id,
+            name,
+            loader: ModLoader::Vanilla,
+            game_version: "Preparing".into(),
+            installed_pack_version: None,
+            last_played: None,
+            memory_mb: 4096,
+            jvm_args: vec![],
+            resolution: None,
+            default_server: None,
+            java_runtime_override_path: None,
+        }
+    }
+    fn queue_install(&self, profile: ProfileSummary, source: InstallSource) -> Result<()> {
+        let queued = profile.clone();
+        let retry_source = source.clone();
+        self.start_job_initialized(
+            &profile,
+            || {
+                self.install_sources
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(queued.id.clone(), retry_source);
+                self.send(Message::InstallQueued(queued))
+            },
+            move |service| async move {
+                match source {
+                    InstallSource::Store(pack, update) => {
+                        service.install_store(pack, update).await?;
+                    }
+                    InstallSource::Provider(hit) => {
+                        service.install(&hit).await?;
+                    }
+                    InstallSource::Import(plan) => {
+                        service.import_one(plan).await?;
+                    }
+                }
+                Ok(())
+            },
+        );
+        Ok(())
+    }
+    fn register_install(&self, profile: &ProfileSummary) -> Result<()> {
+        if let Some(old) = &self.progress_profile {
+            let _order = self.job_start.lock().unwrap_or_else(|e| e.into_inner());
+            self.preparations.alias(old, &profile.id);
+            self.cancellation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(profile.id.clone(), self.cancelled.clone());
+            self.install_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(old);
+            self.send(Message::InstallRegistered(old.clone(), profile.clone()))?;
+        }
+        self.snapshot()
+    }
+    pub fn report_install_error(&self, id: &str, error: anyhow::Error) -> Result<()> {
+        self.send(Message::Preparation(
+            id.into(),
+            format!("Installation failed. {error:#}"),
+            None,
+            false,
+        ))
+    }
+    pub fn retry_install(&self, id: &str) -> Result<()> {
+        let source = self
+            .install_sources
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned();
+        if source.is_none() {
+            if let Some(profile) = core::load_profiles()?.into_iter().find(|p| p.id == id) {
+                self.start_preparation(&profile, None);
+                return Ok(());
+            }
+        }
+        let source = source.context("Refresh the source and start this installation again")?;
+        let profile = match &source {
+            InstallSource::Store(pack, _) => Self::pending_profile(id.into(), pack.name()),
+            InstallSource::Provider(hit) => Self::pending_profile(id.into(), hit.title.clone()),
+            InstallSource::Import(plan) => plan.profile.clone(),
+        };
+        self.queue_install(profile, source)
+    }
+    async fn import_one(&self, plan: core::imports::FullImportPlan) -> Result<()> {
+        let dirs = core::prepare_launcher_directories()?;
+        self.note("Copying pack files", Some(0));
+        let mut reported: Option<(String, u8, std::time::Instant)> = None;
+        let report = core::imports::execute_import_with_progress(&plan, &dirs, |step, percent| {
+            ensure!(
+                !self.cancelled.load(Ordering::SeqCst) && !self.stopping.load(Ordering::SeqCst),
+                "Installation cancelled"
+            );
+            if reported
+                .as_ref()
+                .is_none_or(|(old_step, old_percent, time)| {
+                    old_step != step
+                        || *old_percent != percent
+                        || time.elapsed() >= Duration::from_millis(150)
+                })
+            {
+                self.note(step, Some(percent));
+                reported = Some((step.into(), percent, std::time::Instant::now()));
+            }
+            Ok(())
+        })
+        .await?;
+        let root = PathBuf::from(&report.destination_path);
+        let mut owned = PendingInstall {
+            path: root,
+            committed: false,
+        };
+        ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "Installation cancelled"
+        );
+        self.save_recipe(
+            &report.profile.id,
+            &PreparationRecipe {
+                loader: plan.source.loader_version.clone(),
+                files: None,
+                store: None,
+                pending: true,
+            },
+        )?;
+        core::persist_installed_pack_profile(report.profile.clone())?;
+        owned.commit();
+        self.register_install(&report.profile)?;
+        self.prepare_recipe(&report.profile, None).await
+    }
+    async fn install_store(&self, pack: crate::store::Pack, update: bool) -> Result<String> {
+        self.note("Reading pack information", Some(0));
+        let dirs = core::prepare_launcher_directories()?;
+        let mut resolved = crate::packwiz::resolve(&pack, &dirs).await?;
+        ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "Installation cancelled"
+        );
+        let existing = core::load_profiles()?
+            .into_iter()
+            .find(|p| p.id == pack.entry.id);
+        ensure!(
+            existing.is_some() == update,
+            if update {
+                "This pack is not installed"
+            } else {
+                "This pack is already installed"
+            }
+        );
+        let mut reservation = None;
+        if let Some(old) = existing {
+            if let Some(message) =
+                crate::store_update::apply_blocked(&self.processes.list()?, &old.id, &old.name)
+            {
+                self.send(Message::StoreUpdateBlocked(pack.clone()))?;
+                bail!("{message}");
+            }
+            self.ensure_stopped(&old)?;
+            // Keep personal options while updating source-controlled metadata.
+            let game_version = resolved.profile.game_version.clone();
+            let loader = resolved.profile.loader.clone();
+            let version = resolved.profile.installed_pack_version.clone();
+            resolved.profile = old;
+            resolved.profile.game_version = game_version;
+            resolved.profile.loader = loader;
+            resolved.profile.installed_pack_version = version;
+            let saved = crate::ram::load(&pack.entry.id);
+            resolved.policy.manual_mb = saved.manual_mb;
+        } else {
+            reservation = Some(self.reserve_profile(&resolved.profile, &dirs)?);
+        }
+        // Publish the card before starting its owned preparation job. Failed preparation
+        // keeps the instance and partial downloads for an explicit retry.
+        ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "Installation cancelled"
+        );
+        let pack_name = pack.name();
+        self.save_recipe(
+            &resolved.profile.id,
+            &PreparationRecipe {
+                loader: resolved.loader_version,
+                files: Some(resolved.files),
+                store: Some((pack, resolved.policy, resolved.mods)),
+                pending: true,
+            },
+        )?;
+        core::persist_installed_pack_profile(resolved.profile.clone())?;
+        if let Some(r) = &mut reservation {
+            r.commit();
+        }
+        self.register_install(&resolved.profile)?;
+        self.prepare_recipe(&resolved.profile, None).await?;
+        self.snapshot()?;
+        Ok(format!("{pack_name} is preparing in the background"))
+    }
+    fn start_job<F, Fut>(&self, p: &ProfileSummary, work: F) -> Arc<preparation::Job>
+    where
+        F: FnOnce(Service) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        self.start_job_initialized(p, || Ok(()), work)
+    }
+    fn start_job_initialized<S, F, Fut>(
+        &self,
+        p: &ProfileSummary,
+        setup: S,
+        work: F,
+    ) -> Arc<preparation::Job>
+    where
+        S: FnOnce() -> Result<()>,
+        F: FnOnce(Service) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        let _start = self.job_start.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = self.preparations.existing(&p.id).filter(|j| j.active()) {
+            return job;
+        }
+        let initialized = setup();
+        let mut service = self.clone();
+        service.cancelled = Arc::new(AtomicBool::new(false));
+        self.cancellation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(p.id.clone(), service.cancelled.clone());
+        service.progress_profile = Some(p.id.clone());
+        let id = p.id.clone();
+        self.preparations.start(&p.id, move || async move {
+            use futures_util::FutureExt;
+            service.note("Preparing pack", None);
+            let result = match initialized {
+                Ok(()) => {
+                    std::panic::AssertUnwindSafe(work(service.clone()))
+                        .catch_unwind()
+                        .await
+                }
+                Err(error) => Ok(Err(error)),
+            };
+            let result = match result {
+                Ok(r) => r.map_err(|e| format!("{e:#}")),
+                Err(_) => Err("Preparation ended unexpectedly. Try Prepare again.".into()),
+            };
+            let _order = service.job_start.lock().unwrap_or_else(|e| e.into_inner());
+            if service.cancelled.load(Ordering::SeqCst) {
+                return Err("Installation cancelled. Retry when ready.".into());
+            }
+            let text = match &result {
+                Ok(()) => "Ready to play".to_owned(),
+                Err(e) => format!("Preparation failed. {e}"),
+            };
+            let percent = result.as_ref().ok().map(|_| 100);
+            let _ = service.send(Message::Preparation(id, text, percent, false));
+            result
+        })
+    }
+    pub fn cancel_preparation(&self, id: &str) {
+        let _start = self.job_start.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = self.preparations.existing(id).filter(|j| j.active()) {
+            if let Some(flag) = self
+                .cancellation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(id)
+            {
+                flag.store(true, Ordering::SeqCst);
+            }
+            job.cancel();
+            let _ = self.send(Message::Preparation(
+                id.into(),
+                "Installation cancelled. Retry when ready.".into(),
+                None,
+                false,
+            ));
+        }
+    }
+    /// Starts account-independent setup without holding the foreground task slot.
+    /// Call from the launcher's Tokio runtime after profile and loader pin persistence.
+    pub fn prefetch(&self, p: &ProfileSummary) {
+        self.start_preparation(p, None);
+    }
+    fn start_preparation(
+        &self,
+        p: &ProfileSummary,
+        loader: Option<String>,
+    ) -> Arc<preparation::Job> {
+        let profile = p.clone();
+        let initial_loader = loader.clone();
+        self.start_job_initialized(
+            p,
+            || {
+                let mut recipe = self.load_recipe(&p.id)?.unwrap_or(PreparationRecipe {
+                    loader: initial_loader,
+                    files: None,
+                    store: None,
+                    pending: true,
+                });
+                recipe.pending = true;
+                self.save_recipe(&p.id, &recipe)
+            },
+            |service| async move { service.prepare_recipe(&profile, loader.as_deref()).await },
+        )
+    }
+    fn recipe_path(&self, id: &str) -> Result<PathBuf> {
+        ensure!(crate::store::safe_id(id), "Unsafe pack id");
+        let dirs = core::prepare_launcher_directories()?;
+        let root = PathBuf::from(dirs.data_dir).join("preparations");
+        std::fs::create_dir_all(&root)?;
+        // Not under the instance root, where imported archive overrides are untrusted.
+        crate::library::child(&root, std::path::Path::new(&format!("{id}.json")))
+    }
+    fn save_recipe(&self, id: &str, recipe: &PreparationRecipe) -> Result<()> {
+        crate::store::atomic_json(&self.recipe_path(id)?, recipe)
+    }
+    fn load_recipe(&self, id: &str) -> Result<Option<PreparationRecipe>> {
+        let path = self.recipe_path(id)?;
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(
+                serde_json::from_slice(&bytes).context("Pack preparation record is damaged")?,
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    async fn prepare_recipe(&self, p: &ProfileSummary, loader: Option<&str>) -> Result<()> {
+        let mut recipe = Some(self.load_recipe(&p.id)?.unwrap_or(PreparationRecipe {
+            loader: loader.map(str::to_owned),
+            files: None,
+            store: None,
+            pending: true,
+        }));
+        if let Some(r) = &mut recipe {
+            r.pending = true;
+            self.save_recipe(&p.id, r)?;
+        }
+        let pin = recipe.as_ref().and_then(|r| r.loader.as_deref()).or(loader);
+        if let Some(r) = &recipe {
+            if r.store.is_none() {
+                if let Some(files) = &r.files {
+                    self.downloads(files).await?;
+                }
+            }
+        }
+        self.prepare_inner(p, pin).await?;
+        ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "Installation cancelled"
+        );
+        if let Some(r) = &mut recipe {
+            if let Some((pack, policy, mods)) = &mut r.store {
+                let root = crate::library::profile_root(&p.id)?;
+                self.note("Updating pack files", None);
+                let kept = crate::packwiz::apply(
+                    &root,
+                    r.files.as_ref().context("Missing pack download plan")?,
+                    &pack.entry.pack_url,
+                    p.installed_pack_version.as_deref().unwrap_or_default(),
+                    |text, percent| {
+                        ensure!(
+                            !self.stopping.load(Ordering::SeqCst)
+                                && !self.cancelled.load(Ordering::SeqCst),
+                            "Launcher is closing"
+                        );
+                        self.note(text, percent);
+                        Ok(())
+                    },
+                )
+                .await?;
+                *policy = crate::ram::with_manifest(&root, *policy);
+                let choice = crate::ram::pick(crate::ram::Machine::detect(), *policy);
+                let mut tuned = p.clone();
+                crate::ram::apply(&mut tuned, &choice);
+                core::persist_installed_pack_profile(tuned)?;
+                crate::ram::save(&p.id, *policy)?;
+                crate::store::atomic_json(
+                    &crate::library::child(&root, std::path::Path::new(".store-pack.json"))?,
+                    pack,
+                )?;
+                crate::mod_options::save(&root, mods)?;
+                self.note(
+                    format!("Pack files ready. {kept} personal files kept."),
+                    Some(100),
+                );
+            }
+            ensure!(
+                !self.cancelled.load(Ordering::SeqCst),
+                "Installation cancelled"
+            );
+            r.pending = false;
+            self.save_recipe(&p.id, r)?;
+        }
+        self.snapshot()?;
+        Ok(())
     }
     fn snapshot(&self) -> Result<()> {
         // Never forward stored sessions or tokens to the UI.
@@ -403,7 +836,43 @@ impl Service {
             core::load_settings()?,
             core::load_minecraft_session()?.map(|s| s.session.username),
         ))?;
+        let pending = core::load_profiles()?
+            .into_iter()
+            .filter(|p| self.preparations.existing(&p.id).is_none())
+            .filter_map(|p| match self.load_recipe(&p.id) {
+                Ok(Some(recipe)) if recipe.pending => Some(p.id),
+                Err(_) => Some(p.id), // A damaged recipe must not expose Play as ready.
+                _ => None,
+            })
+            .collect();
+        self.send(Message::PendingPreparations(pending))?;
+        self.send_accounts()?;
         Ok(())
+    }
+    fn send_accounts(&self) -> Result<()> {
+        let list = core::list_minecraft_accounts()?;
+        let cache = std::path::PathBuf::from(core::prepare_launcher_directories()?.cache_dir);
+        self.send(Message::Accounts(crate::account_switcher::views(
+            &cache, &list,
+        )))?;
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let this = self.clone();
+            tokio::spawn(async move {
+                if crate::account_switcher::fetch_heads(&cache, &list).await {
+                    let _ = this.send(Message::Accounts(crate::account_switcher::views(
+                        &cache, &list,
+                    )));
+                }
+            });
+        }
+        Ok(())
+    }
+    fn ensure_mutable(&self, p: &ProfileSummary) -> Result<()> {
+        ensure!(
+            !self.preparations.active(&p.id),
+            "This pack is still preparing"
+        );
+        self.ensure_stopped(p)
     }
     fn ensure_stopped(&self, p: &ProfileSummary) -> Result<()> {
         ensure!(
@@ -413,14 +882,17 @@ impl Service {
                 .iter()
                 .any(|v| v.key == "THEBOYSLAUNCHER_PROFILE_ID" && v.value == p.id)
                 && x.state == ManagedProcessState::Running),
-            "This instance is already running"
+            "Close Minecraft before changing this pack"
         );
         Ok(())
     }
     async fn downloads(&self, plan: &DownloadPlan) -> Result<()> {
         let log = core::LauncherEventLog::new();
         core::execute_download_plan_with_event_callback(plan, |event| {
-            ensure!(!self.stopping.load(Ordering::SeqCst), "Launcher is closing");
+            ensure!(
+                !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
+                "Launcher is closing"
+            );
             let percent = event.progress_percent;
             // Core normalizes raw artifact events into player-facing categories.
             let rows = log.record_event(event)?;
@@ -460,7 +932,14 @@ impl Service {
         core::execute_managed_java_runtime_install(&plan)?;
         Ok(())
     }
-    async fn prepare(&self, p: &ProfileSummary, loader_version: Option<&str>) -> Result<()> {
+    async fn prepare_inner(&self, p: &ProfileSummary, loader_version: Option<&str>) -> Result<()> {
+        // Core caches and Java installs are shared across profiles. Serialize cache mutation
+        // instead of racing atomic metadata/native extraction between different pack jobs.
+        let _cache = self.preparation_io.lock().await;
+        ensure!(
+            !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
+            "Launcher is closing"
+        );
         let dirs = core::prepare_launcher_directories()?;
         self.java(p, &dirs).await?;
         self.note("Preparing Minecraft", None);
@@ -486,6 +965,10 @@ impl Service {
                 &core::load_settings()?,
                 &dirs,
                 |e| {
+                    ensure!(
+                        !self.cancelled.load(Ordering::SeqCst),
+                        "Installation cancelled"
+                    );
                     self.note(e.message, e.progress_percent);
                     Ok(())
                 },
@@ -494,7 +977,25 @@ impl Service {
         Ok(())
     }
     async fn play(&self, original: &ProfileSummary) -> Result<()> {
-        let mut tuned = original.clone();
+        let _launch = self.launch_lock.lock().await;
+        self.ensure_stopped(original)?;
+        ensure!(
+            core::load_minecraft_session()?.is_some(),
+            "Sign in with Microsoft in Settings to play"
+        );
+        if self.preparations.existing(&original.id).is_none()
+            && self.load_recipe(&original.id)?.is_some_and(|r| r.pending)
+        {
+            self.start_preparation(original, None);
+        }
+        if let Some(job) = self.preparations.existing(&original.id) {
+            self.note("Waiting for pack preparation", None);
+            job.wait().await.map_err(anyhow::Error::msg)?;
+        }
+        let mut tuned = core::load_profiles()?
+            .into_iter()
+            .find(|p| p.id == original.id)
+            .context("Pack not found")?;
         let choice = crate::ram::pick(
             crate::ram::Machine::detect(),
             crate::ram::load(&original.id),
@@ -527,19 +1028,25 @@ impl Service {
                 Some(s) => {
                     core::build_stored_authenticated_launch_plan(&p.id, &settings, &dirs, s, None)
                 }
-                None => core::build_offline_launch_plan(&p.id, &settings, &dirs),
+                None => bail!("Sign in with Microsoft in Settings to play"),
             }
         };
         // Fully cached instances launch without network access.
         let spec = match plan().and_then(|p| core::build_process_command_spec(&p)) {
             Ok(spec) => spec,
             Err(_) => {
-                self.prepare(p, None).await?;
+                self.start_preparation(p, None)
+                    .wait()
+                    .await
+                    .map_err(anyhow::Error::msg)?;
                 core::build_process_command_spec(&plan()?)?
             }
         };
         self.note("Starting game", None);
-        ensure!(!self.stopping.load(Ordering::SeqCst), "Launcher is closing");
+        ensure!(
+            !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
+            "Launcher is closing"
+        );
         let child = self.processes.spawn(spec)?;
         if self.stopping.load(Ordering::SeqCst) {
             let _ = self.processes.stop(child.id);
@@ -553,7 +1060,7 @@ impl Service {
             .any(|x| x.id == child.id && x.state == ManagedProcessState::Running);
         ensure!(
             running,
-            "Game exited during startup. Check Java and instance configuration."
+            "Minecraft closed during startup. Check Java and pack settings."
         );
         core::mark_profile_launched(&p.id)?;
         Ok(())
@@ -606,13 +1113,14 @@ impl Service {
         } else {
             bail!("Only Modrinth and CurseForge installs are supported in the TUI");
         };
+        let _archive_guard = PendingArchive(archive.clone());
         self.downloads(&download).await?;
         self.install_archive(&archive, &hit.title).await?;
-        let _ = std::fs::remove_file(archive);
         Ok(())
     }
     async fn install_archive(&self, archive: &std::path::Path, title: &str) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
+        self.note("Extracting pack files", Some(0));
         // Validate the planned ID before extracting anything. Never overwrite an existing instance.
         let mut reservation;
         let (p, loader, files) = if core::modpack_archive_contains_modrinth_index(archive)? {
@@ -630,10 +1138,28 @@ impl Service {
             core::extract_curseforge_modpack_archive(archive, &plan, &dirs)?;
             (plan.profile, plan.loader_version, files)
         };
-        self.downloads(&files).await?;
-        self.prepare(&p, loader.as_deref()).await?;
-        core::persist_installed_pack_profile(p)?;
+        ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "Installation cancelled"
+        );
+        self.save_recipe(
+            &p.id,
+            &PreparationRecipe {
+                loader,
+                files: Some(files),
+                store: None,
+                pending: true,
+            },
+        )?;
+        core::persist_installed_pack_profile(p.clone())?;
         reservation.commit();
+        if self.progress_profile.is_some() {
+            self.register_install(&p)?;
+            self.prepare_recipe(&p, None).await?;
+        } else {
+            self.start_preparation(&p, None);
+            self.snapshot()?;
+        }
         Ok(())
     }
     fn reserve_profile(
@@ -643,13 +1169,12 @@ impl Service {
     ) -> Result<PendingInstall> {
         ensure!(
             !core::load_profiles()?.iter().any(|x| x.id == p.id),
-            "An instance with this name already exists"
+            "A pack with this name already exists"
         );
         let root = PathBuf::from(&dirs.data_dir).join("profiles");
         std::fs::create_dir_all(&root)?;
         let path = root.join(&p.id);
-        std::fs::create_dir(&path)
-            .context("An instance directory with this name already exists")?;
+        std::fs::create_dir(&path).context("A pack folder with this name already exists")?;
         Ok(PendingInstall {
             path,
             committed: false,
@@ -697,6 +1222,15 @@ impl Service {
     }
     pub fn stop_all(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        for flag in self
+            .cancellation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.preparations.cancel_all();
         if let Ok(rows) = self.processes.list() {
             for row in rows {
                 if row.state == ManagedProcessState::Running {
@@ -718,6 +1252,8 @@ pub fn open_url(url: &str) -> Result<()> {
     #[cfg(windows)]
     let mut cmd = {
         let mut c = std::process::Command::new("rundll32");
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
         c.arg("url.dll,FileProtocolHandler");
         c
     };
@@ -735,6 +1271,12 @@ fn now() -> u64 {
         .as_secs()
 }
 
+struct PendingArchive(PathBuf);
+impl Drop for PendingArchive {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 struct PendingInstall {
     path: PathBuf,
     committed: bool,
@@ -812,15 +1354,15 @@ mod tests {
         std::env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", root.path());
         let (tx, rx) = std::sync::mpsc::sync_channel(128);
         let s = Service::new(tx);
-        s.run(Command::Create(CreateProfileRequest {
+        core::create_profile(CreateProfileRequest {
             name: "TUI isolated test".into(),
             game_version: "1.21.8".into(),
             loader: ModLoader::Vanilla,
             memory_mb: 4096,
-        }))
-        .await;
+        })
+        .unwrap();
+        s.snapshot().unwrap();
         let messages: Vec<_> = rx.try_iter().collect();
-        assert!(messages.iter().any(|m| matches!(m, Message::Done(Ok(_)))));
         assert!(messages.iter().any(
             |m| matches!(m,Message::Snapshot(p,_,_) if p.iter().any(|p|p.name=="TUI isolated test"))
         ));
@@ -832,6 +1374,276 @@ mod tests {
         assert!(rx
             .try_iter()
             .any(|m| matches!(m,Message::Snapshot(_,s,_) if s.offline_username=="TerminalPlayer")));
+        let brand_new = core::create_profile(CreateProfileRequest {
+            name: "Immediate cancellation fixture".into(),
+            game_version: "1.21.8".into(),
+            loader: ModLoader::Vanilla,
+            memory_mb: 4096,
+        })
+        .unwrap();
+        let first_poll = s.start_preparation(&brand_new, None);
+        // Default #[tokio::test] runtime is single-threaded: worker has not been polled.
+        assert!(s.load_recipe(&brand_new.id).unwrap().unwrap().pending);
+        s.cancel_preparation(&brand_new.id);
+        assert!(first_poll.wait().await.unwrap_err().contains("cancelled"));
+        let (fresh_tx, fresh_rx) = std::sync::mpsc::sync_channel(32);
+        let restarted = Service::new(fresh_tx);
+        restarted.snapshot().unwrap();
+        assert!(fresh_rx.try_iter().any(
+            |m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&brand_new.id))
+        ));
+        core::delete_profile(DeleteProfileRequest {
+            id: brand_new.id.clone(),
+        })
+        .unwrap();
+        std::fs::remove_file(s.recipe_path(&brand_new.id).unwrap()).unwrap();
+        let mut pack = crate::store::parse(crate::store::BUNDLED.as_bytes())
+            .unwrap()
+            .remove(0);
+        let profiles_before_update = core::load_profiles().unwrap();
+        let installed_before_update = profiles_before_update[0].clone();
+        pack.entry.id = installed_before_update.id.clone();
+        // Queue store update, cancel before network work, and verify the retained
+        // source is still the original Pack and update flag despite an installed profile.
+        s.queue_install(
+            installed_before_update.clone(),
+            InstallSource::Store(pack.clone(), true),
+        )
+        .unwrap();
+        let first = s
+            .preparations
+            .existing(&installed_before_update.id)
+            .unwrap();
+        s.cancel_preparation(&installed_before_update.id);
+        assert!(first.wait().await.unwrap_err().contains("cancelled"));
+        assert!(s
+            .load_recipe(&installed_before_update.id)
+            .unwrap()
+            .is_none());
+        assert_eq!(core::load_profiles().unwrap(), profiles_before_update);
+        s.retry_install(&installed_before_update.id).unwrap();
+        let retry = s
+            .preparations
+            .existing(&installed_before_update.id)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first, &retry));
+        assert!(
+            matches!(s.install_sources.lock().unwrap().get(&installed_before_update.id),
+            Some(InstallSource::Store(saved, true)) if saved.entry.pack_url == pack.entry.pack_url)
+        );
+        s.cancel_preparation(&installed_before_update.id);
+        assert!(retry.wait().await.unwrap_err().contains("cancelled"));
+        s.install_sources
+            .lock()
+            .unwrap()
+            .remove(&installed_before_update.id);
+        let _ = rx.try_iter().count();
+        // Service-level wiring uses fixture work only, with no network or game launch.
+        let fixture = core::load_profiles().unwrap().remove(0);
+        let recipe = PreparationRecipe {
+            loader: Some("fixture-loader-pin".into()),
+            files: None,
+            store: None,
+            pending: true,
+        };
+        s.save_recipe(&fixture.id, &recipe).unwrap();
+        assert_eq!(
+            s.load_recipe(&fixture.id)
+                .unwrap()
+                .unwrap()
+                .loader
+                .as_deref(),
+            Some("fixture-loader-pin")
+        );
+        let dirs = core::prepare_launcher_directories().unwrap();
+        assert!(!s
+            .recipe_path(&fixture.id)
+            .unwrap()
+            .starts_with(PathBuf::from(dirs.data_dir).join("profiles")));
+        // This Service retains the cancelled store-update job for the same ID.
+        // Its terminal message already represents the pack, so snapshot must not
+        // overwrite that state with generic restart recovery. A fresh Service must.
+        assert!(s.preparations.existing(&fixture.id).is_some());
+        s.snapshot().unwrap();
+        let messages: Vec<_> = rx.try_iter().collect();
+        assert!(messages.iter().any(|m| matches!(m, Message::PendingPreparations(_))));
+        assert!(!messages.iter().any(
+            |m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&fixture.id))
+        ));
+        restarted.snapshot().unwrap();
+        assert!(fresh_rx.try_iter().any(
+            |m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&fixture.id))
+        ));
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let g = gate.clone();
+        let c = counter.clone();
+        let first = s.start_job(&fixture, move |service| async move {
+            c.fetch_add(1, Ordering::SeqCst);
+            service.note("Fixture files", Some(42));
+            g.notified().await;
+            Ok(())
+        });
+        let joined = s.start_job(&fixture, |_| async { panic!("duplicate preparation") });
+        assert!(Arc::ptr_eq(&first, &joined));
+        assert!(s.ensure_mutable(&fixture).is_err());
+        tokio::task::yield_now().await;
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        s.cancel_preparation(&fixture.id);
+        assert!(first.wait().await.unwrap_err().contains("cancelled"));
+        let retried = s.start_job(&fixture, |_| async { Ok(()) });
+        retried.wait().await.unwrap();
+        assert!(rx
+            .try_iter()
+            .any(|m| matches!(m, Message::Preparation(_, _, Some(42), true))));
+        // Exercise the SAME source job through metadata/archive/download gates. The
+        // staged directory is owned, originals stay untouched, and retry joins cleanup.
+        for stage in [
+            "Reading pack information",
+            "Downloading pack archive",
+            "Downloading pack files",
+        ] {
+            let pending = Service::pending_profile(
+                format!("source-{}", uuid::Uuid::new_v4()),
+                "Source fixture".into(),
+            );
+            let staged = root.path().join(&pending.id);
+            std::fs::create_dir(&staged).unwrap();
+            std::fs::write(staged.join("partial"), b"partial").unwrap();
+            let untouched = root.path().join("original-source");
+            std::fs::write(&untouched, b"original").unwrap();
+            let path = staged.clone();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let job = s.start_job(&pending, move |service| async move {
+                let _owned = PendingInstall {
+                    path,
+                    committed: false,
+                };
+                service.note(stage, Some(12));
+                let _ = started_tx.send(service.clone());
+                std::future::pending::<Result<()>>().await
+            });
+            let stale = started_rx.await.unwrap();
+            s.cancel_preparation(&pending.id);
+            assert!(job.wait().await.is_err());
+            let _ = rx.try_iter().collect::<Vec<_>>();
+            stale.note("stale download event", Some(99));
+            assert!(!rx
+                .try_iter()
+                .any(|m| matches!(m, Message::Preparation(_, _, _, true))));
+            let path = staged.clone();
+            s.start_job(&pending, move |_| async move {
+                ensure!(!path.exists(), "retry preceded source cleanup");
+                Ok(())
+            })
+            .wait()
+            .await
+            .unwrap();
+            assert!(!staged.exists());
+            assert_eq!(std::fs::read(&untouched).unwrap(), b"original");
+            assert_eq!(core::load_profiles().unwrap(), profiles_before_update);
+        }
+        // Real loopback HTTP bodies stall halfway through, then cancel and retry.
+        // No external services, real modpacks, account data or game processes are used.
+        for kind in ["archive", "pack-files"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (body_tx, body_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                let mut byte = [0u8; 1];
+                while !headers.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).await.unwrap();
+                    headers.push(byte[0]);
+                }
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\npack",
+                    )
+                    .await
+                    .unwrap();
+                let _ = body_tx.send(());
+                let _ = release_rx.await;
+                drop(socket);
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).await.unwrap();
+                    headers.push(byte[0]);
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\npackdone").await.unwrap();
+            });
+            let destination = root.path().join(format!("download-{kind}"));
+            let plan = DownloadPlan {
+                version_id: "fixture".into(),
+                items: vec![DownloadItem {
+                    id: "fixture".into(),
+                    kind: DownloadKind::PackFile,
+                    url: format!("http://{address}/fixture"),
+                    destination: destination.to_string_lossy().into_owned(),
+                    size: Some(8),
+                    sha1: None,
+                    sha256: None,
+                    sha512: None,
+                    md5: None,
+                    murmur2: None,
+                }],
+            };
+            let pending = Service::pending_profile(format!("http-{kind}"), "HTTP fixture".into());
+            let first_plan = plan.clone();
+            let first = s.start_job(&pending, move |service| async move {
+                service.downloads(&first_plan).await
+            });
+            tokio::time::timeout(Duration::from_secs(5), body_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            s.cancel_preparation(&pending.id);
+            assert!(first.wait().await.is_err());
+            let _ = release_tx.send(());
+            assert!(!destination.exists());
+            s.start_job(&pending, move |service| async move {
+                service.downloads(&plan).await
+            })
+            .wait()
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(std::fs::read(destination).unwrap(), b"packdone");
+            assert_eq!(core::load_profiles().unwrap(), profiles_before_update);
+        }
+        let pending = Service::pending_profile("source-handoff".into(), fixture.name.clone());
+        let real = fixture.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let handoff = s.start_job(&pending, move |service| async move {
+            service.register_install(&real)?;
+            service.note("Downloading remaining files", Some(50));
+            let _ = started_tx.send(service.clone());
+            std::future::pending::<Result<()>>().await
+        });
+        let stale = started_rx.await.unwrap();
+        let joined = s.start_job(&fixture, |_| async {
+            panic!("handoff restarted downloads");
+        });
+        assert!(Arc::ptr_eq(&handoff, &joined));
+        assert_eq!(core::load_profiles().unwrap(), profiles_before_update);
+        s.cancel_preparation(&fixture.id);
+        assert!(handoff.wait().await.unwrap_err().contains("cancelled"));
+        let _ = rx.try_iter().collect::<Vec<_>>();
+        stale.note("stale old ID event", Some(99));
+        assert!(!rx
+            .try_iter()
+            .any(|m| matches!(m, Message::Preparation(_, _, _, true))));
+        s.start_job(&fixture, |_| async { Ok(()) })
+            .wait()
+            .await
+            .unwrap();
+        std::fs::remove_file(s.recipe_path(&fixture.id).unwrap()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -874,18 +1686,23 @@ mod tests {
             .unwrap();
             let plan = core::build_offline_launch_plan(&profile.id, &settings, &dirs).unwrap();
             core::build_process_command_spec(&plan).unwrap();
-            s.play(&profile).await.unwrap();
+            // Fixture intentionally has no account. Service must reject before spawn/network.
+            assert!(s
+                .play(&profile)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Microsoft"));
+            let child = s
+                .processes
+                .spawn(core::build_process_command_spec(&plan).unwrap())
+                .unwrap();
+            assert!(s.processes.list().unwrap().iter().any(|p| p.id == child.id));
             assert!(
                 s.ensure_stopped(&profile).is_err(),
                 "duplicate play must be rejected"
             );
-            assert!(core::load_profiles()
-                .unwrap()
-                .iter()
-                .find(|p| p.id == profile.id)
-                .unwrap()
-                .last_played
-                .is_some());
+
             s.stop_all();
             assert!(s
                 .processes

@@ -829,10 +829,14 @@ fn checked_relative(text: &str) -> Result<PathBuf> {
     Ok(p)
 }
 fn hash_file(path: &Path) -> Result<String> {
+    hash_file_checked(path, &mut || Ok(()))
+}
+fn hash_file_checked(path: &Path, check: &mut impl FnMut() -> Result<()>) -> Result<String> {
     let mut f = fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
+        check()?;
         let n = f.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -1187,6 +1191,20 @@ pub async fn execute_import(
     plan: &FullImportPlan,
     directories: &LauncherDirectories,
 ) -> Result<ImportReport> {
+    execute_import_with_progress(plan, directories, |_, _| Ok(())).await
+}
+
+/// Copy-only import with cancellation checkpoints. An error from the callback rolls back
+/// staging, before the destination is published. The source is never changed.
+pub async fn execute_import_with_progress<F>(
+    plan: &FullImportPlan,
+    directories: &LauncherDirectories,
+    mut progress: F,
+) -> Result<ImportReport>
+where
+    F: FnMut(&str, u8) -> Result<()> + Send,
+{
+    progress("Checking source files", 0)?;
     validate_profiles(std::slice::from_ref(&plan.profile))?;
     let dest = profile_data_dir(directories, &plan.profile.id)?;
     ensure!(
@@ -1218,14 +1236,23 @@ pub async fn execute_import(
             "invalid archive plan"
         );
         ensure!(
-            hash_file(Path::new(&plan.source.path))? == plan.files[0].sha256,
+            hash_file_checked(Path::new(&plan.source.path), &mut || progress(
+                "Checking archive",
+                0
+            ))? == plan.files[0].sha256,
             "Archive changed since preview; preview again"
         );
         // Freeze the archive before any downloads/extraction to close the source-change window.
         let frozen = temp.path().join("source.zip");
-        fs::copy(&plan.source.path, &frozen)?;
+        let mut input = fs::File::open(&plan.source.path)?;
+        let mut output = fs::File::create(&frozen)?;
+        copy_checked(&mut input, &mut output, &mut |_| {
+            progress("Copying archive", 5)
+        })?;
+        drop(output);
         ensure!(
-            hash_file(&frozen)? == plan.files[0].sha256,
+            hash_file_checked(&frozen, &mut || progress("Checking copied archive", 10))?
+                == plan.files[0].sha256,
             "Archive changed while copying"
         );
         execute_archive(
@@ -1234,6 +1261,7 @@ pub async fn execute_import(
             &plan.profile,
             temp.path(),
             directories,
+            &mut progress,
         )
         .await?;
         let archive_output = temp
@@ -1244,7 +1272,11 @@ pub async fn execute_import(
         let mut ignored = vec![];
         collect_files(&archive_output, &archive_output, &mut files, &mut ignored)?;
         for file in files {
-            copy_verified(&file, &archive_output, &staged)?;
+            let percent =
+                ((copied_count as u128 * 70 / (plan.files.len().max(1) as u128)).min(70)) as u8;
+            copy_verified(&file, &archive_output, &staged, &mut |_| {
+                progress("Copying extracted files", percent)
+            })?;
             copied_count += 1;
             copied_bytes = copied_bytes
                 .checked_add(file.bytes)
@@ -1252,13 +1284,19 @@ pub async fn execute_import(
         }
     } else {
         for file in &plan.files {
-            copy_verified(file, &src, &staged)?;
+            copy_verified(file, &src, &staged, &mut |bytes| {
+                let percent = ((u128::from(copied_bytes.saturating_add(bytes)) * 85
+                    / u128::from(plan.total_bytes.max(1)))
+                .min(85)) as u8;
+                progress("Copying pack files", percent)
+            })?;
             copied_count += 1;
             copied_bytes = copied_bytes
                 .checked_add(file.bytes)
                 .context("copied size overflow")?;
         }
     }
+    progress("Identifying copied mods", 90)?;
     let mut warnings = plan.warnings.clone();
     // Identity resolution is best-effort and never changes copied mod bytes.
     if let Err(error) = tokio::time::timeout(Duration::from_secs(8), resolve_imported_mods(&staged))
@@ -1286,6 +1324,7 @@ pub async fn execute_import(
             }
         }
     }
+    progress("Saving copied pack", 98)?;
     // create_dir is exclusive on every supported platform, unlike exists + rename.
     fs::create_dir(&dest)
         .context("Destination appeared during import; no existing files were changed")?;
@@ -1308,7 +1347,30 @@ pub async fn execute_import(
         warnings,
     })
 }
-fn copy_verified(file: &ImportFile, source_root: &Path, stage: &Path) -> Result<()> {
+fn copy_checked(
+    input: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+    progress: &mut impl FnMut(u64) -> Result<()>,
+) -> Result<()> {
+    let mut bytes = 0u64;
+    let mut buffer = [0u8; 65536];
+    loop {
+        progress(bytes)?;
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buffer[..n])?;
+        bytes += n as u64;
+    }
+    Ok(())
+}
+fn copy_verified(
+    file: &ImportFile,
+    source_root: &Path,
+    stage: &Path,
+    progress: &mut impl FnMut(u64) -> Result<()>,
+) -> Result<()> {
     let rel = checked_relative(&file.relative_path)?;
     let source = Path::new(&file.source);
     ensure!(
@@ -1326,22 +1388,28 @@ fn copy_verified(file: &ImportFile, source_root: &Path, stage: &Path) -> Result<
         .create_new(true)
         .open(&target)?;
     let mut input = fs::File::open(source)?;
-    std::io::copy(&mut input, &mut out)?;
+    copy_checked(&mut input, &mut out, progress)?;
     out.sync_all()?;
     ensure!(
-        fs::metadata(&target)?.len() == file.bytes && hash_file(&target)? == file.sha256,
+        fs::metadata(&target)?.len() == file.bytes
+            && hash_file_checked(&target, &mut || progress(file.bytes))? == file.sha256,
         "Source changed since preview {}. Close the source launcher and preview again.",
         source.display()
     );
     Ok(())
 }
-async fn execute_archive(
+async fn execute_archive<F>(
     path: &Path,
     format: &ImportFormat,
     profile: &ProfileSummary,
     temp: &Path,
     directories: &LauncherDirectories,
-) -> Result<()> {
+    progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(&str, u8) -> Result<()> + Send,
+{
+    progress("Extracting archive", 15)?;
     validate_archive(path)?;
     let dirs = LauncherDirectories {
         data_dir: display_path(&temp.join("archive-data")),
@@ -1362,7 +1430,13 @@ async fn execute_archive(
                 &profile_data_dir(&dirs, &profile.id)?,
             )?;
             extract_modrinth_modpack_archive(path, &p, &dirs)?;
-            execute_download_plan(&p.file_download_plan).await?;
+            execute_download_plan_with_event_callback(&p.file_download_plan, |event| {
+                progress(
+                    "Downloading pack files",
+                    event.progress_percent.unwrap_or(20),
+                )
+            })
+            .await?;
         }
         ImportFormat::CurseForgeZip => {
             let mut p =
@@ -1370,7 +1444,13 @@ async fn execute_archive(
             p.profile.id = profile.id.clone();
             extract_curseforge_modpack_archive(path, &p, &dirs)?;
             let download = resolve_curseforge_modpack_mod_download_plan(path, &p, &dirs).await?;
-            execute_download_plan(&download).await?;
+            execute_download_plan_with_event_callback(&download, |event| {
+                progress(
+                    "Downloading pack files",
+                    event.progress_percent.unwrap_or(20),
+                )
+            })
+            .await?;
         }
         ImportFormat::PrismZip => {
             let output = profile_data_dir(&dirs, &profile.id)?;
@@ -1408,7 +1488,9 @@ async fn execute_archive(
                     .write(true)
                     .create_new(true)
                     .open(dest)?;
-                std::io::copy(&mut f, &mut out)?;
+                copy_checked(&mut f, &mut out, &mut |_| {
+                    progress("Extracting archive", 20)
+                })?;
             }
         }
         _ => bail!("not an archive import"),

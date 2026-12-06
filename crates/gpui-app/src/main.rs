@@ -1,10 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod account_switcher;
 mod branding;
+mod create_pack;
 mod editor;
 mod effects;
 mod import_ui;
 mod import_view;
+mod install_view;
 mod input;
 mod library;
 mod mod_metadata;
@@ -15,12 +18,13 @@ mod path_display;
 mod ram;
 mod service;
 mod store;
+mod store_update;
 mod theme;
 mod titlebar;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
-use model::{Page, SettingsDraft};
+use model::Page;
 use service::{Command, Message, Service};
 use shared::*;
 use std::sync::Arc;
@@ -32,7 +36,9 @@ const SELECT: u32 = 0x333333;
 
 #[derive(Clone)]
 enum Act {
+    Accounts(account_switcher::Op),
     Page(Page),
+    Pack(create_pack::Op),
     OpenProfile(usize),
     EditProfile,
     Back,
@@ -50,6 +56,7 @@ enum Act {
     StoreDetail(usize),
     StoreInstall,
     UpdatePack,
+    StopForUpdate,
     ConfirmStore,
     ToggleSource(bool),
     Category(String),
@@ -92,7 +99,6 @@ enum Act {
     Create,
     Install,
     ConfirmInstall,
-    Save,
     Close,
     Quit,
     ConfirmQuit,
@@ -104,6 +110,7 @@ enum Modal {
     Install,
     Quit,
     StopGame,
+    CloseForUpdate,
     Delete,
     Store,
     Uninstall,
@@ -126,9 +133,15 @@ struct Desktop {
     hits: Vec<DiscoverModpackSearchResult>,
     settings: LauncherSettings,
     account: Option<String>,
+    switcher: account_switcher::State,
     selected: usize,
     provider: usize,
     busy: bool,
+    install_foreground: Option<String>,
+    pending_installs: std::collections::HashMap<String, ProfileSummary>,
+    install_aliases: std::collections::HashMap<String, String>,
+    install_toast: Option<String>,
+    preparations: std::collections::HashMap<String, (String, Option<u8>, bool)>,
     error: bool,
     status: String,
     progress: Option<u8>,
@@ -150,7 +163,6 @@ struct Desktop {
     mods_loading: bool,
     memory_policy: ram::Policy,
     machine: ram::Machine,
-    catalog_field: Entity<TextInput>,
     illustrations: [Arc<Image>; 2],
     app_mark: Arc<Image>,
     icons: std::collections::HashMap<String, std::path::PathBuf>,
@@ -174,8 +186,7 @@ struct Desktop {
     more_actions: bool,
     library_search: Entity<TextInput>,
     search: Entity<TextInput>,
-    fields: [Entity<TextInput>; 3],
-    new_fields: [Entity<TextInput>; 3],
+    pack: create_pack::Form,
     service: Service,
     result_tx: std::sync::mpsc::SyncSender<Message>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -205,18 +216,6 @@ impl Desktop {
         })
         .detach();
         let settings = model::default_settings();
-        let fields = SettingsDraft::from(&settings)
-            .values()
-            .map(|s| cx.new(|cx| TextInput::new(s, "", cx)));
-        let new_fields = ["New world", "", "4096"].map(|s| {
-            cx.new(|cx| {
-                TextInput::new(
-                    s.to_owned(),
-                    if s.is_empty() { "Latest release" } else { "" },
-                    cx,
-                )
-            })
-        });
         let args: Vec<String> = std::env::args().collect();
         let preview = args.iter().any(|a| a == "--preview");
         let page = args
@@ -257,8 +256,6 @@ impl Desktop {
                 }
             }
         }
-        let catalog_field =
-            cx.new(|cx| TextInput::new(preferences.catalog_url.clone(), "Catalog URL", cx));
         let updater = if preview {
             None
         } else {
@@ -308,9 +305,15 @@ impl Desktop {
             hits: vec![],
             settings,
             account: None,
+            switcher: Default::default(),
             selected: 0,
             provider: 0,
             busy: false,
+            install_foreground: None,
+            pending_installs: Default::default(),
+            install_aliases: Default::default(),
+            install_toast: None,
+            preparations: Default::default(),
             error: false,
             status: "Ready when you are.".into(),
             progress: None,
@@ -348,7 +351,6 @@ impl Desktop {
             } else {
                 ram::Machine::detect()
             },
-            catalog_field,
             app_mark: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 branding::SMALL_PNG.to_vec(),
@@ -388,8 +390,7 @@ impl Desktop {
             more_actions: false,
             library_search: cx.new(|cx| TextInput::new("", "Find a pack…", cx)),
             search: cx.new(|cx| TextInput::new("", "Search for a modpack", cx)),
-            fields,
-            new_fields,
+            pack: create_pack::Form::new(cx),
             service: Service::new(tx.clone()),
             result_tx: tx,
             runtime,
@@ -479,6 +480,16 @@ impl Desktop {
                     self.update_state = u.snapshot();
                 }
             }
+            Message::StoreChecked(pack, available) => {
+                if available {
+                    self.store_pending = Some((pack, true));
+                    self.modal = Some(Modal::Store);
+                }
+            }
+            Message::StoreUpdateBlocked(pack) => {
+                self.store_pending = Some((pack, true));
+                self.modal = Some(Modal::CloseForUpdate);
+            }
             Message::Catalog(packs, source) => {
                 self.packs = packs;
                 self.catalog_status = source;
@@ -487,6 +498,9 @@ impl Desktop {
             Message::Snapshot(profiles, settings, account) => {
                 let selected_id = self.profiles.get(self.selected).map(|p| p.id.clone());
                 self.profiles = profiles;
+                for p in self.pending_installs.values() {
+                    if !self.profiles.iter().any(|x| x.id == p.id) { self.profiles.push(p.clone()); }
+                }
                 self.profiles
                     .sort_by(|a, b| b.last_played.cmp(&a.last_played));
                 self.icons.clear();
@@ -506,22 +520,53 @@ impl Desktop {
                 self.selected = selected_id
                     .and_then(|id| self.profiles.iter().position(|p| p.id == id))
                     .unwrap_or(self.selected.min(self.profiles.len().saturating_sub(1)));
-                for (field, value) in self
-                    .fields
-                    .iter()
-                    .zip(SettingsDraft::from(&settings).values())
-                {
-                    field.update(cx, |f, cx| {
-                        f.set(value);
-                        cx.notify();
-                    });
-                }
                 self.settings = settings;
                 self.account = account;
             }
+            Message::Accounts(accounts) => self.switcher.accounts = accounts,
             Message::Search(hits) => {
                 self.hits = hits;
                 self.selected = 0;
+            }
+            Message::PendingPreparations(ids) => {
+                for id in ids {
+                    self.preparations.entry(id).or_insert(("Installation incomplete. Retry to finish.".into(), None, false));
+                }
+            }
+            Message::InstallQueued(profile) => {
+                let id = profile.id.clone();
+                self.pending_installs.insert(id.clone(), profile.clone());
+                if !self.profiles.iter().any(|p| p.id == id) { self.profiles.push(profile); }
+                self.preparations.insert(id.clone(), ("Reading pack information".into(), Some(0), true));
+                self.install_foreground = Some(id);
+                self.page = Page::Library;
+                self.import = None;
+                self.modal = None;
+            }
+            Message::InstallRegistered(old, profile) => {
+                let id = profile.id.clone();
+                self.pending_installs.remove(&old);
+                if old != id {
+                    self.install_aliases.insert(old.clone(), id.clone());
+                    self.profiles.retain(|p| p.id != old);
+                    if let Some(state) = self.preparations.remove(&old) { self.preparations.insert(id.clone(), state); }
+                    if self.install_foreground.as_deref() == Some(&old) { self.install_foreground = Some(id.clone()); }
+                }
+                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) { *p = profile; }
+                else { self.profiles.push(profile); }
+            }
+            Message::Preparation(id, text, percent, active) => {
+                let id = self.install_aliases.get(&id).cloned().unwrap_or(id);
+                let new = !self.preparations.contains_key(&id);
+                if active && new && self.install_foreground.is_none() {
+                    self.install_foreground = Some(id.clone());
+                    self.page = Page::Library;
+                }
+                if !active {
+                    let name = self.profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str()).unwrap_or("Pack");
+                    self.install_toast = Some(format!("{name}. {}", model::clean(&text)));
+                }
+                self.preparations.insert(id, (model::clean(&text), percent, active));
             }
             Message::Progress(text, percent) => {
                 self.status = model::clean(&text);
@@ -656,7 +701,8 @@ impl Desktop {
             })
     }
     fn active(&self) -> bool {
-        self.busy || self.profiles.iter().any(|p| self.is_running(&p.id))
+        self.busy || self.preparations.values().any(|(_, _, active)| *active)
+            || self.profiles.iter().any(|p| self.is_running(&p.id))
     }
     fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editor_dirty(cx) {
@@ -679,6 +725,7 @@ impl Desktop {
                 action,
                 Act::Close
                     | Act::Create
+                    | Act::Pack(_)
                     | Act::ConfirmInstall
                     | Act::Quit
                     | Act::ConfirmQuit
@@ -834,6 +881,7 @@ impl Desktop {
                     );
                 }
             }
+            Act::Accounts(op) => self.account_op(op, window, cx),
             Act::Login => {
                 if self.auth_url.is_some() {
                     self.open_browser();
@@ -865,25 +913,21 @@ impl Desktop {
                     );
                 }
             }
-            Act::Stop => {
-                if let Some(p) = self.profiles.get(self.selected) {
-                    let ids: Vec<String> = self
-                        .service
-                        .processes
-                        .list()
-                        .unwrap_or_default()
-                        .iter()
-                        .filter(|x| {
-                            x.state == ManagedProcessState::Running
-                                && x.command.env.iter().any(|e| {
-                                    e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == p.id
-                                })
-                        })
-                        .map(|x| x.id.to_string())
-                        .collect();
+            Act::Stop | Act::StopForUpdate => {
+                let id = if matches!(action, Act::StopForUpdate) {
+                    self.store_pending.as_ref().map(|(pack, _)| pack.entry.id.clone())
+                } else {
+                    self.profiles.get(self.selected).map(|p| p.id.clone())
+                };
+                if let Some(id) = id {
+                    let ids = store_update::stop_targets(
+                        &self.service.processes.list().unwrap_or_default(), &id);
                     if !ids.is_empty() {
-                        self.stop_target = Some((p.id.clone(), ids));
+                        self.stop_target = Some((id, ids));
                         self.modal = Some(Modal::StopGame);
+                    } else {
+                        self.modal = None;
+                        self.status = "Minecraft is closed. Check for updates again to continue.".into();
                     }
                 }
             }
@@ -982,25 +1026,11 @@ impl Desktop {
             Act::New => {
                 if !self.busy {
                     self.modal = Some(Modal::New);
-                    window.focus(&self.new_fields[0].read(cx).focus_handle(cx));
+                    self.pack_open(window, cx);
                 }
             }
-            Act::Create => {
-                let values = self
-                    .new_fields
-                    .each_ref()
-                    .map(|f| f.read(cx).content.to_string());
-                match model::new_profile(values) {
-                    Ok(request) => {
-                        self.modal = None;
-                        self.dispatch(Command::Create(request), cx);
-                    }
-                    Err(error) => {
-                        self.error = true;
-                        self.status = error;
-                    }
-                }
-            }
+            Act::Create => self.pack_submit(cx),
+            Act::Pack(op) => self.pack_op(op, window, cx),
             Act::Install => {
                 if let Some(hit) = self
                     .hits
@@ -1017,31 +1047,6 @@ impl Desktop {
                 self.modal = None;
                 if let Some(hit) = self.install_pending.take() {
                     self.dispatch(Command::Install(hit), cx);
-                }
-            }
-            Act::Save => {
-                let values = self
-                    .fields
-                    .each_ref()
-                    .map(|f| f.read(cx).content.to_string());
-                match SettingsDraft::new(values).apply(&self.settings) {
-                    Ok(settings) => {
-                        self.preferences.catalog_url =
-                            self.catalog_field.read(cx).content.to_string();
-                        if self.preview {
-                            self.status = "Preview only. Settings were not saved.".into();
-                        } else if let Err(e) = store::save_preferences(&self.preferences) {
-                            self.error = true;
-                            self.status = e.to_string();
-                        } else {
-                            self.catalog_status = "Loading your store".into();
-                            self.dispatch(Command::Settings(settings), cx);
-                        }
-                    }
-                    Err(error) => {
-                        self.error = true;
-                        self.status = error;
-                    }
                 }
             }
             Act::OpenProfile(i) => {
@@ -1153,8 +1158,7 @@ impl Desktop {
             Act::UpdatePack => {
                 if let Some(p) = self.profiles.get(self.selected) {
                     if let Some(pack) = self.packs.iter().find(|s| s.entry.id == p.id).cloned() {
-                        self.store_pending = Some((pack, true));
-                        self.modal = Some(Modal::Store);
+                        self.dispatch(Command::StoreCheckUpdates(pack), cx);
                     } else {
                         self.status="This is a personal pack. Check files or edit its Minecraft version instead.".into();
                     }
@@ -1163,7 +1167,15 @@ impl Desktop {
             Act::ConfirmStore => {
                 self.modal = None;
                 if let Some((pack, update)) = self.store_pending.take() {
-                    self.dispatch(Command::StoreInstall(pack, update), cx);
+                    if update && self.is_running(&pack.entry.id) {
+                        let name = self.profiles.iter().find(|p| p.id == pack.entry.id)
+                            .map(|p| p.name.clone()).unwrap_or_else(|| pack.name());
+                        self.status = store_update::close_to_update(&name);
+                        self.store_pending = Some((pack, update));
+                        self.modal = Some(Modal::CloseForUpdate);
+                    } else {
+                        self.dispatch(Command::StoreInstall(pack, update), cx);
+                    }
                 }
             }
             Act::ToggleSource(modrinth) => {
@@ -1469,12 +1481,19 @@ impl Desktop {
         })
         .detach();
     }
-    fn modal_view(&self, cx: &Context<Self>) -> Div {
+    fn modal_view(&self, cx: &mut Context<Self>) -> Div {
         let modal = self.modal.unwrap();
         let (title, description, label, action) = match modal {
-            Modal::New => ("Create a Minecraft world".to_owned(), "A fresh start. Leave the version blank for the latest release.", "Create world", Act::Create),
+            Modal::New => ("Create a pack".to_owned(), "", "Create pack", Act::Create),
             Modal::Install => (format!("Install {}?", self.install_pending.as_ref().map(|h|model::clean(&h.title)).unwrap_or_default()), "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.", "Install pack", Act::ConfirmInstall),
             Modal::Store => (format!("{} {}?",if self.store_pending.as_ref().is_some_and(|(_,u)|*u) {"Update"}else{"Install"},self.store_pending.as_ref().map(|(p,_)|p.name()).unwrap_or_default()),"Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.","Continue",Act::ConfirmStore),
+            Modal::CloseForUpdate => (
+                store_update::close_to_update(&self.store_pending.as_ref()
+                    .map(|(p, _)| self.profiles.iter().find(|v| v.id == p.entry.id)
+                        .map(|v| v.name.clone()).unwrap_or_else(|| p.name()))
+                    .unwrap_or_else(|| "this pack".into())),
+                "Close this pack's Minecraft window, or stop it here. Your other packs will keep running.",
+                "Stop Minecraft", Act::StopForUpdate),
             Modal::StopGame => ("Stop Minecraft?".into(), "Unsaved progress may be lost.", "Stop Minecraft", Act::ConfirmStop),
             Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
             Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds and Minecraft files will stay. Keep launcher settings too, unless you choose to remove them below.","Uninstall",Act::ConfirmUninstall),
@@ -1495,21 +1514,17 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(div().text_color(rgb(MUTED)).child(description));
+            .when(!description.is_empty(), |d| {
+                d.child(div().text_color(rgb(MUTED)).child(description))
+            });
         if modal == Modal::New {
-            for (i, label) in ["World name", "Minecraft version", "Memory (MB)"]
-                .into_iter()
-                .enumerate()
-            {
-                card = card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(label)
-                        .child(self.new_fields[i].clone()),
-                );
-            }
+            card = card.child(
+                div()
+                    .id("create-pack-scroll")
+                    .max_h(px(560.))
+                    .overflow_y_scroll()
+                    .child(self.pack_form(cx)),
+            );
         }
         if modal == Modal::Uninstall {
             card = card.child(self.button(
@@ -1547,7 +1562,8 @@ impl Desktop {
                             label,
                             action,
                             true,
-                            !self.busy || matches!(modal, Modal::Quit | Modal::StopGame),
+                            (!self.busy && (modal != Modal::New || self.pack.ready()))
+                                || matches!(modal, Modal::Quit | Modal::StopGame),
                             cx,
                         ))
                         .child(self.button(

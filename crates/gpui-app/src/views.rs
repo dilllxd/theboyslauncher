@@ -136,7 +136,7 @@ impl Desktop {
                     .child(value.into()),
             )
     }
-    fn pack_accent(&self, id: &str) -> u32 {
+    pub(crate) fn pack_accent(&self, id: &str) -> u32 {
         self.packs
             .iter()
             .find(|p| p.entry.id == id)
@@ -182,7 +182,10 @@ impl Desktop {
         let signed_in = self.preview || self.account.is_some();
         let hover_accent = if running { 0xc96a6a } else { accent };
         let accent = if running { theme::PANEL } else { accent };
-        let enabled = running || !self.busy;
+        let installation = self.preparations.get(pack_id);
+        let installing = installation.is_some_and(|(_, _, active)| *active);
+        let unfinished = installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
+        let enabled = running || (!self.busy && !unfinished);
         let motion = !running && !self.preferences.reduce_motion && effect != theme::Effect::None;
         let burst = self
             .burst_play
@@ -263,7 +266,10 @@ impl Desktop {
                     cx.stop_propagation();
                 }
             }))
-            .child(if running { "Stop" } else if signed_in { "Play" } else { "Sign in to play" });
+            .child(if running { "Stop".to_owned() } else if installing {
+                format!("Installing {}%", installation.and_then(|(_, p, _)| *p).unwrap_or(0))
+            } else if unfinished { "Installation incomplete".into() }
+            else if signed_in { "Play".into() } else { "Sign in to play".into() });
         if particles {
             let key = if let Some((_, _, nonce)) = burst {
                 format!("burst-{nonce}")
@@ -280,7 +286,28 @@ impl Desktop {
                     .child(effects::layer(key, effect, accent, burst.is_some(), false)),
             );
         }
-        button.into_any_element()
+        let mut control = div().flex().flex_col().gap_2().child(button);
+        if let Some((text, percent, active)) = self.preparations.get(pack_id) {
+            let label = match percent.filter(|_| *active) {
+                Some(percent) => format!("{text} ({percent}%)"),
+                None => text.clone(),
+            };
+            control = control.child(div().text_xs().text_color(rgb(MUTED)).max_w(px(340.)).child(label));
+            if *active {
+                control = control.child(div().h(px(3.)).w_full().rounded_full().bg(rgb(EDGE))
+                    .child(div().h_full().rounded_full().bg(rgb(accent))
+                        .w(relative(percent.unwrap_or(12) as f32 / 100.))));
+            }
+        }
+        if unfinished && !installing {
+            let retry_id = pack_id.to_owned();
+            control = control.child(div().id(SharedString::from(format!("retry-{pack_id}")))
+                .text_sm().text_color(rgb(TEXT)).cursor_pointer().child("Retry installation")
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned() { app.begin_install(&p, cx); }
+                })));
+        }
+        control.into_any_element()
     }
     fn home_v2(&self, cx: &mut Context<Self>) -> Div {
         let played: Vec<_> = self
@@ -545,7 +572,15 @@ impl Desktop {
                                 "{} · {}",
                                 p.game_version,
                                 model::loader(&p.loader)
-                            ))),
+                            )))
+                            .when_some(self.preparations.get(&p.id), |d, (text, percent, active)| {
+                                let d = d.child(div().text_xs().text_color(rgb(MUTED)).truncate()
+                                    .child(if *active { format!("Installing {}%. {text}", percent.unwrap_or(0)) }
+                                    else if text == "Ready to play" { "Ready to play".into() } else { "Installation incomplete".into() }));
+                                if *active { d.child(div().h(px(3.)).w_full().rounded_full().bg(rgb(EDGE))
+                                    .child(div().h_full().rounded_full().bg(rgb(self.pack_accent(&p.id)))
+                                        .w(relative(percent.unwrap_or(0) as f32 / 100.)))) } else { d }
+                            }),
                     ),
             );
         }
@@ -619,12 +654,14 @@ impl Desktop {
             },
         );
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
+        let pending = self.pending_installs.contains_key(&p.id);
+        let unfinished = self.preparations.get(&p.id).is_some_and(|(text, _, _)| text != "Ready to play");
         let mut detail=unclipped_panel().flex_1().min_w_0().flex().flex_col()
             .child(div().h(px(240.)).min_h(px(240.)).max_h(px(240.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
             .child(div().p_6().flex().flex_col().gap_5()
                 .child(div().flex().items_center().gap_3()
                     .child(div().flex_1().min_w_0().child(title(p.name.clone())))
-                    .child(pill("Installed")))
+                    .child(pill(if unfinished { "Installing" } else { "Installed" })))
                 .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Adjust its memory and mods in Pack settings.".into())))
                 .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
                     .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
@@ -632,14 +669,17 @@ impl Desktop {
                     .child(self.metric("Memory",format!("{} GB · Auto",ram::gb(choice.heap))).flex_1()))
                 .child(div().flex().items_center().gap_3().relative()
                     .child(self.play_button("library-play",self.selected,cx))
-                    .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy,cx))
-                    .child(self.button("library-folder","Open folder",Act::OpenFolder,false,!self.busy,cx))
-                    .child(self.button("library-more","More",Act::MoreActions,false,!self.busy,cx))
-                    .when(self.more_actions,|d|d.child(panel().absolute().right_0().top(px(52.)).w(px(232.)).p_2().shadow_lg().occlude()
-                        .flex().flex_col().gap_1()
-                        .child(self.button("more-duplicate","Duplicate pack",Act::Duplicate,false,!self.busy,cx).justify_start())
-                        .child(self.button("more-stop","Stop game",Act::Stop,false,!self.busy && self.is_running(&p.id),cx).justify_start())
-)))
+                    .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy && !unfinished,cx))
+                    .child(self.button("library-folder","Open folder",Act::OpenFolder,false,!self.busy && !pending,cx))
+                    .child(div().relative()
+                        .child(self.button("library-more","More",Act::MoreActions,false,!self.busy && !pending,cx))
+                        .when(self.more_actions,|d|d.child(deferred(anchored().anchor(Corner::TopRight).offset(point(px(96.),px(46.))).snap_to_window_with_margin(px(12.))
+                            .child(panel().w(px(232.)).p_2().shadow_lg().occlude()
+                                .on_mouse_down_out(cx.listener(|app,_,_,cx|{app.more_actions=false;cx.notify();}))
+                                .flex().flex_col().gap_1()
+                                .child(self.button("more-duplicate","Duplicate pack",Act::Duplicate,false,!self.busy,cx).justify_start())
+                                .child(self.button("more-delete","Delete pack…",Act::Delete,false,!self.busy,cx).justify_start().text_color(rgb(RED)))))
+                            .with_priority(10)))))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref()))));
         detail = detail.child(
             div()
@@ -1678,7 +1718,7 @@ impl Desktop {
                     .child(self.button("motion-toggle",if self.preferences.reduce_motion{"On"}else{"Off"},Act::ToggleMotion,self.preferences.reduce_motion,true,cx).w(px(110.))))
                 .child(div().pt_4().border_t_1().border_color(rgb(EDGE)).flex().items_center().gap_6()
                     .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Seasonal background")).child(muted("Little touches for every season and holiday.")))
-                    .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"Automatic"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
+                    .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"On"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("These choices save immediately.")))
             .child(settings_cards_row()
                 .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
@@ -1806,46 +1846,7 @@ impl Desktop {
                     )
                 })
                 .child(div().flex_1())
-                .child(
-                    div()
-                        .px_5()
-                        .py_5()
-                        .border_t_1()
-                        .border_color(rgb(EDGE))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .size(px(30.))
-                                .rounded_full()
-                                .bg(rgb(SELECT))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(rgb(LIME))
-                                .text_xs()
-                                .child("MC"),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .child(
-                                    div().text_sm().truncate().child(
-                                        self.account
-                                            .clone()
-                                            .unwrap_or_else(|| "Not signed in".into()),
-                                    ),
-                                )
-                                .child(div().text_xs().text_color(rgb(MUTED)).child(
-                                    if self.preview {
-                                        "Design preview"
-                                    } else {
-                                        "Microsoft account"
-                                    },
-                                )),
-                        ),
-                );
+                .child(self.account_footer(cx));
         let status = if self.preview {
             "Design preview · Sample library. Nothing will be installed.".to_owned()
         } else {
@@ -1943,19 +1944,7 @@ impl Desktop {
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "tab" {
-                    if app.modal == Some(Modal::New) {
-                        let n = app
-                            .new_fields
-                            .iter()
-                            .position(|f| f.read(cx).focus_handle(cx).is_focused(w))
-                            .unwrap_or(0);
-                        let next = if e.keystroke.modifiers.shift {
-                            (n + 2) % 3
-                        } else {
-                            (n + 1) % 3
-                        };
-                        w.focus(&app.new_fields[next].read(cx).focus_handle(cx));
-                    } else if app.modal.is_none() {
+                    if app.modal.is_none() || app.modal == Some(Modal::New) {
                         if e.keystroke.modifiers.shift {
                             w.focus_prev();
                         } else {
@@ -1966,6 +1955,10 @@ impl Desktop {
                 } else if e.keystroke.key == "escape" {
                     if app.more_actions {
                         app.more_actions = false;
+                        cx.notify();
+                    } else if app.switcher.open {
+                        app.switcher.open = false;
+                        app.switcher.confirm = None;
                         cx.notify();
                     } else if app.modal.is_some() {
                         app.act(Act::Close, w, cx);
@@ -1980,6 +1973,7 @@ impl Desktop {
                         Some(Modal::New) => app.act(Act::Create, w, cx),
                         Some(Modal::Quit) => app.act(Act::ConfirmQuit, w, cx),
                         Some(Modal::StopGame) => app.act(Act::ConfirmStop, w, cx),
+                        Some(Modal::CloseForUpdate) => app.act(Act::StopForUpdate, w, cx),
                         Some(Modal::Uninstall) => {}
                         None => {}
                     }
@@ -2056,6 +2050,9 @@ impl Desktop {
             .child(rail);
         if self.modal.is_some() {
             body = body.child(self.modal_view(cx));
+        }
+        if self.modal.is_none() && (self.install_foreground.is_some() || self.install_toast.is_some()) {
+            body = body.child(self.install_layer(cx));
         }
         root.child(body)
             .children(titlebar::resize_handles(window))

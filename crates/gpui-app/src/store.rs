@@ -51,7 +51,6 @@ impl Pack {
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     pub importer_checked: bool,
-    pub catalog_url: String,
     pub modrinth: bool,
     pub curseforge: bool,
     #[serde(default)]
@@ -63,7 +62,6 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             importer_checked: false,
-            catalog_url: DEFAULT_CATALOG.into(),
             modrinth: false,
             curseforge: false,
             reduce_motion: false,
@@ -80,7 +78,7 @@ pub enum Provider {
 impl Provider {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Boys => "TheBoys Store",
+            Self::Boys => "TheBoysStore",
             Self::Modrinth => "Modrinth",
             Self::CurseForge => "CurseForge",
         }
@@ -168,7 +166,6 @@ pub fn load_preferences() -> Preferences {
         .unwrap_or_default()
 }
 pub fn save_preferences(p: &Preferences) -> Result<()> {
-    https_url(&p.catalog_url)?;
     atomic_json(&path("desktop.json")?, p)
 }
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -206,12 +203,12 @@ fn read_cache(cache: &Path, url: &str) -> Option<Vec<Pack>> {
     Some(cache.packs)
 }
 /// Read on the background service, before awaiting a potentially slow network.
-pub fn cached(p: &Preferences) -> Option<Vec<Pack>> {
-    https_url(&p.catalog_url).ok()?;
-    read_cache(&path("store-cache.json").ok()?, &p.catalog_url)
+pub fn cached(_p: &Preferences) -> Option<Vec<Pack>> {
+    https_url(DEFAULT_CATALOG).ok()?;
+    read_cache(&path("store-cache.json").ok()?, DEFAULT_CATALOG)
 }
-pub async fn fetch(p: &Preferences) -> Result<(Vec<Pack>, String)> {
-    https_url(&p.catalog_url)?;
+pub async fn fetch(_p: &Preferences) -> Result<(Vec<Pack>, String)> {
+    https_url(DEFAULT_CATALOG)?;
     let cache = path("store-cache.json")?;
     let remote = async {
         let client = reqwest::Client::builder()
@@ -225,7 +222,7 @@ pub async fn fetch(p: &Preferences) -> Result<(Vec<Pack>, String)> {
             }))
             .build()?;
         let mut response = client
-            .get(&p.catalog_url)
+            .get(DEFAULT_CATALOG)
             .send()
             .await?
             .error_for_status()?;
@@ -245,19 +242,19 @@ pub async fn fetch(p: &Preferences) -> Result<(Vec<Pack>, String)> {
             let _ = atomic_json(
                 &cache,
                 &Cache {
-                    url: p.catalog_url.clone(),
+                    url: DEFAULT_CATALOG.into(),
                     packs: packs.clone(),
                 },
             );
-            Ok((packs, "Live catalog".into()))
+            Ok((packs, "Up to date".into()))
         }
         Err(_) => {
-            if let Some(packs) = read_cache(&cache, &p.catalog_url) {
-                return Ok((packs, "Saved catalog. You are offline.".into()));
+            if let Some(packs) = read_cache(&cache, DEFAULT_CATALOG) {
+                return Ok((packs, "Saved store. You are offline.".into()));
             }
             Ok((
                 parse(BUNDLED.as_bytes()).context("Bundled catalog")?,
-                "Bundled catalog. Connect to refresh.".into(),
+                "Offline. Connect to refresh.".into(),
             ))
         }
     }
@@ -383,5 +380,21 @@ mod tests {
         ] {
             assert!(https_url(u).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod fixed_store_tests {
+    use super::*;
+    #[test]
+    fn old_custom_catalog_is_ignored_and_not_saved() {
+        let preferences: Preferences = serde_json::from_str(
+            r#"{"catalogUrl":"https://untrusted.example/packs.json","modrinth":true}"#,
+        )
+        .unwrap();
+        assert!(preferences.modrinth);
+        let saved = serde_json::to_value(preferences).unwrap();
+        assert!(saved.get("catalogUrl").is_none());
+        assert_eq!(DEFAULT_CATALOG, "https://modpacks.dylan.lol/modpacks.json");
     }
 }

@@ -628,3 +628,87 @@ fn official_unresolved_alias_is_a_label_not_an_installable_version() {
     )
     .is_err());
 }
+
+#[tokio::test]
+async fn cancellation_mid_copy_rolls_back_and_retry_keeps_source_unchanged() {
+    let t = tempfile::tempdir().unwrap();
+    let source = prism(&t.path().join("source"));
+    let d = dirs(t.path());
+    let body = vec![b'x'; 256 * 1024];
+    write(Path::new(&source.game_dir), "saves/world/level.dat", &body);
+    let p = plan(source.clone(), &d);
+    let mut chunks = 0;
+    let result = execute_import_with_progress(&p, &d, |step, _| {
+        if step == "Copying pack files" {
+            chunks += 1;
+            ensure!(chunks < 3, "fixture cancel during copy");
+        }
+        Ok(())
+    })
+    .await;
+    assert!(result.unwrap_err().to_string().contains("fixture cancel"));
+    assert!(!Path::new(&p.destination_path).exists());
+    assert_eq!(
+        fs::read(Path::new(&source.game_dir).join("saves/world/level.dat")).unwrap(),
+        body
+    );
+    assert!(!Path::new(&d.config_dir).join("profiles.json").exists());
+    let report = execute_import(&p, &d).await.unwrap();
+    assert_eq!(report.profile.id, p.profile.id);
+    assert_eq!(
+        fs::read(Path::new(&report.destination_path).join("saves/world/level.dat")).unwrap(),
+        body
+    );
+    assert_eq!(
+        fs::read_dir(Path::new(&d.data_dir).join("profiles"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert!(execute_import(&p, &d).await.is_err());
+}
+
+#[tokio::test]
+async fn cancellation_during_archive_check_copy_and_extract_leaves_source_retryable() {
+    for stage in ["Checking archive", "Copying archive", "Extracting archive"] {
+        let t = tempfile::tempdir().unwrap();
+        let zip = archive(
+            t.path(),
+            "source.zip",
+            &[
+                ("Pack/instance.cfg", "[General]\nname=Fixture"),
+                (
+                    "Pack/mmc-pack.json",
+                    r#"{"components":[{"uid":"net.minecraft","version":"1.20.1"}]}"#,
+                ),
+                ("Pack/minecraft/options.txt", "unchanged"),
+            ],
+        );
+        let before = fs::read(&zip).unwrap();
+        let source = inspect_source(&zip).unwrap().remove(0);
+        let d = dirs(t.path());
+        let p = plan(source, &d);
+        let result = execute_import_with_progress(&p, &d, |step, _| {
+            ensure!(step != stage, "fixture cancel {stage}");
+            Ok(())
+        })
+        .await;
+        assert!(
+            result.unwrap_err().to_string().contains("fixture cancel"),
+            "{stage}"
+        );
+        assert!(!Path::new(&p.destination_path).exists(), "{stage}");
+        assert_eq!(fs::read(&zip).unwrap(), before);
+        let report = execute_import(&p, &d).await.unwrap();
+        assert_eq!(
+            fs::read(Path::new(&report.destination_path).join("options.txt")).unwrap(),
+            b"unchanged"
+        );
+        assert_eq!(
+            fs::read_dir(Path::new(&d.data_dir).join("profiles"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+}
