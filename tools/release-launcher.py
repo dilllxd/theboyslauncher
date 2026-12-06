@@ -47,9 +47,12 @@ def main():
     if os_name == "osx":
         app = stage / "TheBoysLauncher.app"
         (app / "Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/Resources").mkdir()
+        shutil.copy2(ROOT / "crates/gpui-app/assets/logo/tbl.icns", app / "Contents/Resources/tbl.icns")
         shutil.copy2(binary, app / "Contents/MacOS" / exe)
         with (app / "Contents/Info.plist").open("wb") as f:
             plistlib.dump({"CFBundleExecutable": exe, "CFBundleIdentifier": "dev.dylanh.theboyslauncher",
+                          "CFBundleIconFile": "tbl.icns",
                           "CFBundleName": "TheBoysLauncher", "CFBundlePackageType": "APPL",
                           "CFBundleShortVersionString": args.version.split("-")[0],
                           "CFBundleVersion": args.version, "NSHighResolutionCapable": True}, f)

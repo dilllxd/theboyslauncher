@@ -19,6 +19,9 @@ class ReleaseTests(unittest.TestCase):
             build.mkdir(parents=True)
             exe = "tbl-desktop.exe" if system == "Windows" else "tbl-desktop"
             (build / exe).write_bytes(b"test executable")
+            icons = root / "crates/gpui-app/assets/logo"
+            icons.mkdir(parents=True)
+            (icons / "tbl.icns").write_bytes(b"test icon")
             commands = []
             with patch.object(release, "ROOT", root), patch.object(release.platform, "system", return_value=system), patch.object(release.platform, "machine", return_value=machine), patch.object(release, "run", side_effect=lambda *a: commands.append(list(map(str, a)))), patch.object(release.urllib.request, "urlopen", side_effect=urllib.error.HTTPError("url", 404, "first release", {}, None)), patch.dict(os.environ, {"CARGO_TARGET_DIR": str(root / "target")}), patch("sys.argv", ["release", version, "--channel", channel]):
                 release.main()
