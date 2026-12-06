@@ -573,3 +573,58 @@ fn legacy_modrinth_profile_json_and_nested_discovery() {
         .iter()
         .any(|s| s.name == "Old Modrinth"));
 }
+
+#[test]
+fn official_defaults_collapse_and_alias_uses_cached_manifest() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "launcher_profiles.json",
+        r#"{"profiles":{
+        "73dc64b6a4c0dd3f9333601fe0d7c6d2":{"name":"","type":"latest-release","lastVersionId":"latest-release"},
+        "snapshot-id":{"type":"latest-snapshot","lastVersionId":"latest-snapshot"},
+        "custom-id":{"name":"My worlds","lastVersionId":"1.20.1","gameDir":"custom"}
+    }}"#,
+    );
+    write(
+        t.path(),
+        "version_manifest_v2.json",
+        r#"{"latest":{"release":"1.21.11","snapshot":"25w45a"}}"#,
+    );
+    let sources = inspect_source(t.path()).unwrap();
+    assert_eq!(sources.len(), 2);
+    let default = sources
+        .iter()
+        .find(|s| s.name == "Minecraft (default)")
+        .unwrap();
+    assert_eq!(default.game_version.as_deref(), Some("1.21.11"));
+    assert_eq!(default.version_label.as_deref(), Some("Latest release"));
+    assert!(sources
+        .iter()
+        .any(|s| s.name == "My worlds" && s.game_version.as_deref() == Some("1.20.1")));
+}
+
+#[test]
+fn official_unresolved_alias_is_a_label_not_an_installable_version() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "launcher_profiles.json",
+        r#"{"profiles":{
+        "raw-id":{"name":"  ","type":"latest-snapshot","lastVersionId":"latest-snapshot","gameDir":"snapshot-worlds"}
+    }}"#,
+    );
+    let source = inspect_source(t.path()).unwrap().remove(0);
+    assert_eq!(source.name, "Latest snapshot");
+    assert_eq!(source.version_label.as_deref(), Some("Latest snapshot"));
+    assert!(source.game_version.is_none());
+    assert!(plan_import(
+        FullImportRequest {
+            source,
+            name: "Snapshot".into(),
+            mode: ImportMode::Copy
+        },
+        &dirs(t.path())
+    )
+    .is_err());
+}

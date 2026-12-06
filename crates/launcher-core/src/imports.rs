@@ -36,6 +36,9 @@ pub struct ImportSource {
     pub game_dir: String,
     pub name: String,
     pub game_version: Option<String>,
+    /// Human-readable alias when a pinned launchable version is not yet known.
+    #[serde(default)]
+    pub version_label: Option<String>,
     pub loader: Option<ModLoader>,
     pub loader_version: Option<String>,
     pub memory_mb: Option<u32>,
@@ -126,6 +129,7 @@ fn base(path: &Path, format: ImportFormat) -> ImportSource {
             .to_string_lossy()
             .into_owned(),
         game_version: None,
+        version_label: None,
         loader: None,
         loader_version: None,
         memory_mb: None,
@@ -166,7 +170,7 @@ fn icon(source: &mut ImportSource, value: Option<String>) {
 }
 
 /// Inspect a manually chosen instance, launcher data folder, SQLite database, or archive.
-/// Official launcher returns one source per profile, even if game directories are shared.
+/// Official custom profiles stay distinct; built-in shared-directory defaults collapse.
 pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
     let path = path
         .canonicalize()
@@ -505,11 +509,43 @@ fn official(path: &Path) -> Result<Vec<ImportSource>> {
         .and_then(Value::as_object)
         .context("missing official profiles map")?;
     let mut out = vec![];
+    let mut default_profile: Option<(bool, ImportSource)> = None;
     for (id, p) in profiles {
         let mut s = base(path, ImportFormat::Official);
         s.id.push_str(&format!(":{id}"));
-        s.name = string(p, &["/name"]).unwrap_or_else(|| id.clone());
-        let version = string(p, &["/lastVersionId"]);
+        let kind = string(p, &["/type"]).unwrap_or_default();
+        let alias = match kind.as_str() {
+            "latest-release" => Some(("release", "Latest release")),
+            "latest-snapshot" => Some(("snapshot", "Latest snapshot")),
+            _ => None,
+        };
+        s.name = string(p, &["/name"]).unwrap_or_else(|| {
+            alias
+                .map(|(_, label)| label.to_owned())
+                .unwrap_or_else(|| "Minecraft".into())
+        });
+        let requested = string(p, &["/lastVersionId"]).or_else(|| alias.map(|_| kind.clone()));
+        let alias_key = match requested.as_deref() {
+            Some("latest-release") => Some(("release", "Latest release")),
+            Some("latest-snapshot") => Some(("snapshot", "Latest snapshot")),
+            _ => None,
+        };
+        let version = if let Some((key, label)) = alias_key {
+            s.version_label = Some(label.into());
+            // Discovery remains read-only/offline. Never guess a concrete release
+            // or put a UI label into game_version (which later drives installation).
+            [
+                "version_manifest_v2.json",
+                "version_manifest.json",
+                "versions/version_manifest_v2.json",
+                "versions/version_manifest.json",
+            ]
+            .iter()
+            .filter_map(|name| json(path.join(name)).ok())
+            .find_map(|manifest| string(&manifest, &[&format!("/latest/{key}")]))
+        } else {
+            requested
+        };
         s.game_version = version.clone().filter(|v| looks_like_minecraft_version(v));
         if let Some(version) = version {
             ensure_safe_path_segment(&version, "official version id")?;
@@ -567,7 +603,24 @@ fn official(path: &Path) -> Result<Vec<ImportSource>> {
         s.java_path = string(p, &["/javaDir"]);
         args(&mut s, string(p, &["/javaArgs"]));
         s.last_played = string(p, &["/lastUsed"]);
-        out.push(s);
+        if alias.is_some() && string(p, &["/gameDir"]).is_none() {
+            // These built-ins share one .minecraft tree. Keep it discoverable
+            // once, unselected like other sources, rather than importing it twice.
+            s.name = "Minecraft (default)".into();
+            s.warnings.push("Shared default Minecraft folder; includes worlds/settings. Built-in release/snapshot entries are combined. Review before importing.".into());
+            let is_release = kind == "latest-release";
+            if default_profile
+                .as_ref()
+                .is_none_or(|(release, _)| is_release && !release)
+            {
+                default_profile = Some((is_release, s));
+            }
+        } else {
+            out.push(s);
+        }
+    }
+    if let Some((_, source)) = default_profile {
+        out.push(source);
     }
     Ok(out)
 }
