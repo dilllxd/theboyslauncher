@@ -2,6 +2,7 @@
 
 mod account_switcher;
 mod branding;
+mod console;
 mod create_pack;
 mod editor;
 mod effects;
@@ -76,6 +77,14 @@ enum Act {
     ConfirmUninstall,
     RestartUpdate,
 
+    ConsoleOpen,
+    ConsoleClose,
+    ConsoleFollow,
+    ConsoleCopy,
+    ConsoleShare,
+    ConsoleShareCrash,
+    ConsoleCopyLink,
+    ConsoleFolder,
     Select(usize),
     OpenImport,
     ImportToggle(usize),
@@ -171,6 +180,7 @@ struct Desktop {
     hovered_play: Option<String>,
     stop_target: Option<(String, Vec<String>)>,
     running_ids: Vec<String>,
+    console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
     art_accents: std::collections::HashMap<String, u32>,
@@ -281,11 +291,17 @@ impl Desktop {
         if !preview {
             let tick = tx.clone();
             std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                std::thread::sleep(std::time::Duration::from_millis(500));
                 if tick.send(Message::GameTick).is_err() {
                     break;
                 }
             });
+        }
+        let mut console = console::State::new();
+        if preview {
+            if let Some(w) = args.iter().find(|a| a.starts_with("--preview-console")) {
+                console.load_preview(w.strip_prefix("--preview-console=").unwrap_or(""));
+            }
         }
         let auto_import = !preview && !preferences.importer_checked;
         let mut app = Self {
@@ -371,6 +387,7 @@ impl Desktop {
             hovered_play: None,
             stop_target: None,
             running_ids: vec![],
+            console,
             burst_play: None,
             effect_nonce: 0,
             art_accents: [
@@ -462,7 +479,11 @@ impl Desktop {
                     }
                 }
             }
+            Message::LogShared(result) => self.console_shared(result, cx),
             Message::GameTick => {
+                if self.console_sync() && self.console.open {
+                    cx.notify();
+                }
                 let mut ids: Vec<String> = self
                     .profiles
                     .iter()
@@ -472,6 +493,9 @@ impl Desktop {
                 ids.sort();
                 if ids == self.running_ids {
                     return;
+                }
+                if self.console.pack.is_none() {
+                    self.console_sync();
                 }
                 self.running_ids = ids;
             }
@@ -1196,6 +1220,41 @@ impl Desktop {
                 self.category = category;
                 self.detail = None;
             }
+            Act::ConsoleOpen => {
+                let pack = self
+                    .running_ids
+                    .first()
+                    .cloned()
+                    .or_else(|| self.console.pack.as_ref().map(|(id, _)| id.clone()));
+                if self.console.open {
+                    let reduce = self.preferences.reduce_motion;
+                    self.console.toggle(false, reduce);
+                } else {
+                    self.console_open(pack);
+                }
+            }
+            Act::ConsoleClose => {
+                let reduce = self.preferences.reduce_motion;
+                self.console.toggle(false, reduce);
+            }
+            Act::ConsoleFollow => {
+                self.console.follow = true;
+            }
+            Act::ConsoleCopy => {
+                let text = tbl_log_redact::redact(&self.console.text());
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.console.copied = Some(std::time::Instant::now());
+                self.status = "Log copied. Private details were hidden.".into();
+            }
+            Act::ConsoleShare => self.console_share(false, cx),
+            Act::ConsoleShareCrash => self.console_share(true, cx),
+            Act::ConsoleCopyLink => {
+                if let console::Share::Done(url) = &self.console.share {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    self.console.copied = Some(std::time::Instant::now());
+                }
+            }
+            Act::ConsoleFolder => self.console_folder(cx),
             Act::OpenData => {
                 if !self.preview {
                     if let Ok(d) = launcher_core::prepare_launcher_directories() {

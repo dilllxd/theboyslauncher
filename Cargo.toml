@@ -6,6 +6,7 @@ members = [
   "crates/tui",
   "crates/gpui-app",
   "crates/launcher-update",
+  "crates/tbl-log-redact",
   "crates/social-backend",
 ]
 resolver = "2"

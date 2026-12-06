@@ -8531,6 +8531,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tbl-log-redact"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8604,19 +8611,21 @@ dependencies = [
  "async-channel 2.5.0",
  "chrono",
  "dunce",
+ "flate2",
  "futures-util",
  "gpui",
  "image",
  "launcher-core",
+ "launcher-update",
  "objc",
  "raw-window-handle",
- "launcher-update",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "shared",
  "sysinfo",
+ "tbl-log-redact",
  "tempfile",
  "tokio",
  "toml 0.8.23",

@@ -1852,6 +1852,17 @@ impl Desktop {
         } else {
             self.status.clone()
         };
+        let console = self.console_view(window, cx);
+        let running = !self.running_ids.is_empty();
+        let log_label = if self.console.open {
+            "Hide log"
+        } else if running {
+            "Game running. View log"
+        } else if !self.console.lines.is_empty() {
+            "View last log"
+        } else {
+            ""
+        };
         let workspace = div()
             .flex_1()
             .min_w_0()
@@ -1903,8 +1914,10 @@ impl Desktop {
                             ),
                     ),
             )
+            .children(console)
             .child(
                 div()
+                    .id("status-bar")
                     .h(px(36.))
                     .flex_shrink_0()
                     .px(px(layout.gutter))
@@ -1929,7 +1942,32 @@ impl Desktop {
                     .children(
                         self.progress
                             .map(|p| div().text_color(rgb(LIME)).child(format!("{p}%"))),
-                    ),
+                    )
+                    .when(!log_label.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("console-toggle")
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .px_2()
+                                .text_color(rgb(if running { LIME } else { MUTED }))
+                                .hover(|s| s.text_color(rgb(TEXT)))
+                                .focus(|s| s.text_color(rgb(LIME)))
+                                .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
+                                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                                        app.act(Act::ConsoleOpen, w, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
+                                .on_click(cx.listener(|app, _, w, cx| {
+                                    app.act(Act::ConsoleOpen, w, cx)
+                                }))
+                                .child(log_label),
+                        )
+                    }),
             );
         let root = div()
             .size_full()
@@ -1953,7 +1991,9 @@ impl Desktop {
                     }
                     cx.stop_propagation();
                 } else if e.keystroke.key == "escape" {
-                    if app.more_actions {
+                    if app.console.open && app.modal.is_none() {
+                        app.act(Act::ConsoleClose, w, cx);
+                    } else if app.more_actions {
                         app.more_actions = false;
                         cx.notify();
                     } else if app.switcher.open {

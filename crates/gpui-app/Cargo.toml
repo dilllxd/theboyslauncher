@@ -14,6 +14,8 @@ launcher-update = { path = "../launcher-update" }
 gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland", "font-kit"] }
 launcher-core = { path = "../launcher-core" }
 shared = { path = "../shared" }
+tbl-log-redact = { path = "../tbl-log-redact" }
+flate2 = "1"
 anyhow.workspace = true
 tokio.workspace = true
 uuid.workspace = true

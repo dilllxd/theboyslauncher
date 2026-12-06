@@ -69,6 +69,7 @@ pub enum Message {
     ImportPlans(crate::import_ui::Plans),
     UpdateTick,
     GameTick,
+    LogShared(Result<String, String>),
     Preparation(String, String, Option<u8>, bool),
     PendingPreparations(Vec<String>),
     InstallQueued(ProfileSummary),
