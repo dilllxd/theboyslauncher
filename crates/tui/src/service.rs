@@ -622,4 +622,92 @@ mod tests {
             None => std::env::remove_var("THEBOYS_LAUNCHER_ROOT_DIR"),
         }
     }
+    #[tokio::test]
+    #[ignore = "Downloads Minecraft from Mojang and opens a real game; requires DISPLAY and a disposable root"]
+    async fn live_linux_archive_install_and_real_game_start() -> Result<()> {
+        use std::io::Write;
+        ensure!(cfg!(target_os = "linux"), "Linux acceptance test");
+        let root = std::env::var("THEBOYS_TUI_LIVE_TEST_ROOT")
+            .context("Set a disposable THEBOYS_TUI_LIVE_TEST_ROOT")?;
+        ensure!(
+            root.starts_with("/dev/shm/tbl-live-"),
+            "Use an isolated tmpfs test root"
+        );
+        std::env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", &root);
+        let dirs = core::prepare_launcher_directories()?;
+        let plan = core::build_vanilla_download_plan(Some("1.20.1"), &dirs).await?;
+        let bytes: u64 = plan.items.iter().filter_map(|i| i.size).sum();
+        println!(
+            "Live plan has {} files and {} bytes",
+            plan.items.len(),
+            bytes
+        );
+        ensure!(
+            bytes < 750 * 1024 * 1024,
+            "Download exceeds acceptance test budget"
+        );
+        let fabric = std::env::var_os("THEBOYS_TUI_LIVE_FABRIC").is_some();
+        let title = if fabric {
+            "Linux Fabric acceptance"
+        } else {
+            "Linux acceptance"
+        };
+        let mut dependencies = serde_json::json!({"minecraft": "1.20.1"});
+        if fabric {
+            dependencies["fabric-loader"] = "0.16.14".into();
+        }
+        let archive = PathBuf::from(&root).join("acceptance.mrpack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive)?);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("modrinth.index.json", options)?;
+        zip.write_all(&serde_json::to_vec(&serde_json::json!({
+            "formatVersion": 1, "game": "minecraft", "versionId": "acceptance",
+            "name": title, "files": [], "dependencies": dependencies
+        }))?)?;
+        zip.start_file("overrides/options.txt", options)?;
+        zip.write_all(b"narrator:0\n")?;
+        zip.finish()?;
+        let (tx, _rx) = std::sync::mpsc::sync_channel(128);
+        let service = Service::new(tx);
+        service.install_archive(&archive, title).await?;
+        let mut p = core::load_profiles()?
+            .into_iter()
+            .find(|p| p.name == title)
+            .context("Installed profile missing")?;
+        ensure!(
+            PathBuf::from(&dirs.data_dir)
+                .join("profiles")
+                .join(&p.id)
+                .join("options.txt")
+                .is_file(),
+            "Archive overrides missing"
+        );
+        ensure!(
+            service.reserve_profile(&p, &dirs).is_err(),
+            "Existing instance must not be overwritten"
+        );
+        p.memory_mb = 1536;
+        core::persist_installed_pack_profile(p.clone())?;
+        let result = async {
+            service.play(&p).await?;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            ensure!(
+                service.ensure_stopped(&p).is_err(),
+                "Real game exited after startup"
+            );
+            ensure!(
+                core::load_profiles()?
+                    .iter()
+                    .any(|x| x.id == p.id && x.last_played.is_some()),
+                "Last-played timestamp missing"
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        service.stop_all();
+        result?;
+        println!("Real archive extraction, Mojang downloads, native extraction and Java game process survived startup");
+        Ok(())
+    }
 }

@@ -1,13 +1,18 @@
-Validation was performed on the Linux sandbox with Rust 1.99, using a temporary target and copied Cargo cache in /dev/shm because the persistent disk had only about 34 MB free. Existing launcher-core and shared sources are unchanged from main. The original sonnet-ui worktree was not modified.
+Linux validation for the lean terminal client
 
-`cargo build -p theboyslauncher-tui` passed. `cargo clippy -p theboyslauncher-tui --all-targets --no-deps -- -D warnings` passed without warnings in the new client. `rustfmt --edition 2021 --check crates/tui/src/*.rs` passed.
+The old stripped debug binary and new stripped, size-optimized LTO build were compared over five launches in isolated 120 by 36 PTYs on the same host. Startup is process spawn to first visible library refresh. RSS and CPU were sampled after startup during a two-second idle window.
 
-`cargo test -p shared -p theboyslauncher-tui -- --test-threads=1` passed all 18 terminal tests and all 6 shared tests. The isolated service round-trip uses real core persistence and a deliberately fake Java fixture to validate launch preflight, process start, startup survival, last-played recording, duplicate-launch rejection and stop. This is not a claim that a real Minecraft client rendered successfully.
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Binary bytes | 13,500,968 | 2,778,664 |
+| Unique Linux runtime dependencies, Cargo tree normal edges | 178 | 174 |
+| Median startup | 95.78 ms | 3.94 ms |
+| Median idle RSS | 7,596 KiB | 5,060 KiB |
+| Median idle CPU | 5.999% | 0% measured |
+| Terminal bytes during idle | 575 | 0 |
 
-A real 120 by 36 PTY smoke passed startup refresh, an SGR mouse click opening Settings, keyboard navigation to Discover, a live public Modrinth search for Fabulously Optimized, and clean exit. It used an isolated temporary root and did not touch normal launcher data. Its result is saved at /home/kit/tbl-tui/pty-smoke.json.
+The distribution excludes snapshots and has no idle redraw timer. The client only periodically checks owned game processes while a game is active. Full reports and four sample-data screenshots are in /home/kit/tbl-tui.
 
-The unmodified core suite is not fully green on this Linux host. Running all core tests individually avoids cascading poisoned fixture locks and yields 339 passing, 4 failing and 23 intentionally ignored tests. The four existing platform-fixture failures are tests::download_plan_includes_client_asset_index_and_libraries, tests::launch_plan_can_use_minecraft_version_json_arguments_and_main_class, tests::launch_plan_prepends_modern_jna_for_old_narrator_snapshots and tests::modloader_classpath_deduplicates_vanilla_library_entries. They assume Windows native artifacts, Windows paths or Windows classpath behavior. The unchanged suite passes with those four filtered out. The ordinary serial full run reports additional failures caused by poisoned locks after the initial assertion failures. No tests were disabled or edited in launcher-core to conceal this baseline issue. Strict Clippy including dependencies also encounters 24 existing core warnings; ordinary Clippy succeeds, and the new crate passes strict Clippy using --no-deps.
+The opt-in Linux test exercised local Modrinth-style archive installation, duplicate-directory protection, real Mojang downloads and native extraction, Java process startup, last-played marking and managed stop. Both vanilla Minecraft 1.20.1 and a Fabric 0.16.14 archive ran under Xvfb and reached render-thread texture creation. This was offline mode with synthetic, mod-free pack archives. Full Microsoft sign-in, paid-account play, and live third-party pack installs were not tested. The test requires Xvfb, compatible Java, network, a disposable /dev/shm/tbl-live-* root, and about 750 MB of spare space. Set THEBOYS_TUI_LIVE_TEST_ROOT to that root and optionally THEBOYS_TUI_LIVE_FABRIC=1; run the ignored live_linux_archive_install_and_real_game_start test by name.
 
-A full Microsoft sign-in, live CurseForge API search, downloaded modpack installation and real Minecraft render/launch were not performed. Those paths are wired to the real core and existing hosted API rather than mocked in normal operation, but still need an interactive account and suitable disk/Java environment for end-to-end acceptance.
-
-Five sample-data-marked screenshots were produced directly from actual ratatui TestBackend cells at 120 by 36 and rasterized with Pillow. The absolute paths are /home/kit/tbl-tui/home.png, /home/kit/tbl-tui/library.png, /home/kit/tbl-tui/discover.png, /home/kit/tbl-tui/friends.png and /home/kit/tbl-tui/settings.png. Home, Library, Discover and Settings were visually checked for clipping and overlap. These images are previews, not fabricated live account or game activity.
+The unchanged core suite has four pre-existing Linux platform fixture failures. The failures assume Windows paths, natives or classpaths. With those four filtered, 339 core tests passed and 23 were ignored. No core tests were changed. Strict no-deps Clippy applies to the terminal crate; the core has pre-existing lint warnings.
