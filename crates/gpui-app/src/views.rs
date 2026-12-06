@@ -1662,6 +1662,7 @@ impl Desktop {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Game files"))
                         .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(data))
                         .child(self.button("settings-data","Open launcher folder",Act::OpenData,false,true,cx))
+                        .child(self.button("settings-import","Run importer",Act::OpenImport,false,!self.busy,cx))
                         .child(muted("Set THEBOYS_LAUNCHER_ROOT_DIR before opening the launcher to use a different folder."))))
                 .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Your Discover page"))
@@ -1710,6 +1711,14 @@ impl Desktop {
                     }
                     if !app.preview {
                         app.dispatch(Command::Refresh, cx);
+                        if app.auto_import {
+                            app.preferences.importer_checked = true;
+                            if store::save_preferences(&app.preferences).is_ok() {
+                                app.dispatch(Command::ImportScan, cx);
+                            } else {
+                                app.auto_import = false;
+                            }
+                        }
                     }
                 });
             });

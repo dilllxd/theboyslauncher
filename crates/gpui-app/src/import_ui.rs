@@ -24,16 +24,36 @@ pub struct State {
 }
 impl State {
     pub fn new() -> Self {
-        Self { stage: Stage::Choose, scanning: true, rows: vec![], plans: vec![], result: None, notice: None }
+        Self {
+            stage: Stage::Choose,
+            scanning: true,
+            rows: vec![],
+            plans: vec![],
+            result: None,
+            notice: None,
+        }
     }
     pub fn set_found(&mut self, found: Vec<ImportSource>) {
         self.scanning = false;
-        let old: Vec<(String, bool)> = self.rows.iter().map(|r| (r.src.id.clone(), r.checked)).collect();
-        let custom: Vec<Row> = self.rows.iter().filter(|r| !found.iter().any(|f| f.id == r.src.id)).filter(|r| r.checked).cloned().collect();
+        let old: Vec<(String, bool)> = self
+            .rows
+            .iter()
+            .map(|r| (r.src.id.clone(), r.checked))
+            .collect();
+        let custom: Vec<Row> = self
+            .rows
+            .iter()
+            .filter(|r| !found.iter().any(|f| f.id == r.src.id))
+            .filter(|r| r.checked)
+            .cloned()
+            .collect();
         self.rows = found
             .into_iter()
             .map(|src| {
-                let checked = old.iter().find(|(p, _)| *p == src.id).is_some_and(|(_, c)| *c);
+                let checked = old
+                    .iter()
+                    .find(|(p, _)| *p == src.id)
+                    .is_some_and(|(_, c)| *c);
                 Row { src, checked }
             })
             .collect();
@@ -65,7 +85,10 @@ impl State {
         !self.rows.is_empty() && self.rows.iter().all(|r| r.checked)
     }
     pub fn good_plans(&self) -> Vec<FullImportPlan> {
-        self.plans.iter().filter_map(|(_, p)| p.as_ref().ok().cloned()).collect()
+        self.plans
+            .iter()
+            .filter_map(|(_, p)| p.as_ref().ok().cloned())
+            .collect()
     }
     pub fn can_import(&self) -> bool {
         self.stage == Stage::Preview && self.plans.iter().any(|(_, p)| p.is_ok())
@@ -80,7 +103,11 @@ pub struct Summary {
     pub categories: Vec<(&'static str, u64, u64)>,
 }
 pub fn category(relative: &str) -> &'static str {
-    let first = relative.split(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let first = relative
+        .split(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
     match first.as_str() {
         "saves" => "Worlds",
         "mods" => "Mods",
@@ -131,7 +158,14 @@ pub fn launcher_name(f: &ImportFormat) -> &'static str {
 }
 pub fn default_roots() -> Vec<std::path::PathBuf> {
     let mut roots = vec![];
-    for var in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+    for var in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+    ] {
         if let Some(v) = std::env::var_os(var) {
             roots.push(std::path::PathBuf::from(v));
         }
@@ -155,7 +189,11 @@ pub fn bytes(n: u64) -> String {
         v /= 1000.0;
         u += 1;
     }
-    if v >= 100.0 { format!("{v:.0} {}", U[u]) } else { format!("{v:.1} {}", U[u]) }
+    if v >= 100.0 {
+        format!("{v:.0} {}", U[u])
+    } else {
+        format!("{v:.1} {}", U[u])
+    }
 }
 pub fn files(n: u64) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
@@ -201,7 +239,11 @@ mod tests {
 
 /// First copy keeps the plain name. Later ones get " (2)", " (3)" so two same-named packs never share a folder.
 pub fn numbered_name(base: &str, n: u32) -> String {
-    if n <= 1 { base.to_string() } else { format!("{base} ({n})") }
+    if n <= 1 {
+        base.to_string()
+    } else {
+        format!("{base} ({n})")
+    }
 }
 
 #[cfg(test)]

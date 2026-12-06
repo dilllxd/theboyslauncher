@@ -103,6 +103,7 @@ enum Modal {
 }
 
 struct Desktop {
+    auto_import: bool,
     remove_settings: bool,
     updater: Option<launcher_update::Updater>,
     update_state: launcher_update::State,
@@ -270,7 +271,9 @@ impl Desktop {
                 }
             });
         }
+        let auto_import = !preview && !preferences.importer_checked;
         let mut app = Self {
+            auto_import,
             remove_settings: false,
             updater,
             update_state,
@@ -490,6 +493,13 @@ impl Desktop {
                 self.progress = percent;
             }
             Message::ImportFound(found) => {
+                if self.auto_import {
+                    self.auto_import = false;
+                    if !found.is_empty() {
+                        self.page = Page::Library;
+                        self.import = Some(import_ui::State::new());
+                    }
+                }
                 if let Some(s) = self.import.as_mut() {
                     s.set_found(found);
                 }
@@ -821,6 +831,7 @@ impl Desktop {
             }
             Act::OpenImport => {
                 if !self.busy {
+                    self.page = Page::Library;
                     self.import = Some(import_ui::State::new());
                     if self.preview {
                         self.import_fixture("library-import");
@@ -830,12 +841,20 @@ impl Desktop {
                 }
             }
             Act::ImportToggle(i) => {
-                if let Some(s) = self.import.as_mut().filter(|s| s.stage == import_ui::Stage::Choose) {
+                if let Some(s) = self
+                    .import
+                    .as_mut()
+                    .filter(|s| s.stage == import_ui::Stage::Choose)
+                {
                     s.toggle(i);
                 }
             }
             Act::ImportAll(on) => {
-                if let Some(s) = self.import.as_mut().filter(|s| s.stage == import_ui::Stage::Choose) {
+                if let Some(s) = self
+                    .import
+                    .as_mut()
+                    .filter(|s| s.stage == import_ui::Stage::Choose)
+                {
                     s.set_all(on);
                 }
             }
@@ -867,7 +886,11 @@ impl Desktop {
                 }
             }
             Act::ImportBack => {
-                if let Some(s) = self.import.as_mut().filter(|s| s.stage == import_ui::Stage::Preview) {
+                if let Some(s) = self
+                    .import
+                    .as_mut()
+                    .filter(|s| s.stage == import_ui::Stage::Preview)
+                {
                     s.stage = import_ui::Stage::Choose;
                 }
             }
@@ -1259,7 +1282,13 @@ impl Desktop {
         self.danger = false;
     }
     fn pick_import_folder(&mut self, cx: &mut Context<Self>) {
-        if self.preview || self.busy || self.import.as_ref().is_none_or(|s| s.stage != import_ui::Stage::Choose) {
+        if self.preview
+            || self.busy
+            || self
+                .import
+                .as_ref()
+                .is_none_or(|s| s.stage != import_ui::Stage::Choose)
+        {
             return;
         }
         let picker = cx.prompt_for_paths(PathPromptOptions {
@@ -1270,22 +1299,36 @@ impl Desktop {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picker.await {
-                let Some(path) = paths.into_iter().next() else { return };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
                 let found = cx
                     .background_executor()
-                    .spawn(async move { launcher_core::imports::inspect_source(&path).map_err(|e| format!("{e:#}")) })
+                    .spawn(async move {
+                        launcher_core::imports::inspect_source(&path).map_err(|e| format!("{e:#}"))
+                    })
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     match found {
                         Ok(list) => {
                             let n = app.import.as_mut().map(|s| s.add_custom(list)).unwrap_or(0);
                             if let Some(s) = app.import.as_mut() {
-                                s.notice = Some(if n == 0 { "Those packs are already in the list.".into() } else { format!("Added {n} pack{} from that folder.", if n == 1 { "" } else { "s" }) });
+                                s.notice = Some(if n == 0 {
+                                    "Those packs are already in the list.".into()
+                                } else {
+                                    format!(
+                                        "Added {n} pack{} from that folder.",
+                                        if n == 1 { "" } else { "s" }
+                                    )
+                                });
                             }
                         }
                         Err(e) => {
                             if let Some(s) = app.import.as_mut() {
-                                s.notice = Some(format!("We could not read that folder. {}", model::clean(&e)));
+                                s.notice = Some(format!(
+                                    "We could not read that folder. {}",
+                                    model::clean(&e)
+                                ));
                             }
                         }
                     }

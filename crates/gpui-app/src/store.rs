@@ -50,6 +50,7 @@ impl Pack {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
+    pub importer_checked: bool,
     pub catalog_url: String,
     pub modrinth: bool,
     pub curseforge: bool,
@@ -61,6 +62,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            importer_checked: false,
             catalog_url: DEFAULT_CATALOG.into(),
             modrinth: false,
             curseforge: false,
@@ -290,6 +292,19 @@ pub fn filter<'a>(packs: &'a [Pack], query: &str, category: &str) -> Vec<(usize,
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn older_preferences_get_one_time_import_discovery() {
+        let mut p: super::Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!p.importer_checked);
+        p.importer_checked = true;
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(
+            serde_json::from_str::<super::Preferences>(&saved)
+                .unwrap()
+                .importer_checked
+        );
+    }
+
     use super::*;
     #[test]
     fn existing_catalog_is_supported_without_new_fields() {

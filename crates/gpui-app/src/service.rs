@@ -262,7 +262,10 @@ impl Service {
             }
             Command::ImportScan => {
                 let roots = crate::import_ui::default_roots();
-                let found = tokio::task::spawn_blocking(move || launcher_core::imports::scan_sources_in_roots(roots)).await??;
+                let found = tokio::task::spawn_blocking(move || {
+                    launcher_core::imports::scan_sources_in_roots(roots)
+                })
+                .await??;
                 self.send(Message::ImportFound(found))?;
                 Ok("Looked for other launchers".into())
             }
@@ -280,12 +283,22 @@ impl Service {
                         let r = loop {
                             let name = crate::import_ui::numbered_name(&base, n);
                             let r = launcher_core::imports::plan_import(
-                                launcher_core::imports::FullImportRequest { source: source.clone(), name: name.clone(), mode: launcher_core::imports::ImportMode::Copy },
+                                launcher_core::imports::FullImportRequest {
+                                    source: source.clone(),
+                                    name: name.clone(),
+                                    mode: launcher_core::imports::ImportMode::Copy,
+                                },
                                 &dirs,
                             )
                             .map_err(|e| format!("{e:#}"));
                             match &r {
-                                Ok(p) if (used_ids.contains(&p.profile.id) || used_dirs.contains(&p.destination_path)) && n < 50 => n += 1,
+                                Ok(p)
+                                    if (used_ids.contains(&p.profile.id)
+                                        || used_dirs.contains(&p.destination_path))
+                                        && n < 50 =>
+                                {
+                                    n += 1
+                                }
                                 Ok(p) => {
                                     used_ids.insert(p.profile.id.clone());
                                     used_dirs.insert(p.destination_path.clone());
@@ -307,16 +320,25 @@ impl Service {
                 let n = plans.len();
                 for (i, plan) in plans.into_iter().enumerate() {
                     let name = plan.profile.name.clone();
-                    self.note(format!("Copying {name} ({} of {n})", i + 1), Some((i * 100 / n) as u8));
+                    self.note(
+                        format!("Copying {name} ({} of {n})", i + 1),
+                        Some((i * 100 / n) as u8),
+                    );
                     let report = launcher_core::imports::execute_import(&plan, &dirs)
                         .await
                         .map_err(|e| anyhow::anyhow!("{name} could not be imported: {e:#}"))?;
                     // The engine only copies files. Register the pack after the copy fully succeeded.
-                    core::persist_installed_pack_profile(report.profile)
-                        .map_err(|e| anyhow::anyhow!("{name} was copied but could not be added to the library: {e:#}"))?;
+                    core::persist_installed_pack_profile(report.profile).map_err(|e| {
+                        anyhow::anyhow!(
+                            "{name} was copied but could not be added to the library: {e:#}"
+                        )
+                    })?;
                 }
                 self.snapshot()?;
-                Ok(format!("Imported {n} pack{}. Your originals were not touched", if n == 1 { "" } else { "s" }))
+                Ok(format!(
+                    "Imported {n} pack{}. Your originals were not touched",
+                    if n == 1 { "" } else { "s" }
+                ))
             }
             Command::Refresh => {
                 self.snapshot()?;
