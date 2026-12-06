@@ -1,0 +1,41 @@
+{
+  "binary_bytes": 13944648,
+  "runs": [
+    {
+      "run": 1,
+      "first_frame_ms": 102.067,
+      "idle_rss_kib": 158536,
+      "idle_cpu_percent": 0.4
+    },
+    {
+      "run": 2,
+      "first_frame_ms": 111.913,
+      "idle_rss_kib": 158900,
+      "idle_cpu_percent": 0.4
+    },
+    {
+      "run": 3,
+      "first_frame_ms": 141.501,
+      "idle_rss_kib": 158972,
+      "idle_cpu_percent": 0.2
+    },
+    {
+      "run": 4,
+      "first_frame_ms": 150.125,
+      "idle_rss_kib": 158768,
+      "idle_cpu_percent": 0.799
+    },
+    {
+      "run": 5,
+      "first_frame_ms": 104.666,
+      "idle_rss_kib": 158628,
+      "idle_cpu_percent": 0.2
+    }
+  ],
+  "median_first_frame_ms": 111.913,
+  "median_idle_rss_kib": 158768,
+  "median_idle_cpu_percent": 0.4,
+  "gpui_linux_normal_dependencies": 537,
+  "tui_linux_normal_dependencies": 176,
+  "environment": "Xvfb 1600x1000 + Openbox, 1280x800 window, Mesa 25.2.8 lavapipe software Vulkan. Startup includes first subsequent GPUI frame callback; five sequential warm launches, caches retained. Idle sampling starts two seconds after first-frame callback, after the GPUI one-second post-input presentation window. CPU excludes compositor/Xvfb. No sign-in or network work in preview."
+}
