@@ -273,15 +273,22 @@ fn modes_conflicts_overlap_missing_pin_and_case_collisions_rejected() {
     .is_err());
     write(Path::new(&s.game_dir), "mods/A.jar", "one");
     write(Path::new(&s.game_dir), "mods/a.jar", "two");
-    assert!(plan_import(
+    // Some volumes merge these two names, so no colliding source pair exists.
+    // Archive collision rejection is also tested below on every filesystem.
+    let distinct_names = fs::read_dir(Path::new(&s.game_dir).join("mods"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.eq_ignore_ascii_case("a.jar"))
+        .count();
+    let collision = plan_import(
         FullImportRequest {
             name: "Collision".into(),
             source: s,
             mode: ImportMode::Copy
         },
         &d
-    )
-    .is_err());
+    );
+    assert_eq!(collision.is_err(), distinct_names == 2);
 }
 #[test]
 fn malicious_archives_rejected_and_formats_detected() {
@@ -515,7 +522,7 @@ fn discovery_runtime_pointer_ftba_and_technic_custom_registry() {
         .any(|s| s.name == "FTB Legacy" && s.loader_version.as_deref() == Some("47.4.0")));
     assert!(found
         .iter()
-        .any(|s| s.name == "Custom Technic" && s.game_dir == display_path(&custom)));
+        .any(|s| s.name == "Custom Technic" && s.game_dir == display_path(&custom.canonicalize().unwrap())));
     let root = t.path().join("portable");
     write(
         &root,
@@ -711,4 +718,45 @@ async fn cancellation_during_archive_check_copy_and_extract_leaves_source_retrya
             1
         );
     }
+}
+
+
+#[cfg(unix)]
+#[test]
+fn copy_verified_accepts_aliased_root_but_rejects_real_escapes() {
+    use std::os::unix::fs::symlink;
+
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("source");
+    write(&root, "options.txt", "safe");
+    let alias = t.path().join("source-alias");
+    symlink(&root, &alias).unwrap();
+    let mut files = vec![];
+    collect_files(&root, &root, &mut files, &mut vec![]).unwrap();
+    let stage = t.path().join("stage");
+    copy_verified(&files[0], &alias, &stage, &mut |_| Ok(())).unwrap();
+    assert_eq!(fs::read(stage.join("options.txt")).unwrap(), b"safe");
+
+    let outside = t.path().join("outside");
+    write(&outside, "options.txt", "outside");
+    symlink(&outside, root.join("escape")).unwrap();
+    let escaped = ImportFile {
+        source: display_path(&alias.join("escape/options.txt")),
+        relative_path: "escaped.txt".into(),
+        bytes: 7,
+        sha256: hash_file(&outside.join("options.txt")).unwrap(),
+    };
+    let error = copy_verified(&escaped, &alias, &stage, &mut |_| Ok(())).unwrap_err();
+    assert!(error.to_string().contains("source file escapes instance"));
+    assert!(!stage.join("escaped.txt").exists());
+
+    symlink(outside.join("options.txt"), root.join("leaf-link")).unwrap();
+    let linked = ImportFile {
+        source: display_path(&alias.join("leaf-link")),
+        relative_path: "linked.txt".into(),
+        ..escaped
+    };
+    let error = copy_verified(&linked, &alias, &stage, &mut |_| Ok(())).unwrap_err();
+    assert!(error.to_string().contains("source became a symbolic link"));
+    assert!(!stage.join("linked.txt").exists());
 }

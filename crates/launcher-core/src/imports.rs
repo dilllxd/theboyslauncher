@@ -1433,8 +1433,10 @@ fn copy_verified(
         !fs::symlink_metadata(source)?.file_type().is_symlink(),
         "source became a symbolic link"
     );
+    let resolved_source = source.canonicalize()?;
+    let resolved_root = source_root.canonicalize()?;
     ensure!(
-        source.canonicalize()?.starts_with(source_root),
+        resolved_source.starts_with(&resolved_root),
         "source file escapes instance"
     );
     let target = stage.join(rel);
