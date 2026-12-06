@@ -5935,6 +5935,8 @@ pub struct ProcessRegistry {
 
 struct ManagedProcess {
     child: Child,
+    #[cfg(windows)]
+    job: Option<WindowsProcessJob>,
     command: ProcessCommandSpec,
     state: ManagedProcessState,
     exit_code: Option<i32>,
@@ -5979,6 +5981,9 @@ impl ProcessRegistry {
         }
         apply_windowless_child_process(&mut command);
 
+        #[cfg(windows)]
+        let (mut child, job) = spawn_windows_managed_process(&mut command)?;
+        #[cfg(not(windows))]
         let mut child = command.spawn()?;
         let process_id = child.id();
         let id = Uuid::new_v4();
@@ -6025,6 +6030,8 @@ impl ProcessRegistry {
         }
         let managed = ManagedProcess {
             child,
+            #[cfg(windows)]
+            job: Some(job),
             command: spec,
             state: ManagedProcessState::Running,
             exit_code: None,
@@ -6094,14 +6101,30 @@ impl ProcessRegistry {
                 .get_mut(&id)
                 .ok_or_else(|| anyhow!("managed process not found: {id}"))?;
             let mut stop_requested = None;
-            if process.state == ManagedProcessState::Running {
+            if process.state != ManagedProcessState::Exited {
                 process.state = ManagedProcessState::StopRequested;
                 process.stop_requested = true;
                 process.sync_lifecycle_snapshot()?;
                 stop_requested = Some(process.summary(id, process.child.id()));
+                #[cfg(windows)]
+                process
+                    .job
+                    .as_ref()
+                    .context("running process has no Windows job")?
+                    .terminate()?;
+                #[cfg(not(windows))]
                 terminate_child_process(&mut process.child)?;
                 let status = process.child.wait()?;
                 process.exit_code = status.code();
+                #[cfg(windows)]
+                {
+                    process
+                        .job
+                        .as_ref()
+                        .context("running process has no Windows job")?
+                        .wait_until_empty()?;
+                    process.job.take();
+                }
                 process.state = ManagedProcessState::Exited;
                 process.exited_at_unix_seconds = Some(current_unix_seconds());
                 process.sync_lifecycle_snapshot()?;
@@ -6199,20 +6222,190 @@ impl Default for ProcessRegistry {
     }
 }
 
+// A job is private to one launch and inherited by all descendants. Never
+// rediscover Java by image name or PID ancestry: a wrapper may already be gone,
+// and a reused PID can identify an unrelated process.
 #[cfg(windows)]
-fn terminate_child_process(child: &mut Child) -> Result<()> {
-    let pid = child.id().to_string();
-    let status = Command::new("taskkill")
-        .args(["/PID", &pid, "/T", "/F"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if status.as_ref().is_ok_and(|status| status.success()) {
-        return Ok(());
+struct WindowsProcessJob(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl WindowsProcessJob {
+    fn new() -> Result<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        // SAFETY: null attributes create a non-inheritable, unnamed job. The
+        // successful handle is immediately owned and closed exactly once.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        ensure!(
+            !raw.is_null(),
+            "create Windows game job: {}",
+            std::io::Error::last_os_error()
+        );
+        let job = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) });
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // No BREAKAWAY flags or UI limits. This supports nested launcher jobs
+        // on Windows 8+ without letting game children escape their launch job.
+        let result = unsafe {
+            SetInformationJobObject(
+                job.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )
+        };
+        ensure!(
+            result != 0,
+            "configure Windows game job: {}",
+            std::io::Error::last_os_error()
+        );
+        Ok(job)
     }
-    child.kill()?;
-    Ok(())
+
+    fn active_processes(&self) -> Result<u32> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        };
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the owned job remains live and the buffer matches the class.
+        let result = unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                std::mem::size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        ensure!(
+            result != 0,
+            "query Windows game job: {}",
+            std::io::Error::last_os_error()
+        );
+        Ok(accounting.ActiveProcesses)
+    }
+
+    fn terminate(&self) -> Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: this private job contains only this launch's process tree.
+        let result = unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0.as_raw_handle(), 1)
+        };
+        ensure!(
+            result != 0,
+            "stop Windows game job: {}",
+            std::io::Error::last_os_error()
+        );
+        Ok(())
+    }
+
+    fn wait_until_empty(&self) -> Result<()> {
+        // TerminateJobObject is asynchronous. Do not advertise Exited or release
+        // the job until every descendant is gone. Polling can finish a slow stop
+        // later, and another Stop can retry a failed termination.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.active_processes()? != 0 {
+            ensure!(
+                Instant::now() < deadline,
+                "Windows game processes are still stopping"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn spawn_windows_managed_process(command: &mut Command) -> Result<(Child, WindowsProcessJob)> {
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use windows_sys::Win32::System::{
+        JobObjects::AssignProcessToJobObject, Threading::CREATE_SUSPENDED,
+    };
+    let job = WindowsProcessJob::new()?;
+    // The primary thread cannot execute Java or spawn a wrapper child before
+    // assignment. Preserve the existing console-hiding flags when suspending.
+    command.creation_flags(WINDOWS_WINDOWLESS_PROCESS_FLAGS | CREATE_SUSPENDED);
+    let mut child = command.spawn().context("spawn suspended Windows game")?;
+    let setup = (|| -> Result<()> {
+        // SAFETY: both handles are borrowed live objects. Empty jobs nest under
+        // any inherited outer job; failure is explicit, never an untracked launch.
+        let assigned =
+            unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle()) };
+        ensure!(
+            assigned != 0,
+            "assign Windows game job: {}",
+            std::io::Error::last_os_error()
+        );
+        resume_windows_game_thread(child.id())
+    })();
+    if let Err(error) = setup {
+        // A failed assignment leaves a suspended child outside our job. Kill
+        // and reap that exact Child handle as well as closing the private job.
+        if let Err(cleanup_error) = child.kill() {
+            return Err(error.context(format!(
+                "could not clean up suspended game: {cleanup_error}"
+            )));
+        }
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok((child, job))
+}
+
+#[cfg(windows)]
+fn resume_windows_game_thread(process_id: u32) -> Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
+            },
+            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
+    };
+    // Rust 1.99 has no stable Child::main_thread_handle. The process was created
+    // suspended, so it cannot have created additional application threads.
+    // Enumerate only to locate its initial thread, never to find/kill game PIDs.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    ensure!(
+        raw != INVALID_HANDLE_VALUE,
+        "snapshot suspended game thread: {}",
+        std::io::Error::last_os_error()
+    );
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
+    while found != 0 {
+        if entry.th32OwnerProcessID == process_id {
+            let raw = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            ensure!(
+                !raw.is_null(),
+                "open suspended game thread: {}",
+                std::io::Error::last_os_error()
+            );
+            let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let previous_count = unsafe { ResumeThread(thread.as_raw_handle()) };
+            ensure!(
+                previous_count == 1,
+                "resume suspended game thread (suspend count {previous_count}): {}",
+                std::io::Error::last_os_error()
+            );
+            return Ok(());
+        }
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
+    }
+    bail!("could not locate suspended Windows game thread")
 }
 
 #[cfg(not(windows))]
@@ -6268,9 +6461,21 @@ fn refresh_processes(
 ) -> Result<Vec<ManagedProcessSummary>> {
     let mut changed = Vec::new();
     for (id, process) in processes.iter_mut() {
-        if process.state == ManagedProcessState::Running {
-            if let Some(status) = process.child.try_wait()? {
+        if process.state != ManagedProcessState::Exited {
+            let status = process.child.try_wait()?;
+            #[cfg(windows)]
+            let tree_exited = process
+                .job
+                .as_ref()
+                .context("running process has no Windows job")?
+                .active_processes()?
+                == 0;
+            #[cfg(not(windows))]
+            let tree_exited = true;
+            if let Some(status) = status.filter(|_| tree_exited) {
                 process.exit_code = status.code();
+                #[cfg(windows)]
+                process.job.take();
                 process.state = ManagedProcessState::Exited;
                 process.exited_at_unix_seconds = Some(current_unix_seconds());
                 process.sync_lifecycle_snapshot()?;
@@ -27112,6 +27317,190 @@ version = "safeVersion"
         );
     }
 
+    // Re-execute only this inert fixture test as a synthetic wrapper/game.
+    // The files are private to a tempdir; no Java or real game is ever touched.
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_fixture() {
+        let Ok(mode) = env::var("TBL_JOB_TEST_MODE") else {
+            return;
+        };
+        let root = PathBuf::from(env::var_os("TBL_JOB_TEST_ROOT").unwrap());
+        if mode == "wrapper" {
+            let mut command = Command::new(env::current_exe().unwrap());
+            command
+                .args(["--exact", "tests::windows_job_fixture", "--nocapture"])
+                .env("TBL_JOB_TEST_MODE", "game")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_windowless_child_process(&mut command);
+            let _child = command.spawn().expect("fixture game spawns");
+            wait_for_job_test_file(&root.join("release-wrapper"));
+        } else {
+            fs::write(root.join("game-pid"), std::process::id().to_string()).unwrap();
+            wait_for_job_test_file(&root.join("release-game"));
+        }
+    }
+
+    #[cfg(windows)]
+    fn wait_for_job_test_file(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "fixture timed out waiting for {path:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(windows)]
+    fn windows_job_test_spec(root: &Path, mode: &str) -> ProcessCommandSpec {
+        ProcessCommandSpec {
+            executable: display_path(&env::current_exe().unwrap()),
+            args: vec![
+                "--exact".into(),
+                "tests::windows_job_fixture".into(),
+                "--nocapture".into(),
+            ],
+            working_dir: display_path(root),
+            env: vec![
+                ProcessEnvVar {
+                    key: "TBL_JOB_TEST_MODE".into(),
+                    value: mode.into(),
+                },
+                ProcessEnvVar {
+                    key: "TBL_JOB_TEST_ROOT".into(),
+                    value: display_path(root),
+                },
+            ],
+        }
+    }
+
+    #[cfg(windows)]
+    fn windows_job_test_release_wrapper(registry: &ProcessRegistry, id: Uuid, root: &Path) {
+        wait_for_job_test_file(&root.join("game-pid"));
+        fs::write(root.join("release-wrapper"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let exited = registry
+                .processes
+                .lock()
+                .unwrap()
+                .get_mut(&id)
+                .unwrap()
+                .child
+                .try_wait()
+                .unwrap()
+                .is_some();
+            if exited {
+                break;
+            }
+            assert!(Instant::now() < deadline, "wrapper did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_tracks_game_after_wrapper_exits() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = ProcessRegistry::new();
+        let summary = registry
+            .spawn(windows_job_test_spec(root.path(), "wrapper"))
+            .unwrap();
+        windows_job_test_release_wrapper(&registry, summary.id, root.path());
+
+        let running = registry.list().unwrap().pop().unwrap();
+        assert_eq!(running.state, ManagedProcessState::Running);
+        assert_eq!(running.exit_code, None);
+        assert_eq!(
+            registry.processes.lock().unwrap()[&summary.id]
+                .job
+                .as_ref()
+                .unwrap()
+                .active_processes()
+                .unwrap(),
+            1
+        );
+
+        fs::write(root.path().join("release-game"), "").unwrap();
+        let exited =
+            wait_for_managed_process(&registry, summary.id, 200, Duration::from_millis(25), |p| {
+                p.state == ManagedProcessState::Exited
+            });
+        assert_eq!(exited.state, ManagedProcessState::Exited);
+        assert_eq!(exited.exit_code, Some(0));
+        assert!(registry.processes.lock().unwrap()[&summary.id]
+            .job
+            .is_none());
+        assert!(registry.clear_exited().unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_stop_after_wrapper_exit_does_not_stop_another_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let registry = ProcessRegistry::new();
+        let target = registry
+            .spawn(windows_job_test_spec(root.path(), "wrapper"))
+            .unwrap();
+        let survivor = registry
+            .spawn(windows_job_test_spec(other.path(), "game"))
+            .unwrap();
+        wait_for_job_test_file(&other.path().join("game-pid"));
+        windows_job_test_release_wrapper(&registry, target.id, root.path());
+
+        let stopped = registry.stop(target.id).unwrap();
+        assert_eq!(stopped.state, ManagedProcessState::Exited);
+        assert!(stopped.stop_requested);
+        let processes = registry.list().unwrap();
+        assert_eq!(
+            processes
+                .iter()
+                .find(|p| p.id == survivor.id)
+                .unwrap()
+                .state,
+            ManagedProcessState::Running
+        );
+        assert!(registry.processes.lock().unwrap()[&target.id].job.is_none());
+        assert_eq!(
+            registry.stop(target.id).unwrap().state,
+            ManagedProcessState::Exited
+        );
+        registry.stop(survivor.id).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_registry_drop_kills_owned_descendants() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0,
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let registry = ProcessRegistry::new();
+        let target = registry
+            .spawn(windows_job_test_spec(root.path(), "wrapper"))
+            .unwrap();
+        windows_job_test_release_wrapper(&registry, target.id, root.path());
+        let pid: u32 = fs::read_to_string(root.path().join("game-pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!raw.is_null());
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        drop(registry);
+        assert_eq!(
+            unsafe { WaitForSingleObject(handle.as_raw_handle(), 5000) },
+            WAIT_OBJECT_0
+        );
+    }
+
     #[test]
     fn process_registry_records_exited_processes() {
         let root = tempfile::tempdir().expect("tempdir should be available");
@@ -27541,6 +27930,44 @@ version = "safeVersion"
         assert!(stopped.stop_requested);
         assert!(stopped.exited_at_unix_seconds.is_some());
         assert!(stopped.exited_at_unix_seconds.unwrap() >= stopped.started_at_unix_seconds);
+    }
+
+    #[test]
+    fn process_registry_retries_stop_requested_process() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = ProcessRegistry::new();
+        let summary = registry.spawn(sleep_command_spec(root.path())).unwrap();
+        {
+            let mut processes = registry.processes.lock().unwrap();
+            let process = processes.get_mut(&summary.id).unwrap();
+            process.state = ManagedProcessState::StopRequested;
+            process.stop_requested = true;
+            process.sync_lifecycle_snapshot().unwrap();
+        }
+        let stopped = registry.stop(summary.id).unwrap();
+        assert_eq!(stopped.state, ManagedProcessState::Exited);
+        assert!(stopped.stop_requested);
+    }
+
+    #[test]
+    fn process_registry_refreshes_stop_requested_process_after_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = ProcessRegistry::new();
+        let summary = registry.spawn(exit_command_spec(root.path(), 7)).unwrap();
+        {
+            let mut processes = registry.processes.lock().unwrap();
+            let process = processes.get_mut(&summary.id).unwrap();
+            process.state = ManagedProcessState::StopRequested;
+            process.stop_requested = true;
+            process.sync_lifecycle_snapshot().unwrap();
+        }
+        let exited =
+            wait_for_managed_process(&registry, summary.id, 200, Duration::from_millis(25), |p| {
+                p.state == ManagedProcessState::Exited
+            });
+        assert_eq!(exited.state, ManagedProcessState::Exited);
+        assert_eq!(exited.exit_code, Some(7));
+        assert!(exited.stop_requested);
     }
 
     #[test]
