@@ -1,7 +1,11 @@
 use super::*;
 
 fn muted(text: impl Into<SharedString>) -> Div {
-    div().text_sm().text_color(rgb(MUTED)).child(text.into())
+    div()
+        .text_sm()
+        .line_height(relative(1.6))
+        .text_color(rgb(MUTED))
+        .child(text.into())
 }
 fn eyebrow(text: impl Into<SharedString>) -> Div {
     div()
@@ -12,7 +16,8 @@ fn eyebrow(text: impl Into<SharedString>) -> Div {
 }
 fn title(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(34.))
+        .text_size(px(38.))
+        .line_height(relative(1.15))
         .font_weight(FontWeight::BOLD)
         .child(text.into())
 }
@@ -22,6 +27,7 @@ fn panel() -> Div {
         .border_1()
         .border_color(rgb(EDGE))
         .rounded_xl()
+        .flex_shrink_0()
         .overflow_hidden()
 }
 fn pill(text: impl Into<SharedString>) -> Div {
@@ -49,11 +55,13 @@ impl Desktop {
     fn art(&self, index: usize, id: Option<&str>) -> AnyElement {
         if let Some(path) = id.and_then(|id| self.icons.get(id)) {
             img(path.clone())
+                .absolute()
                 .size_full()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
         } else {
             img(self.illustrations[index % 2].clone())
+                .absolute()
                 .size_full()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
@@ -64,7 +72,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_2()
-            .mb_6()
+            .mb_9()
             .child(eyebrow(kicker.to_owned()))
             .child(title(heading.to_owned()))
             .child(muted(sub.to_owned()))
@@ -100,22 +108,26 @@ impl Desktop {
             .child("Play")
     }
     fn home_v2(&self, cx: &mut Context<Self>) -> Div {
-        let mut page = div().flex().flex_col().child(self.page_heading(
-            "YOUR NEXT ADVENTURE",
-            "Pick up where you left off.",
-            "Your worlds, your people. One click away.",
-        ));
+        let mut page = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .child(self.page_heading(
+                "YOUR NEXT ADVENTURE",
+                "Pick up where you left off.",
+                "Your worlds, your people. One click away.",
+            ));
         if self.profiles.is_empty() {
             return page.child(panel().h(px(340.)).flex()
-                .child(div().w(relative(0.5)).p_8().flex().flex_col().gap_5().justify_center()
+                .child(div().w(relative(0.5)).p_8().flex().flex_col().gap_8().justify_center()
                     .child(eyebrow("A FRESH START")).child(title("A world worth getting lost in."))
                     .child(muted("Find a pack in TheBoys Store, or make a new world of your own."))
                     .child(self.button("home-store","Explore our packs",Act::Page(Page::Discover),true,true,cx)))
-                .child(div().flex_1().child(self.art(0,None))))
-                .child(div().mt_5().child(self.button("first-new","Create a personal pack",Act::New,false,!self.busy,cx)));
+                .child(div().flex_1().overflow_hidden().child(self.art(0,None))))
+                .child(div().mt_8().child(self.button("first-new","Create a personal pack",Act::New,false,!self.busy,cx)));
         }
-        let mut cards = div().flex().gap_5();
-        for (i, p) in self.profiles.iter().take(3).enumerate() {
+        let mut cards = div().flex().gap_8();
+        for (i, p) in self.profiles.iter().take(2).enumerate() {
             let last = p
                 .last_played
                 .as_deref()
@@ -128,8 +140,9 @@ impl Desktop {
                     .min_w_0()
                     .child(
                         div()
-                            .h(px(176.))
+                            .h(px(184.))
                             .relative()
+                            .overflow_hidden()
                             .child(self.art(i, Some(&p.id)))
                             .child(div().absolute().top_3().left_3().child(pill(if i == 0 {
                                 "READY WHEN YOU ARE"
@@ -139,10 +152,10 @@ impl Desktop {
                     )
                     .child(
                         div()
-                            .p_5()
+                            .p_7()
                             .flex()
                             .flex_col()
-                            .gap_3()
+                            .gap_4()
                             .child(
                                 div()
                                     .text_xl()
@@ -199,10 +212,13 @@ impl Desktop {
             .child(cards);
         page.child(
             div()
-                .mt_6()
+                .mt_9()
+                .pt_7()
+                .border_t_1()
+                .border_color(rgb(EDGE))
                 .flex()
                 .items_center()
-                .gap_5()
+                .gap_8()
                 .child(
                     div()
                         .flex_1()
@@ -238,7 +254,7 @@ impl Desktop {
         if self.editing {
             return self.editor_v2(cx);
         }
-        let mut page = div().flex().flex_col().child(
+        let mut page = div().flex_shrink_0().flex().flex_col().child(
             div()
                 .flex()
                 .justify_between()
@@ -257,7 +273,7 @@ impl Desktop {
                     cx,
                 )),
         );
-        let mut tabs = div().flex().gap_2().mb_5().flex_wrap();
+        let mut tabs = div().flex().gap_3().mb_9().flex_wrap();
         for (i, p) in self.profiles.iter().enumerate() {
             tabs = tabs.child(self.button(
                 SharedString::from(format!("lib-tab-{i}")),
@@ -286,18 +302,21 @@ impl Desktop {
                 ram::load(&p.id)
             },
         );
-        let mut main = div().flex().gap_7();
+        let mut main = div().flex().gap_10();
         main = main.child(
             panel()
-                .w(px(430.))
-                .h(px(270.))
+                .w(relative(0.4))
+                .flex_shrink_0()
+                .h(px(288.))
+                .overflow_hidden()
                 .child(self.art(self.selected, Some(&p.id))),
         );
         let mut info = div()
             .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_6()
             .py_2()
             .child(
                 div()
@@ -323,9 +342,10 @@ impl Desktop {
         main = main.child(
             info.child(
                 div()
-                    .mt_auto()
+                    .mt_4()
                     .flex()
-                    .gap_3()
+                    .flex_wrap()
+                    .gap_4()
                     .child(self.play_button("library-play", self.selected, cx))
                     .child(self.button(
                         "library-edit",
@@ -347,16 +367,16 @@ impl Desktop {
         );
         page = page.child(main);
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
-        page=page.child(panel().mt_6().p_5().flex().items_center().gap_5()
+        page=page.child(panel().mt_9().p_7().flex().items_center().gap_8()
             .child(div().flex_1().flex().flex_col().gap_2()
                 .child(eyebrow(if source.is_some() {"FROM THEBOYS STORE"}else{"YOUR PERSONAL PACK"}))
                 .child(muted(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"You control the version, loader and mods. Make it yours in Edit pack.".into()))))
             .child(self.button("library-update","Check for pack updates",Act::UpdatePack,false,!self.busy && source.is_some(),cx)));
         page.child(
             div()
-                .mt_5()
+                .mt_8()
                 .flex()
-                .gap_3()
+                .gap_4()
                 .child(self.button(
                     "library-duplicate",
                     "Duplicate pack",
@@ -503,8 +523,8 @@ impl Desktop {
         let heading = div()
             .flex()
             .items_center()
-            .gap_4()
-            .mb_6()
+            .gap_6()
+            .mb_9()
             .child(self.button(
                 "edit-back",
                 "Back to pack",
@@ -532,13 +552,13 @@ impl Desktop {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_6()
             .child(
                 panel()
-                    .p_5()
+                    .p_7()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_6()
                     .child(
                         div()
                             .flex()
@@ -562,20 +582,18 @@ impl Desktop {
                     .child(
                         div()
                             .flex()
-                            .gap_4()
+                            .gap_6()
+                            .flex_col()
                             .child(field("Minecraft version", &self.edit_fields[1]))
-                            .child(field(
-                                "Loader · Vanilla / Fabric / Forge / NeoForge / Quilt",
-                                &self.edit_fields[2],
-                            )),
+                            .child(field("Mod loader", &self.edit_fields[2])),
                     ),
             )
             .child(
                 panel()
-                    .p_5()
+                    .p_7()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_4()
                     .child(
                         div()
                             .flex()
@@ -612,10 +630,10 @@ impl Desktop {
         }
         settings = settings.child(
             panel()
-                .p_5()
+                .p_7()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_4()
                 .child(field(
                     "Java path · leave blank for automatic",
                     &self.edit_fields[4],
@@ -677,13 +695,14 @@ impl Desktop {
             );
         }
         div().flex().flex_col().child(heading).child(
-            div().flex().gap_5().items_start().child(settings).child(
+            div().flex().gap_8().items_start().child(settings).child(
                 panel()
-                    .w(px(480.))
-                    .p_5()
+                    .w(px(440.))
+                    .flex_shrink_0()
+                    .p_7()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_6()
                     .child(
                         div()
                             .flex()
@@ -718,7 +737,7 @@ impl Desktop {
                 return self.pack_v2(p, cx);
             }
         }
-        let mut page = div().flex().flex_col();
+        let mut page = div().flex_shrink_0().flex().flex_col();
         let available = store::providers(&self.preferences);
         let mut sources = div().flex().gap_2();
         for (i, provider) in available.iter().enumerate() {
@@ -736,7 +755,7 @@ impl Desktop {
                 .flex()
                 .items_start()
                 .justify_between()
-                .mb_5()
+                .mb_7()
                 .child(
                     div()
                         .flex()
@@ -783,7 +802,7 @@ impl Desktop {
                 ),
         );
         if available.len() > 1 {
-            page = page.child(sources.mb_5());
+            page = page.child(sources.mb_7());
         }
         if self.provider > 0 {
             return page.child(self.external_store_v2(cx));
@@ -800,16 +819,16 @@ impl Desktop {
             {
                 page = page.child(
                     panel()
-                        .h(px(244.))
+                        .h(px(296.))
                         .flex()
-                        .mb_5()
+                        .mb_7()
                         .child(
                             div()
                                 .w(relative(0.48))
                                 .p_7()
                                 .flex()
                                 .flex_col()
-                                .gap_3()
+                                .gap_4()
                                 .justify_center()
                                 .child(eyebrow("THE FEATURED PACK"))
                                 .child(
@@ -833,7 +852,12 @@ impl Desktop {
                                     cx,
                                 ))),
                         )
-                        .child(div().flex_1().child(self.art(i, Some(&p.entry.id)))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(self.art(i, Some(&p.entry.id))),
+                        ),
                 );
             }
         }
@@ -865,19 +889,25 @@ impl Desktop {
         if filtered.is_empty() {
             page = page.child(muted("No packs match. Try another search."));
         }
-        let mut row = div().flex().gap_4().flex_wrap();
+        let mut row = div().flex().gap_6().flex_wrap();
         for (i, p) in filtered {
             row = row.child(
                 panel()
-                    .w(px(365.))
-                    .h(px(145.))
+                    .w(relative(0.48))
+                    .min_h(px(172.))
                     .flex()
-                    .child(div().w(px(125.)).child(self.art(i, Some(&p.entry.id))))
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .child(self.art(i, Some(&p.entry.id))),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .p_4()
+                            .p_6()
                             .flex()
                             .flex_col()
                             .gap_2()
@@ -924,15 +954,15 @@ impl Desktop {
         let memory = ram::pick(self.machine, policy);
         let mut page=div().flex().flex_col()
             .child(div().mb_4().child(self.button("pack-back","Back to store",Act::Back,false,true,cx)))
-            .child(panel().h(px(225.)).relative().child(self.art(i,Some(&p.entry.id)))
+            .child(panel().h(px(256.)).relative().overflow_hidden().child(self.art(i,Some(&p.entry.id)))
                 .child(div().absolute().left_5().bottom_5().child(pill("THEBOYS STORE · HAND PICKED"))))
-            .child(div().mt_6().flex().items_start().gap_8()
-                .child(div().flex_1().flex().flex_col().gap_4()
+            .child(div().mt_9().flex().items_start().gap_8()
+                .child(div().flex_1().flex().flex_col().gap_6()
                     .child(title(p.name())).child(muted(p.entry.author.clone().map(|a|format!("Made by {a}")).unwrap_or_else(||"Made for the boys".into())))
                     .child(div().text_color(rgb(TEXT)).child(p.entry.description.clone().unwrap_or_default()))
                     .child(div().flex().gap_2().flex_wrap().children(p.entry.tags.iter().map(|t|pill(t.clone()))))
                     .child(muted("Minecraft version and the exact mod loader are read from pack.toml when you install. Native downloads, no Java bootstrap.")))
-                .child(panel().w(px(340.)).p_5().flex().flex_col().gap_4()
+                .child(panel().w(px(340.)).p_7().flex().flex_col().gap_6()
                     .child(eyebrow(if installed.is_some(){"IN YOUR LIBRARY"}else{"READY FOR A NEW WORLD?"}))
                     .child(if let Some(index)=installed {
                         self.button("store-installed","Open in library",Act::OpenProfile(index),true,!self.busy,cx).into_any_element()
@@ -964,17 +994,17 @@ impl Desktop {
         page
     }
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
-        let mut page = div().flex().flex_col().gap_3();
+        let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
         if self.hits.is_empty() {
             return page.child(muted("Search this store to find packs. CurseForge requires its API key in your environment."));
         }
         for (i, h) in self.hits.iter().enumerate() {
             page = page.child(
                 panel()
-                    .p_4()
+                    .p_6()
                     .flex()
                     .items_center()
-                    .gap_5()
+                    .gap_8()
                     .child(
                         div()
                             .flex_1()
@@ -1015,10 +1045,10 @@ impl Desktop {
     }
     fn settings_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut account = panel()
-            .p_5()
+            .p_7()
             .flex()
             .items_center()
-            .gap_5()
+            .gap_8()
             .child(
                 div()
                     .size(px(45.))
@@ -1093,8 +1123,8 @@ impl Desktop {
                 .child(self.page_heading("JUST THE ESSENTIALS","Settings","Set it once. Get back to playing."))
                 .child(self.button("settings-save","Save settings",Act::Save,true,!self.busy,cx)))
             .child(account)
-            .child(div().mt_5().flex().gap_5().items_start()
-                .child(panel().flex_1().p_5().flex().flex_col().gap_4()
+            .child(div().mt_8().flex().gap_8().items_start()
+                .child(panel().flex_1().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game defaults"))
                     .child(field("Name for offline play",&self.fields[0]))
                     .child(field("Default memory (MB) · personal packs",&self.fields[1]))
@@ -1105,7 +1135,7 @@ impl Desktop {
                         .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(data))
                         .child(self.button("settings-data","Open launcher folder",Act::OpenData,false,true,cx))
                         .child(muted("Set THEBOYS_LAUNCHER_ROOT_DIR before opening the launcher to use a different folder."))))
-                .child(panel().flex_1().p_5().flex().flex_col().gap_4()
+                .child(panel().flex_1().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Your Discover page"))
                     .child(muted("TheBoys Store is always first. Add other stores only if you want them."))
                     .child(field("TheBoys Store catalog",&self.catalog_field))
@@ -1115,6 +1145,19 @@ impl Desktop {
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
                         .child(muted("Development build · install launcher updates manually. Pack updates are available in your library.")).child(self.button("settings-quit","Close launcher",Act::Quit,false,true,cx)))))
+    }
+    fn move_page_scroll(&self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let max = f32::from(self.page_scroll.max_offset().height);
+        if max <= 0. {
+            return;
+        }
+        let height = f32::from(bounds.size.height);
+        let thumb = (height * height / (height + max)).max(36.);
+        let fraction = ((f32::from(y - bounds.origin.y) - thumb / 2.) / (height - thumb).max(1.))
+            .clamp(0., 1.);
+        self.page_scroll
+            .set_offset(point(px(0.), px(-fraction * max)));
+        cx.notify();
     }
     pub(super) fn render_shell(
         &mut self,
@@ -1135,6 +1178,7 @@ impl Desktop {
                 });
             });
         }
+        let layout = PageLayout::for_width(f32::from(window.viewport_size().width));
         let content = match self.page {
             Page::Home => self.home_v2(cx),
             Page::Library => self.library_v2(cx),
@@ -1164,6 +1208,7 @@ impl Desktop {
                 .text_color(rgb(TEXT))
                 .font_family("Inter")
                 .text_size(px(14.))
+                .line_height(relative(1.5))
                 .flex()
                 .flex_col()
                 .relative()
@@ -1188,9 +1233,9 @@ impl Desktop {
                 }))
                 .child(
                     div()
-                        .h(px(82.))
+                        .h(px(88.))
                         .flex_shrink_0()
-                        .px_9()
+                        .px(px(layout.gutter))
                         .border_b_1()
                         .border_color(rgb(EDGE))
                         .flex()
@@ -1199,7 +1244,7 @@ impl Desktop {
                         .child(
                             div()
                                 .flex()
-                                .gap_3()
+                                .gap_4()
                                 .items_center()
                                 .child(
                                     div()
@@ -1247,23 +1292,33 @@ impl Desktop {
                 .child(
                     div()
                         .id("page-scroll")
+                        .track_scroll(&self.page_scroll)
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .px_9()
-                        .py_7()
-                        .child(content),
+                        .px(px(layout.gutter))
+                        .child(
+                            div().w_full().flex().justify_center().child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(layout.max_width))
+                                    .flex_shrink_0()
+                                    .pt_12()
+                                    .pb_16()
+                                    .child(content),
+                            ),
+                        ),
                 )
                 .child(
                     div()
                         .h(px(36.))
                         .flex_shrink_0()
-                        .px_9()
+                        .px(px(layout.gutter))
                         .border_t_1()
                         .border_color(rgb(EDGE))
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap_4()
                         .text_xs()
                         .child(div().size(px(6.)).rounded_full().bg(rgb(if self.error {
                             RED
@@ -1283,9 +1338,97 @@ impl Desktop {
                         )
                         .child(div().text_color(rgb(MUTED)).child("THEBOYS / DESKTOP")),
                 );
+        // Draw after the scroll content so the handle has this frame's measured extent.
+        // This makes long, deliberately spacious pages visibly scrollable at 800px.
+        let rail_height = (f32::from(window.viewport_size().height) - 124.).max(1.);
+        let rail_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let measured = rail_bounds.clone();
+        let click_bounds = rail_bounds.clone();
+        let drag_bounds = rail_bounds;
+        let scroll = self.page_scroll.clone();
+        let rail = div()
+            .id("page-scrollbar")
+            .absolute()
+            .right_2()
+            .top(px(88.))
+            .w(px(12.))
+            .h(px(rail_height))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                    app.move_page_scroll(event.position.y, click_bounds.get(), cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    app.move_page_scroll(event.position.y, drag_bounds.get(), cx);
+                }
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        measured.set(bounds);
+                    },
+                    move |bounds, _, window, _| {
+                        let max = f32::from(scroll.max_offset().height);
+                        if max <= 0. {
+                            return;
+                        }
+                        let height = f32::from(bounds.size.height);
+                        let thumb = (height * height / (height + max)).max(36.);
+                        let fraction = (-f32::from(scroll.offset().y) / max).clamp(0., 1.);
+                        let rect = Bounds::new(
+                            point(
+                                bounds.origin.x + px(3.),
+                                bounds.origin.y + px(fraction * (height - thumb)),
+                            ),
+                            size(px(5.), px(thumb)),
+                        );
+                        window.paint_quad(quad(
+                            rect,
+                            px(3.),
+                            rgb(0x536359),
+                            px(0.),
+                            transparent_black(),
+                            Default::default(),
+                        ));
+                    },
+                )
+                .size_full(),
+            );
+        root = root.child(rail);
         if self.modal.is_some() {
             root = root.child(self.modal_view(cx));
         }
         root.into_any_element()
+    }
+}
+
+/// Both target window sizes share a readable content boundary.
+#[derive(Clone, Copy, Debug)]
+struct PageLayout {
+    gutter: f32,
+    max_width: f32,
+}
+impl PageLayout {
+    fn for_width(width: f32) -> Self {
+        Self {
+            gutter: if width >= 1600. { 80. } else { 48. },
+            max_width: 1248.,
+        }
+    }
+}
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[::core::prelude::v1::test]
+    fn target_sizes_keep_breathing_room_and_bound_content() {
+        let compact = PageLayout::for_width(1280.);
+        let wide = PageLayout::for_width(1920.);
+        assert_eq!(compact.gutter, 48.);
+        assert_eq!(wide.gutter, 80.);
+        assert_eq!((1280. - 2. * compact.gutter).min(compact.max_width), 1184.);
+        assert_eq!((1920. - 2. * wide.gutter).min(wide.max_width), 1248.);
     }
 }

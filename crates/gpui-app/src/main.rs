@@ -78,6 +78,7 @@ enum Modal {
 
 struct Desktop {
     root_focus: FocusHandle,
+    page_scroll: ScrollHandle,
     started: std::time::Instant,
     startup_report: bool,
     first_frame_queued: bool,
@@ -177,6 +178,7 @@ impl Desktop {
             cx.new(|cx| TextInput::new(preferences.catalog_url.clone(), "Catalog URL", cx));
         let mut app = Self {
             root_focus: cx.focus_handle(),
+            page_scroll: ScrollHandle::new(),
             started,
             startup_report: args.iter().any(|a| a == "--startup-report"),
             first_frame_queued: false,
@@ -395,6 +397,12 @@ impl Desktop {
         }
 
         self.error = false;
+        if matches!(
+            action,
+            Act::Page(_) | Act::Back | Act::StoreDetail(_) | Act::OpenProfile(_) | Act::EditProfile
+        ) {
+            self.page_scroll.set_offset(point(px(0.), px(0.)));
+        }
         match action {
             Act::Page(page) => {
                 self.page = page;
