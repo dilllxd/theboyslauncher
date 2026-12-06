@@ -690,8 +690,8 @@ impl Desktop {
                     .child(self.button("library-folder","Open folder",Act::OpenFolder,false,!self.busy && !pending,cx))
                     .child(div().relative()
                         .child(self.button("library-more","More",Act::MoreActions,false,!self.busy && !pending,cx))
-                        .when(self.more_actions,|d|d.child(deferred(anchored().anchor(Corner::TopRight).offset(point(px(96.),px(46.))).snap_to_window_with_margin(px(12.))
-                            .child(panel().w(px(232.)).p_2().shadow_lg().occlude()
+                        .when(self.more_actions,|d|d.child(deferred(anchored().anchor(Corner::TopLeft).offset(point(px(0.),px(52.))).snap_to_window_with_margin(px(12.))
+                            .child(panel().w(px(240.)).p_2().shadow_lg().occlude()
                                 .on_mouse_down_out(cx.listener(|app,_,_,cx|{app.more_actions=false;cx.notify();}))
                                 .flex().flex_col().gap_1()
                                 .child(self.button("more-duplicate","Duplicate pack",Act::Duplicate,false,!self.busy,cx).justify_start())
@@ -1300,6 +1300,9 @@ impl Desktop {
             for (i, p) in filtered {
                 grid = grid.child(
                     panel()
+                        .id(SharedString::from(format!("store-card-{i}")))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |app, _, w, cx| app.act(Act::StoreDetail(i), w, cx)))
                         .w(relative(0.48))
                         .flex()
                         .flex_col()
@@ -1322,14 +1325,7 @@ impl Desktop {
                                         .child(p.name()),
                                 )
                                 .child(muted(p.entry.description.clone().unwrap_or_default()))
-                                .child(self.button(
-                                    SharedString::from(format!("store-pack-{i}")),
-                                    "View pack",
-                                    Act::StoreDetail(i),
-                                    false,
-                                    !self.busy,
-                                    cx,
-                                )),
+                                .child(self.store_cta(i, SharedString::from(format!("store-pack-{i}")), cx)),
                         ),
                 );
             }
@@ -1556,24 +1552,6 @@ impl Desktop {
             .flex_col()
             .child(
                 div()
-                    .mb_5()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        self.button("pack-back", "Discover", Act::Back, false, true, cx)
-                            .h(px(34.))
-                            .text_xs(),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(format!("/ {}", p.name())),
-                    ),
-            )
-            .child(
-                div()
                     .mb_6()
                     .flex()
                     .items_center()
@@ -1602,6 +1580,69 @@ impl Desktop {
                     .child(aside),
             )
     }
+    fn click_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        primary: bool,
+        enabled: bool,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let mut b = self.button(id, label, Act::Close, primary, false, cx);
+        b = b.when(enabled, |d| {
+            d.text_color(rgb(if primary { BG } else { TEXT }))
+                .bg(rgb(if primary { LIME } else { PANEL }))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(if primary { 0xf5f5f4 } else { SELECT })))
+        });
+        b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if enabled {
+                    on_click(app, w, cx);
+                }
+            }))
+    }
+    fn store_cta(&self, index: usize, id: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
+        let id = id.into();
+        let Some(p) = self.packs.get(index) else {
+            return div().into_any_element();
+        };
+        if let Some(profile) = self.profiles.iter().position(|q| q.id == p.entry.id) {
+            return div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(self.play_button(id, profile, cx))
+                .into_any_element();
+        }
+        let accent = self.pack_accent(&p.entry.id);
+        let pack = p.clone();
+        self.click_button(id, "Install", true, !self.busy, cx, move |app, w, cx| {
+            if app.modal.is_none() {
+                app.store_pending = Some((pack.clone(), false));
+                app.modal = Some(Modal::Store);
+                w.focus(&app.root_focus);
+                cx.notify();
+            }
+        })
+        .bg(rgb(accent))
+        .border_color(rgb(accent))
+        .into_any_element()
+    }
+    fn pack_header(&self, p: &store::Pack, index: usize, gutter: f32, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_shrink_0()
+            .px(px(gutter))
+            .py_3()
+            .bg(rgb(0x1b1b1b))
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(self.button("pack-back", "Discover", Act::Back, false, true, cx).h(px(40.)).text_xs())
+            .child(div().flex_1().min_w_0().truncate().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(p.name()))
+            .child(self.store_cta(index, "store-cta-top", cx).w(px(180.)))
+    }
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
         if self.hits.is_empty() {
@@ -1629,28 +1670,27 @@ impl Desktop {
                             .child(muted(model::clean(&h.description)))
                             .child(muted(model::downloads(h.downloads))),
                     )
-                    .child(self.button(
-                        SharedString::from(format!("external-select-{i}")),
-                        if i == self.selected {
-                            "Selected"
-                        } else {
-                            "Choose"
-                        },
-                        Act::Select(i),
-                        i == self.selected,
-                        !self.busy,
-                        cx,
-                    )),
+                    .child({
+                        let hit = h.clone();
+                        self.click_button(
+                            SharedString::from(format!("external-install-{i}")),
+                            "Install",
+                            true,
+                            !self.busy && h.install_available,
+                            cx,
+                            move |app, w, cx| {
+                                if app.modal.is_none() {
+                                    app.install_pending = Some(hit.clone());
+                                    app.modal = Some(Modal::Install);
+                                    w.focus(&app.root_focus);
+                                    cx.notify();
+                                }
+                            },
+                        )
+                    }),
             );
         }
-        page.child(self.button(
-            "external-install",
-            "Install selected pack",
-            Act::Install,
-            true,
-            !self.busy && !self.hits.is_empty(),
-            cx,
-        ))
+        page
     }
     fn settings_v2(&self, cx: &mut Context<Self>) -> Div {
         let data = if self.preview {
@@ -1689,6 +1729,7 @@ impl Desktop {
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
 
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Version {} · {}", self.update_state.version, if self.update_state.channel == launcher_update::Channel::Dev { "Early updates" } else { "Stable" })))
                         .child(muted(self.update_state.text.clone()))
                         .when_some(self.update_state.download_percent, |d, pct| d.child(
                             div().flex().flex_col().gap_2()
@@ -1864,6 +1905,12 @@ impl Desktop {
                         true,
                     ))
                 },
+            )
+            .children(
+                (self.page == Page::Discover)
+                    .then(|| self.detail.and_then(|i| self.packs.get(i).map(|p| (i, p))))
+                    .flatten()
+                    .map(|(i, p)| self.pack_header(p, i, layout.gutter, cx)),
             )
             .child(
                 div()
@@ -2124,5 +2171,16 @@ mod layout_tests {
         assert_eq!(per_row(1280.), 2);
         assert!(per_row(1920.) >= 3);
         assert!(per_row(2560.) >= per_row(1920.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn discover_actions_keep_no_global_selection() {
+        let src = include_str!("views.rs");
+        let external = &src[src.find("fn external_store_v2").unwrap()..src.find("fn settings_v2").unwrap()];
+        assert!(!external.contains("Act::Select"));
+        assert!(!external.contains("Act::Install,"));
+        assert!(external.contains("external-install-{i}"));
+        assert!(src.contains("store-card-{i}"));
+        assert!(src.contains("fn pack_header"));
     }
 }
