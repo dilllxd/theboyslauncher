@@ -9,15 +9,18 @@ authors.workspace = true
 name = "tbl"
 path = "src/main.rs"
 
+[features]
+default = []
+snapshots = []
+
 [dependencies]
 anyhow.workspace = true
 launcher-core = { path = "../launcher-core" }
 shared = { path = "../shared" }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
-crossterm = "0.29"
+crossterm = { version = "0.29", default-features = false, features = ["events", "event-stream", "bracketed-paste"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio.workspace = true
-reqwest.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 

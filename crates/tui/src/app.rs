@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const PAGES: [&str; 5] = ["Home", "Library", "Discover", "Friends", "Settings"];
+pub const PAGES: [&str; 4] = ["Home", "Library", "Find packs", "Settings"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Page(usize),
@@ -22,7 +22,6 @@ pub enum Action {
     Provider(usize),
     Install,
     Login,
-    Friends,
     Refresh,
     SettingsField(usize),
     Save,
@@ -94,8 +93,6 @@ pub struct App {
     pub typing: bool,
     pub provider: usize,
     pub hits: Vec<DiscoverModpackSearchResult>,
-    pub friends: Vec<String>,
-    pub friends_loaded: bool,
     pub fields: [Input; 3],
     pub field: Option<usize>,
     pub modal: Option<Modal>,
@@ -140,15 +137,13 @@ impl App {
             typing: false,
             provider: 0,
             hits: vec![],
-            friends: vec![],
-            friends_loaded: false,
             field: None,
             modal: None,
             status: "Ready".into(),
             error: false,
             busy: false,
             progress: None,
-            logs: VecDeque::from(["Terminal client ready. Press ? for controls.".into()]),
+            logs: VecDeque::from(["Welcome. Sign in or choose a world to get started.".into()]),
             log_scroll: 0,
             logs_area: Rect::default(),
             list_area: Rect::default(),
@@ -162,6 +157,9 @@ impl App {
             job: None,
             last_click: None,
         }
+    }
+    pub fn wake(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.service.wake.clone()
     }
     pub fn dispatch(&mut self, command: Command) {
         if self.preview {
@@ -181,6 +179,13 @@ impl App {
         self.status = "Working".into();
         let service = self.service.clone();
         self.job = Some(tokio::spawn(async move {
+            struct WakeOnDrop(std::sync::Arc<tokio::sync::Notify>);
+            impl Drop for WakeOnDrop {
+                fn drop(&mut self) {
+                    self.0.notify_one();
+                }
+            }
+            let _guard = WakeOnDrop(service.wake.clone());
             service.run(command).await;
         }));
     }
@@ -198,11 +203,6 @@ impl App {
                 Message::Search(hits) => {
                     self.hits = hits;
                     self.selected = 0;
-                    self.clamp();
-                }
-                Message::Friends(rows) => {
-                    self.friends = rows;
-                    self.friends_loaded = true;
                     self.clamp();
                 }
                 Message::Progress(text, progress) => {
@@ -258,7 +258,6 @@ impl App {
     pub fn count(&self) -> usize {
         match self.page {
             2 => self.hits.len(),
-            3 => self.friends.len(),
             _ => self.profiles.len(),
         }
     }
@@ -400,9 +399,11 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.action(Action::Quit),
             KeyCode::Char('?') => self.action(Action::Help),
-            KeyCode::Char(c @ '1'..='5') => self.action(Action::Page(c as usize - '1' as usize)),
-            KeyCode::Tab => self.action(Action::Page((self.page + 1) % 5)),
-            KeyCode::BackTab => self.action(Action::Page((self.page + 4) % 5)),
+            KeyCode::Char(c @ '1'..='4') => self.action(Action::Page(c as usize - '1' as usize)),
+            KeyCode::Tab => self.action(Action::Page((self.page + 1) % PAGES.len())),
+            KeyCode::BackTab => {
+                self.action(Action::Page((self.page + PAGES.len() - 1) % PAGES.len()))
+            }
             KeyCode::Down | KeyCode::Char('j') => self.move_row(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_row(-1),
             KeyCode::Home | KeyCode::Char('g') => {
@@ -424,11 +425,10 @@ impl App {
             KeyCode::Char('m') if self.page == 2 => self.action(Action::Provider(0)),
             KeyCode::Char('c') if self.page == 2 => self.action(Action::Provider(1)),
             KeyCode::Char('i') if self.page == 2 => self.action(Action::Install),
-            KeyCode::Char('e') if self.page == 4 => self.action(Action::SettingsField(0)),
-            KeyCode::Char('s') if self.page == 4 => self.action(Action::Save),
+            KeyCode::Char('e') if self.page == 3 => self.action(Action::SettingsField(0)),
+            KeyCode::Char('s') if self.page == 3 => self.action(Action::Save),
             KeyCode::Char('l') => self.action(Action::Login),
             KeyCode::Char('o') => self.action(Action::OpenBrowser),
-            KeyCode::Char('f') if self.page == 3 => self.action(Action::Friends),
             KeyCode::Char('R') => self.action(Action::Refresh),
             _ => {}
         }
@@ -436,7 +436,7 @@ impl App {
     pub fn action(&mut self, action: Action) {
         match action {
             Action::Page(page) => {
-                self.page = page.min(4);
+                self.page = page.min(PAGES.len() - 1);
                 self.selected = 0;
                 self.list = ListState::default();
                 self.clamp();
@@ -455,7 +455,7 @@ impl App {
                         Command::Prepare(p)
                     });
                 } else {
-                    self.notice("Create an instance first with n.", false);
+                    self.notice("Create a world first, or find a modpack.", false);
                 }
             }
             Action::Stop => self.stop_selected(),
@@ -477,10 +477,13 @@ impl App {
                 }
             }
             Action::SearchFocus => self.typing = true,
-            Action::Search => self.dispatch(Command::Search(
-                ["modrinth", "curseforge"][self.provider].into(),
-                self.search.text.clone(),
-            )),
+            Action::Search => {
+                self.typing = false;
+                self.dispatch(Command::Search(
+                    ["modrinth", "curseforge"][self.provider].into(),
+                    self.search.text.clone(),
+                ));
+            }
             Action::Provider(i) => {
                 self.provider = i.min(1);
                 self.hits.clear();
@@ -500,7 +503,7 @@ impl App {
                 if self.busy && self.auth_url.is_some() {
                     self.action(Action::OpenBrowser);
                 } else {
-                    self.page = 4;
+                    self.page = 3;
                     self.field = None;
                     self.typing = false;
                     self.dispatch(Command::Login);
@@ -513,7 +516,6 @@ impl App {
                     }
                 }
             }
-            Action::Friends => self.dispatch(Command::Friends),
             Action::Refresh => self.dispatch(Command::Refresh),
             Action::SettingsField(i) => self.field = Some(i.min(2)),
             Action::Save => {
@@ -532,31 +534,31 @@ impl App {
                 }
             }
             Action::Close => self.modal = None,
-            Action::Submit => {
-                match self.modal.take() {
-                    Some(Modal::New { fields, field }) => match fields[2].text.parse::<u32>() {
-                        Ok(memory)
-                            if (512..=131072).contains(&memory)
-                                && !fields[0].text.trim().is_empty()
-                                && !fields[1].text.trim().is_empty() =>
-                        {
-                            self.dispatch(Command::Create(CreateProfileRequest {
-                                name: fields[0].text.trim().into(),
-                                game_version: fields[1].text.trim().into(),
-                                memory_mb: memory,
-                                loader: ModLoader::Vanilla,
-                            }))
-                        }
-                        _ => {
-                            self.modal = Some(Modal::New { fields, field });
-                            self.notice("Name, Minecraft version and memory (512 to 131072 MB) are required.", true);
-                        }
-                    },
-                    Some(Modal::Install(hit)) => self.dispatch(Command::Install(hit)),
-                    Some(Modal::Quit) => self.quit = true,
-                    _ => {}
-                }
-            }
+            Action::Submit => match self.modal.take() {
+                Some(Modal::New { fields, field }) => match fields[2].text.parse::<u32>() {
+                    Ok(memory)
+                        if (512..=131072).contains(&memory)
+                            && !fields[0].text.trim().is_empty() =>
+                    {
+                        self.dispatch(Command::Create(CreateProfileRequest {
+                            name: fields[0].text.trim().into(),
+                            game_version: fields[1].text.trim().into(),
+                            memory_mb: memory,
+                            loader: ModLoader::Vanilla,
+                        }))
+                    }
+                    _ => {
+                        self.modal = Some(Modal::New { fields, field });
+                        self.notice(
+                            "Add a world name and memory between 512 and 131072 MB.",
+                            true,
+                        );
+                    }
+                },
+                Some(Modal::Install(hit)) => self.dispatch(Command::Install(hit)),
+                Some(Modal::Quit) => self.quit = true,
+                _ => {}
+            },
             Action::Quit => {
                 if self.busy || !self.running.is_empty() {
                     self.modal = Some(Modal::Quit);
@@ -620,6 +622,7 @@ impl App {
         }
         self.service.stop_all();
     }
+    #[cfg(any(test, feature = "snapshots"))]
     pub fn preview() -> Self {
         let mut a = Self::new();
         a.preview = true;
@@ -635,7 +638,7 @@ impl App {
             "No active downloads".into(),
             "Everything is ready for your next session.".into(),
         ]);
-        a.status = "Preview mode. Sample library, real terminal renderer.".into();
+        a.status = "Preview only. These sample worlds are not installed.".into();
         a.hits = vec![
             sample_hit(
                 "Fabulously Optimized",
@@ -679,6 +682,7 @@ fn settings_inputs(s: &LauncherSettings) -> [Input; 3] {
         Input::new(s.java_runtime_override_path.clone().unwrap_or_default()),
     ]
 }
+#[cfg(any(test, feature = "snapshots"))]
 fn sample_profile(name: &str, version: &str, loader: ModLoader) -> ProfileSummary {
     ProfileSummary {
         id: name.to_lowercase().replace(' ', "-"),
@@ -694,6 +698,7 @@ fn sample_profile(name: &str, version: &str, loader: ModLoader) -> ProfileSummar
         java_runtime_override_path: None,
     }
 }
+#[cfg(any(test, feature = "snapshots"))]
 fn sample_hit(
     title: &str,
     description: &str,

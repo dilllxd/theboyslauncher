@@ -32,11 +32,10 @@ fn render(a: &mut App, width: u16, height: u16) -> String {
 fn all_tabs_render_real_widgets_and_disclose_preview() {
     let mut a = App::preview();
     for (page, expected) in [
-        "A good place",
-        "All your worlds",
-        "Find your next",
-        "Better together",
-        "Small controls",
+        "Let's play.",
+        "Your library",
+        "Find your next world",
+        "A few defaults.",
     ]
     .iter()
     .enumerate()
@@ -51,8 +50,17 @@ fn all_tabs_render_real_widgets_and_disclose_preview() {
 #[test]
 fn tiny_and_minimum_terminals_never_panic() {
     let mut a = App::preview();
-    for (w, h) in [(0, 0), (1, 1), (40, 12), (80, 32), (120, 36), (160, 48)] {
-        for page in 0..5 {
+    for (w, h) in [
+        (0, 0),
+        (1, 1),
+        (40, 12),
+        (64, 22),
+        (80, 24),
+        (80, 32),
+        (120, 36),
+        (160, 48),
+    ] {
+        for page in 0..4 {
             a.action(Action::Page(page));
             render(&mut a, w, h);
         }
@@ -71,7 +79,7 @@ fn keyboard_tabs_and_selection_are_bounded() {
     key(&mut a, KeyCode::BackTab);
     assert_eq!(a.page, 0);
     key(&mut a, KeyCode::BackTab);
-    assert_eq!(a.page, 4);
+    assert_eq!(a.page, 3);
 }
 #[test]
 fn mouse_tabs_rows_play_and_double_click() {
@@ -128,6 +136,7 @@ fn mouse_tabs_rows_play_and_double_click() {
 #[test]
 fn mouse_wheel_scrolls_lists_and_activity_separately() {
     let mut a = App::preview();
+    a.action(Action::Page(1));
     render(&mut a, 120, 36);
     let r = a.list_area;
     mouse(&mut a, MouseEventKind::ScrollDown, r.x, r.y);
@@ -206,7 +215,7 @@ fn paste_targets_search_modal_and_settings_and_is_bounded() {
     a.action(Action::SearchFocus);
     a.event(Event::Paste("héllo\n".into()));
     assert_eq!(a.search.text, "héllo");
-    a.action(Action::Page(4));
+    a.action(Action::Page(3));
     a.action(Action::SettingsField(0));
     a.fields[0] = Input::default();
     a.event(Event::Paste("newname".into()));
@@ -221,7 +230,7 @@ fn paste_targets_search_modal_and_settings_and_is_bounded() {
 #[test]
 fn settings_validation_preserves_other_preferences() {
     let mut a = App::preview();
-    a.action(Action::Page(4));
+    a.action(Action::Page(3));
     a.fields[1] = Input::new("0");
     a.action(Action::Save);
     assert!(a.error);
@@ -253,14 +262,6 @@ fn quit_confirms_active_work_and_escape_cancels() {
     key(&mut a, KeyCode::Char('q'));
     key(&mut a, KeyCode::Enter);
     assert!(a.quit);
-}
-#[test]
-fn friends_never_fakes_presence() {
-    let mut a = App::preview();
-    a.action(Action::Page(3));
-    let text = render(&mut a, 120, 36);
-    assert!(text.contains("No simulated online status"));
-    assert!(a.friends.is_empty());
 }
 #[test]
 fn all_dialogs_render_at_minimum_size() {

@@ -1,6 +1,5 @@
 use anyhow::{bail, ensure, Context, Result};
 use launcher_core as core;
-use serde::Deserialize;
 use shared::*;
 use std::{
     path::PathBuf,
@@ -25,46 +24,56 @@ pub enum Command {
     Create(CreateProfileRequest),
     Settings(LauncherSettings),
     Login,
-    Friends,
 }
 pub enum Message {
     Progress(String, Option<u8>),
     AuthUrl(String),
     Snapshot(Vec<ProfileSummary>, LauncherSettings, Option<String>),
     Search(Vec<DiscoverModpackSearchResult>),
-    Friends(Vec<String>),
     Done(Result<String, String>),
 }
 #[derive(Clone)]
 pub struct Service {
     pub processes: Arc<core::ProcessRegistry>,
     tx: SyncSender<Message>,
+    pub wake: Arc<tokio::sync::Notify>,
     stopping: Arc<AtomicBool>,
 }
 impl Service {
     pub fn new(tx: SyncSender<Message>) -> Self {
         Self {
             tx,
+            wake: Arc::new(tokio::sync::Notify::new()),
             processes: Arc::new(core::ProcessRegistry::new()),
             stopping: Arc::new(AtomicBool::new(false)),
         }
     }
     fn note(&self, text: impl Into<String>, percent: Option<u8>) {
-        let _ = self.tx.try_send(Message::Progress(text.into(), percent));
+        if self
+            .tx
+            .try_send(Message::Progress(text.into(), percent))
+            .is_ok()
+        {
+            self.wake.notify_one();
+        }
+    }
+    fn send(&self, message: Message) -> Result<()> {
+        self.tx.send(message)?;
+        self.wake.notify_one();
+        Ok(())
     }
     pub async fn run(&self, command: Command) {
         // Error strings from OAuth/HTTP clients may include credentials or callback codes.
-        let sensitive = matches!(command, Command::Login | Command::Friends);
+        let sensitive = matches!(command, Command::Login);
         let result = self.execute(command).await;
         let result = result.map_err(|e| {
             if sensitive {
-                "Sign-in or friends request failed. Check your connection and sign in again."
-                    .to_owned()
+                "Sign-in failed. Check your connection and sign in again.".to_owned()
             } else {
                 format!("{e:#}")
             }
         });
-        let _ = self.tx.send(Message::Done(result));
+        let _ = self.send(Message::Done(result));
     }
     async fn execute(&self, command: Command) -> Result<String> {
         match command {
@@ -76,10 +85,17 @@ impl Service {
                 self.note(format!("Searching {provider}"), None);
                 let hits = core::search_discover_modpacks(provider, query, 40).await?;
                 let n = hits.len();
-                self.tx.send(Message::Search(hits))?;
+                self.send(Message::Search(hits))?;
                 Ok(format!("{n} packs found"))
             }
-            Command::Create(request) => {
+            Command::Create(mut request) => {
+                if request.game_version.trim().is_empty() {
+                    self.note("Finding the latest Minecraft version", None);
+                    request.game_version = core::fetch_minecraft_version_manifest()
+                        .await?
+                        .latest
+                        .release;
+                }
                 let p = core::create_profile(request)?;
                 self.snapshot()?;
                 Ok(format!("Created {}. Play will prepare game files.", p.name))
@@ -114,17 +130,11 @@ impl Service {
                 self.snapshot()?;
                 Ok("Microsoft account connected".into())
             }
-            Command::Friends => {
-                let rows = self.friends().await?;
-                let count = rows.len();
-                self.tx.send(Message::Friends(rows))?;
-                Ok(format!("{count} friend relationships loaded"))
-            }
         }
     }
     fn snapshot(&self) -> Result<()> {
         // Never forward stored sessions or tokens to the UI.
-        self.tx.send(Message::Snapshot(
+        self.send(Message::Snapshot(
             core::load_profiles()?,
             core::load_settings()?,
             core::load_minecraft_session()?.map(|s| s.session.username),
@@ -320,34 +330,33 @@ impl Service {
             bail!("Only Modrinth and CurseForge installs are supported in the TUI");
         };
         self.downloads(&download).await?;
+        self.install_archive(&archive, &hit.title).await?;
+        let _ = std::fs::remove_file(archive);
+        Ok(())
+    }
+    async fn install_archive(&self, archive: &std::path::Path, title: &str) -> Result<()> {
+        let dirs = core::prepare_launcher_directories()?;
         // Validate the planned ID before extracting anything. Never overwrite an existing instance.
         let mut reservation;
-        let (p, loader, files) = if core::modpack_archive_contains_modrinth_index(&archive)? {
-            let plan = core::build_modrinth_modpack_archive_install_plan(
-                &archive,
-                Some(&hit.title),
-                &dirs,
-            )?;
+        let (p, loader, files) = if core::modpack_archive_contains_modrinth_index(archive)? {
+            let plan =
+                core::build_modrinth_modpack_archive_install_plan(archive, Some(title), &dirs)?;
             reservation = self.reserve_profile(&plan.profile, &dirs)?;
-            core::extract_modrinth_modpack_archive(&archive, &plan, &dirs)?;
+            core::extract_modrinth_modpack_archive(archive, &plan, &dirs)?;
             (plan.profile, plan.loader_version, plan.file_download_plan)
         } else {
-            let plan = core::build_curseforge_modpack_archive_install_plan(
-                &archive,
-                Some(&hit.title),
-                &dirs,
-            )?;
+            let plan =
+                core::build_curseforge_modpack_archive_install_plan(archive, Some(title), &dirs)?;
             reservation = self.reserve_profile(&plan.profile, &dirs)?;
             let files =
-                core::resolve_curseforge_modpack_mod_download_plan(&archive, &plan, &dirs).await?;
-            core::extract_curseforge_modpack_archive(&archive, &plan, &dirs)?;
+                core::resolve_curseforge_modpack_mod_download_plan(archive, &plan, &dirs).await?;
+            core::extract_curseforge_modpack_archive(archive, &plan, &dirs)?;
             (plan.profile, plan.loader_version, files)
         };
         self.downloads(&files).await?;
         self.prepare(&p, loader.as_deref()).await?;
         core::persist_installed_pack_profile(p)?;
         reservation.commit();
-        let _ = std::fs::remove_file(archive);
         Ok(())
     }
     fn reserve_profile(
@@ -379,7 +388,7 @@ impl Service {
         let id = std::env::var("THEBOYS_MICROSOFT_CLIENT_ID")
             .unwrap_or_else(|_| "d10dfc60-1a42-44a8-b3af-edf4f5ee2c1f".into());
         let flow = core::start_microsoft_auth_flow(&id)?;
-        self.tx.send(Message::AuthUrl(flow.auth_url.clone()))?;
+        self.send(Message::AuthUrl(flow.auth_url.clone()))?;
         let _ = open_url(&flow.auth_url);
         self.note("Waiting for Microsoft sign-in in your browser", None);
         tokio::time::timeout(Duration::from_secs(180), async {
@@ -408,55 +417,6 @@ impl Service {
             }
         }).await??;
         Ok(())
-    }
-    async fn friends(&self) -> Result<Vec<String>> {
-        let mut s = core::load_minecraft_session()?.context("Sign in first")?;
-        if s.expires_at_unix_seconds.is_none_or(|x| x <= now() + 60) {
-            s = core::refresh_saved_minecraft_session().await?;
-        }
-        // Fixed trusted HTTPS origin. Never send Minecraft credentials to user-supplied URLs.
-        let origin = "https://launcher.dylan.lol";
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        let response = client.post(format!("{origin}/sessions/minecraft")).json(&serde_json::json!({
-            "minecraftUuid": s.session.uuid, "minecraftName": s.session.username,
-            "accessToken": s.session.access_token, "expiresAtUnixSeconds": s.expires_at_unix_seconds
-        })).send().await?.error_for_status()?;
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Session {
-            account_id: uuid::Uuid,
-            access_token: String,
-        }
-        let session: Session = response.json().await?;
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Friend {
-            account_id: uuid::Uuid,
-            status: String,
-            muted: bool,
-        }
-        let friends: Vec<Friend> = client
-            .get(format!("{origin}/friends/{}", session.account_id))
-            .bearer_auth(session.access_token)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(friends
-            .into_iter()
-            .map(|f| {
-                format!(
-                    "{}  {}{}",
-                    f.account_id,
-                    f.status,
-                    if f.muted { " (muted)" } else { "" }
-                )
-            })
-            .collect())
     }
     pub fn stop_all(&self) {
         self.stopping.store(true, Ordering::SeqCst);

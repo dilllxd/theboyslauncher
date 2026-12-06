@@ -3,18 +3,19 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap},
     Frame,
 };
 
 pub const BG: Color = Color::Rgb(14, 18, 20);
 const PANEL: Color = Color::Rgb(20, 26, 28);
-const EDGE: Color = Color::Rgb(43, 53, 55);
-const TEXT: Color = Color::Rgb(221, 229, 224);
-const MUTED: Color = Color::Rgb(123, 142, 137);
+const EDGE: Color = Color::Rgb(53, 65, 62);
+const TEXT: Color = Color::Rgb(225, 233, 227);
+const MUTED: Color = Color::Rgb(144, 161, 153);
 const LIME: Color = Color::Rgb(195, 242, 107);
-const SELECT: Color = Color::Rgb(40, 55, 43);
+const SELECT: Color = Color::Rgb(39, 55, 43);
 const RED: Color = Color::Rgb(255, 139, 124);
+
 fn style(fg: Color) -> Style {
     Style::default().fg(fg).bg(BG)
 }
@@ -40,20 +41,45 @@ fn panel(title: &str) -> Block<'_> {
     Block::default()
         .title(Line::from(format!(" {title} ")).style(style(MUTED)))
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(style(EDGE))
         .style(style(TEXT))
 }
 fn button(f: &mut Frame, a: &mut App, area: Rect, label: &str, action: Action, primary: bool) {
-    let s = if primary {
+    if area.is_empty() {
+        return;
+    }
+    let color = if primary { LIME } else { TEXT };
+    let mut widget = Paragraph::new(label).centered().style(
         Style::default()
-            .fg(BG)
-            .bg(LIME)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(TEXT).bg(EDGE)
-    };
-    f.render_widget(Paragraph::new(label).centered().style(s), area);
+            .fg(color)
+            .bg(if primary { SELECT } else { PANEL })
+            .add_modifier(Modifier::BOLD),
+    );
+    if area.height >= 3 {
+        widget = widget.block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(if primary { LIME } else { EDGE })),
+        );
+    }
+    f.render_widget(widget, area);
     a.targets.push((area, action));
+}
+fn heading(f: &mut Frame, area: Rect, title: &str, subtitle: &str) {
+    f.render_widget(
+        Paragraph::new(title).style(bold(TEXT)),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    if area.height > 1 {
+        text(
+            f,
+            Rect::new(area.x, area.y + 1, area.width, 1),
+            subtitle,
+            MUTED,
+        );
+    }
 }
 pub fn draw(f: &mut Frame, a: &mut App) {
     a.targets.clear();
@@ -61,38 +87,39 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     a.list_area = Rect::default();
     let screen = f.area();
     f.render_widget(Block::default().style(style(TEXT)), screen);
-    if screen.width < 80 || screen.height < 32 {
-        text(
-            f,
-            screen.inner(Margin::new(2, 2)),
-            "TheBoysLauncher\n\nResize to at least 80 x 32.\nPress q to leave.",
-            LIME,
-        );
+    if screen.width < 64 || screen.height < 22 {
+        text(f, screen.inner(Margin::new(1, 1)), "The Boys Launcher\n\nMake this window a little larger.\nRecommended size is 120 wide by 36 tall.", LIME);
+        if screen.height > 0 {
+            button(
+                f,
+                a,
+                Rect::new(screen.x, screen.bottom() - 1, screen.width, 1),
+                "Close launcher",
+                Action::Quit,
+                false,
+            );
+        }
         return;
     }
-    let root = split(
+    let rows = split(
         screen,
         Direction::Vertical,
         &[
             Constraint::Length(3),
-            Constraint::Min(18),
+            Constraint::Min(12),
+            Constraint::Length(2),
             Constraint::Length(3),
-            Constraint::Length(1),
         ],
     );
     let header = split(
-        root[0],
+        rows[0],
         Direction::Horizontal,
-        &[
-            Constraint::Length(23),
-            Constraint::Min(1),
-            Constraint::Length(28),
-        ],
+        &[Constraint::Min(1), Constraint::Length(25)],
     );
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("  TBL ", bold(LIME)),
-            Span::styled("/ TERMINAL", style(MUTED)),
+            Span::styled("  THE BOYS ", bold(LIME)),
+            Span::styled("LAUNCHER", bold(TEXT)),
         ]))
         .block(
             Block::default()
@@ -101,34 +128,47 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         ),
         header[0],
     );
-    text(f, header[1], "\n THE BOYS LAUNCHER", MUTED);
     text(
         f,
-        header[2],
+        header[1],
         if a.preview {
-            "\n SAMPLE DATA / PREVIEW"
-        } else if a.busy {
-            "\n WORKING / KEEP PLAYING"
+            " SAMPLE DATA / PREVIEW"
         } else {
-            "\n LOCAL FIRST / READY"
+            " Minecraft, made simple."
         },
-        if a.preview { MUTED } else { LIME },
+        MUTED,
     );
-    let columns = split(
-        root[1],
-        Direction::Horizontal,
-        &[Constraint::Length(22), Constraint::Min(1)],
-    );
-    sidebar(f, a, columns[0]);
-    let main = columns[1].inner(Margin::new(2, 0));
+    let main = if screen.width >= 100 {
+        let cols = split(
+            rows[1],
+            Direction::Horizontal,
+            &[Constraint::Length(22), Constraint::Min(1)],
+        );
+        sidebar(f, a, cols[0]);
+        cols[1].inner(Margin::new(2, 0))
+    } else {
+        let parts = split(
+            rows[1],
+            Direction::Vertical,
+            &[Constraint::Length(3), Constraint::Min(1)],
+        );
+        let tabs = split(
+            parts[0],
+            Direction::Horizontal,
+            &[Constraint::Percentage(25); 4],
+        );
+        for (i, name) in PAGES.iter().enumerate() {
+            button(f, a, tabs[i], name, Action::Page(i), i == a.page);
+        }
+        parts[1].inner(Margin::new(1, 0))
+    };
     match a.page {
         0 => home(f, a, main),
         1 => library(f, a, main),
         2 => discover(f, a, main),
-        3 => friends(f, a, main),
         _ => settings(f, a, main),
     }
-    let status = root[2].inner(Margin::new(1, 0));
+    let status = rows[2].inner(Margin::new(2, 0));
     let color = if a.error {
         RED
     } else if a.busy {
@@ -136,54 +176,42 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     } else {
         MUTED
     };
+    text(
+        f,
+        Rect::new(status.x, status.y, status.width, 1),
+        clean(&a.status),
+        color,
+    );
     if let Some(percent) = a.progress {
         f.render_widget(
             Gauge::default()
-                .block(panel("TASK"))
                 .gauge_style(Style::default().fg(LIME).bg(EDGE))
                 .percent(percent.min(100) as u16)
-                .label(format!("{}  {}%", clean(&a.status), percent)),
-            status,
-        );
-    } else {
-        f.render_widget(
-            Paragraph::new(format!(
-                " {}{}",
-                if a.busy { "*  " } else { "   " },
-                clean(&a.status)
-            ))
-            .style(style(color))
-            .block(
-                Block::default()
-                    .borders(Borders::TOP)
-                    .border_style(style(EDGE)),
-            ),
-            status,
+                .label(format!("{percent}%")),
+            Rect::new(status.x, status.y + 1, status.width, 1),
         );
     }
     let footer = split(
-        root[3],
+        rows[3],
         Direction::Horizontal,
-        &[Constraint::Min(1), Constraint::Length(22)],
+        &[
+            Constraint::Min(1),
+            Constraint::Length(12),
+            Constraint::Length(12),
+        ],
     );
     text(
         f,
-        footer[0],
-        "  1-5 tabs   j/k move   p play   / search   n new   l login   ? help",
+        footer[0].inner(Margin::new(2, 1)),
+        if a.busy {
+            "Working in the background. You can still look around."
+        } else {
+            "Click a button to get started."
+        },
         MUTED,
     );
-    button(
-        f,
-        a,
-        footer[1],
-        "[ ? help ]  [ q quit ]",
-        Action::Help,
-        false,
-    );
-    a.targets.push((
-        Rect::new(footer[1].x + 12, footer[1].y, 10, 1),
-        Action::Quit,
-    ));
+    button(f, a, footer[1], "Help", Action::Help, false);
+    button(f, a, footer[2], "Quit", Action::Quit, false);
     if a.modal.is_some() {
         modal(f, a, screen);
     }
@@ -196,160 +224,170 @@ fn sidebar(f: &mut Frame, a: &mut App, area: Rect) {
             .style(Style::default().bg(PANEL)),
         area,
     );
-    text(
-        f,
-        Rect::new(area.x + 2, area.y + 1, 18, 1),
-        "WORKSPACE",
-        MUTED,
-    );
     for (i, name) in PAGES.iter().enumerate() {
-        let row = Rect::new(area.x + 1, area.y + 3 + i as u16 * 2, 20, 1);
-        let selected = a.page == i;
-        f.render_widget(
-            Paragraph::new(format!(
-                " {} {}  {}",
-                if selected { ">" } else { " " },
-                i + 1,
-                name
-            ))
-            .style(if selected {
-                Style::default()
-                    .fg(LIME)
-                    .bg(SELECT)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                style(MUTED)
-            }),
-            row,
+        button(
+            f,
+            a,
+            Rect::new(area.x + 1, area.y + 1 + i as u16 * 3, 20, 3),
+            name,
+            Action::Page(i),
+            i == a.page,
         );
-        a.targets.push((row, Action::Page(i)));
     }
-    let bottom = area.y + area.height - 8;
-    text(f, Rect::new(area.x + 2, bottom, 17, 1), "ACCOUNT", MUTED);
-    text(
-        f,
-        Rect::new(area.x + 2, bottom + 2, 17, 2),
-        a.account
-            .as_deref()
-            .map(clean)
-            .unwrap_or_else(|| "Offline session".into()),
-        TEXT,
-    );
-    button(
-        f,
-        a,
-        Rect::new(area.x + 2, bottom + 5, 17, 1),
-        if a.auth_url.is_some() {
-            "o open browser"
-        } else {
-            "l Microsoft login"
-        },
-        Action::Login,
-        false,
-    );
-    text(
-        f,
-        Rect::new(area.x + 2, bottom + 7, 18, 1),
-        "v0.1 / Rust core",
-        MUTED,
-    );
-}
-fn title(f: &mut Frame, area: Rect, eyebrow: &str, heading: &str) {
-    text(f, Rect::new(area.x, area.y, area.width, 1), eyebrow, LIME);
-    f.render_widget(
-        Paragraph::new(heading).style(bold(TEXT)),
-        Rect::new(area.x, area.y + 2, area.width, 1),
-    );
+    if area.height >= 20 {
+        let y = area.bottom() - 6;
+        text(
+            f,
+            Rect::new(area.x + 2, y, 18, 2),
+            a.account
+                .as_deref()
+                .map(clean)
+                .unwrap_or_else(|| "Not signed in".into()),
+            MUTED,
+        );
+        button(
+            f,
+            a,
+            Rect::new(area.x + 1, y + 2, 20, 3),
+            if a.auth_url.is_some() {
+                "Open sign-in"
+            } else if a.account.is_some() {
+                "Sign in again"
+            } else {
+                "Sign in"
+            },
+            Action::Login,
+            false,
+        );
+    }
 }
 fn home(f: &mut Frame, a: &mut App, area: Rect) {
     let rows = split(
         area,
         Direction::Vertical,
         &[
+            Constraint::Length(3),
             Constraint::Length(5),
-            Constraint::Length(4),
-            Constraint::Min(7),
-            Constraint::Length(6),
+            Constraint::Min(4),
         ],
     );
-    title(f, rows[0], "PLAY / YOUR SPACE", "A good place to get lost.");
-    text(
+    heading(
         f,
-        Rect::new(rows[0].x, rows[0].y + 4, rows[0].width, 1),
-        "Your worlds, your people, one terminal.",
-        MUTED,
+        rows[0],
+        "Let's play.",
+        "Sign in, find something good, and make it your world.",
     );
-    let stats = split(
+    let cards = split(
         rows[1],
         Direction::Horizontal,
         &[
-            Constraint::Percentage(34),
             Constraint::Percentage(33),
+            Constraint::Percentage(34),
             Constraint::Percentage(33),
         ],
     );
-    for (rect, label, value) in [
+    let steps = [
         (
-            stats[0],
-            "LIBRARY",
-            format!("{:02} instances", a.profiles.len()),
-        ),
-        (
-            stats[1],
-            "SESSION",
+            "1  Your account",
             if a.account.is_some() {
-                "Microsoft".into()
+                "Account connected"
             } else {
-                "Offline".into()
+                "Sign in with Microsoft"
             },
+            Action::Login,
         ),
-        (stats[2], "GAMES", format!("{:02} running", a.running.len())),
-    ] {
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(" ", style(TEXT)),
-                Span::styled(value, bold(TEXT)),
-            ]))
-            .block(panel(label)),
-            rect.inner(Margin::new(0, 0)),
+        ("2  Pick a pack", "Find modpacks", Action::Page(2)),
+        ("3  Make it yours", "Play your world", Action::Page(1)),
+    ];
+    for (rect, (label, value, action)) in cards.into_iter().zip(steps) {
+        text(
+            f,
+            Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(2), 1),
+            label,
+            MUTED,
         );
-    }
-    let content = split(
-        rows[2],
-        Direction::Horizontal,
-        &[Constraint::Percentage(65), Constraint::Percentage(35)],
-    );
-    instance_list(f, a, content[0], "JUMP BACK IN");
-    let info = content[1].inner(Margin::new(2, 1));
-    text(f, Rect::new(info.x, info.y, info.width, 1), "NEXT UP", LIME);
-    text(
-        f,
-        Rect::new(info.x, info.y + 2, info.width, 3),
-        a.profiles
-            .get(a.selected)
-            .map(|p| clean(&p.name))
-            .unwrap_or_else(|| "Your first world".into()),
-        TEXT,
-    );
-    button(
-        f,
-        a,
-        Rect::new(info.x, info.y + 5, info.width.min(22), 1),
-        "p  PLAY INSTANCE",
-        Action::Play,
-        true,
-    );
-    if info.height > 8 {
         button(
             f,
             a,
-            Rect::new(info.x, info.y + 7, info.width.min(22), 1),
-            "n  New instance",
-            Action::New,
-            false,
+            Rect::new(rect.x, rect.y + 1, rect.width.saturating_sub(1), 3),
+            value,
+            action,
+            a.account.is_none() && label.starts_with('1'),
         );
     }
-    activity(f, a, rows[3]);
+    let parts = if rows[2].width >= 70 {
+        split(
+            rows[2],
+            Direction::Horizontal,
+            &[Constraint::Percentage(62), Constraint::Percentage(38)],
+        )
+    } else {
+        split(
+            rows[2],
+            Direction::Vertical,
+            &[Constraint::Min(3), Constraint::Length(3)],
+        )
+    };
+    instance_list(f, a, parts[0], "Your worlds");
+    if parts[1].height >= 7 {
+        let inner = parts[1].inner(Margin::new(2, 1));
+        heading(
+            f,
+            inner,
+            &a.profiles
+                .get(a.selected)
+                .map(|p| clean(&p.name))
+                .unwrap_or_else(|| "A world of your own".into()),
+            if a.profiles.is_empty() {
+                "Start fresh or install a pack."
+            } else {
+                "Ready when you are."
+            },
+        );
+        button(
+            f,
+            a,
+            Rect::new(inner.x, inner.y + 3, inner.width, 3),
+            if a.profiles.is_empty() {
+                "Create a world"
+            } else {
+                "Play"
+            },
+            if a.profiles.is_empty() {
+                Action::New
+            } else {
+                Action::Play
+            },
+            true,
+        );
+        if inner.height >= 10 {
+            button(
+                f,
+                a,
+                Rect::new(inner.x, inner.y + 7, inner.width, 3),
+                "Create a world",
+                Action::New,
+                false,
+            );
+        }
+    } else {
+        button(
+            f,
+            a,
+            parts[1],
+            if a.profiles.is_empty() {
+                "Create a world"
+            } else {
+                "Play selected world"
+            },
+            if a.profiles.is_empty() {
+                Action::New
+            } else {
+                Action::Play
+            },
+            true,
+        );
+    }
 }
 fn instance_list(f: &mut Frame, a: &mut App, area: Rect, label: &str) {
     a.list_area = area.inner(Margin::new(1, 1));
@@ -357,16 +395,22 @@ fn instance_list(f: &mut Frame, a: &mut App, area: Rect, label: &str) {
         .profiles
         .iter()
         .map(|p| {
-            let running = a.running.contains(&p.id);
             ListItem::new(vec![
                 Line::from(vec![
                     Span::styled(clean(&p.name), bold(TEXT)),
-                    Span::styled(if running { "  LIVE" } else { "" }, style(LIME)),
+                    Span::styled(
+                        if a.running.contains(&p.id) {
+                            "  Playing"
+                        } else {
+                            ""
+                        },
+                        style(LIME),
+                    ),
                 ]),
                 Line::from(Span::styled(
                     format!(
-                        "{} / {} / {} MB",
-                        p.game_version,
+                        "Minecraft {}  /  {}  /  {} MB",
+                        clean(&p.game_version),
                         loader(&p.loader),
                         p.memory_mb
                     ),
@@ -377,18 +421,16 @@ fn instance_list(f: &mut Frame, a: &mut App, area: Rect, label: &str) {
         .collect();
     if items.is_empty() {
         f.render_widget(
-            Paragraph::new(
-                "\n  No instances yet.\n\n  Press n to create a world, or browse Discover.",
-            )
-            .style(style(MUTED))
-            .block(panel(label)),
+            Paragraph::new("\n  No worlds yet.\n\n  Find a modpack, or create a world.")
+                .style(style(MUTED))
+                .block(panel(label)),
             area,
         );
     } else {
         f.render_stateful_widget(
             List::new(items)
                 .block(panel(label))
-                .highlight_symbol("> ")
+                .highlight_symbol("  ")
                 .highlight_style(Style::default().bg(SELECT).fg(LIME)),
             area,
             &mut a.list,
@@ -418,145 +460,109 @@ fn activity(f: &mut Frame, a: &mut App, area: Rect) {
         .iter()
         .skip(start)
         .take(end - start)
-        .map(|s| {
-            Line::from(vec![
-                Span::styled("  . ", style(LIME)),
-                Span::styled(clean(s), style(MUTED)),
-            ])
-        })
+        .map(|s| Line::from(Span::styled(format!("  {}", clean(s)), style(MUTED))))
         .collect();
-    f.render_widget(
-        Paragraph::new(lines).block(panel("ACTIVITY / SCROLL TO REVIEW")),
-        area,
-    );
+    f.render_widget(Paragraph::new(lines).block(panel("Recent activity")), area);
 }
 fn library(f: &mut Frame, a: &mut App, area: Rect) {
+    let activity_height = if area.height >= 23 { 5 } else { 0 };
     let rows = split(
         area,
         Direction::Vertical,
         &[
+            Constraint::Length(3),
             Constraint::Length(4),
-            Constraint::Length(2),
-            Constraint::Min(8),
-            Constraint::Length(6),
+            Constraint::Min(3),
+            Constraint::Length(activity_height),
         ],
     );
-    title(
+    heading(
         f,
         rows[0],
-        "LIBRARY / LOCAL",
-        "All your worlds. Nothing in the way.",
+        "Your library",
+        "Pick a world, then click Play. Double-click works too.",
     );
     let buttons = split(
         rows[1],
         Direction::Horizontal,
-        &[
-            Constraint::Length(17),
-            Constraint::Length(17),
-            Constraint::Length(17),
-            Constraint::Min(1),
-        ],
+        &[Constraint::Percentage(25); 4],
     );
-    button(
-        f,
-        a,
-        Rect {
-            height: 1,
-            ..buttons[0]
-        },
-        "p Play",
-        Action::Play,
-        true,
-    );
-    button(
-        f,
-        a,
-        Rect {
-            height: 1,
-            ..buttons[1]
-        },
-        "r Prepare",
-        Action::Prepare,
-        false,
-    );
-    button(
-        f,
-        a,
-        Rect {
-            height: 1,
-            ..buttons[2]
-        },
-        "n New",
-        Action::New,
-        false,
-    );
-    button(
-        f,
-        a,
-        Rect {
-            height: 1,
-            ..buttons[3]
-        },
-        "x Stop game",
-        Action::Stop,
-        false,
-    );
-    let body = split(
-        rows[2],
-        Direction::Horizontal,
-        &[Constraint::Percentage(60), Constraint::Percentage(40)],
-    );
-    instance_list(f, a, body[0], "INSTANCES");
-    f.render_widget(panel("INSPECT"), body[1]);
-    let info = body[1].inner(Margin::new(2, 1));
-    if let Some(p) = a.profiles.get(a.selected) {
-        let detail = format!("{}\n\nMinecraft    {}\nLoader       {}\nMemory       {} MB\n\n{}\n\nPlay prepares missing files.\nDouble-click an instance to play.",
-            clean(&p.name), clean(&p.game_version), loader(&p.loader), p.memory_mb,
-            if a.running.contains(&p.id) { "RUNNING / x to stop" } else { "STOPPED / p to launch" });
-        text(f, info, detail, TEXT);
-    } else {
-        text(f, info, "A clean slate.\n\nCreate a vanilla instance with n, or install a modpack from Discover.", MUTED);
+    for (rect, (label, action, primary)) in buttons.iter().zip([
+        ("Play", Action::Play, true),
+        ("Check files", Action::Prepare, false),
+        ("Create world", Action::New, false),
+        ("Stop game", Action::Stop, false),
+    ]) {
+        button(
+            f,
+            a,
+            Rect::new(rect.x, rect.y, rect.width.saturating_sub(1), 3),
+            label,
+            action,
+            primary,
+        );
     }
-    activity(f, a, rows[3]);
+    let body = if area.width >= 70 {
+        split(
+            rows[2],
+            Direction::Horizontal,
+            &[Constraint::Percentage(62), Constraint::Percentage(38)],
+        )
+    } else {
+        vec![rows[2]]
+    };
+    instance_list(f, a, body[0], "Installed worlds");
+    if body.len() > 1 {
+        f.render_widget(panel("About this world"), body[1]);
+        let info = body[1].inner(Margin::new(2, 1));
+        if let Some(p) = a.profiles.get(a.selected) {
+            text(f, info, format!("{}\n\nMinecraft {}\n{}\n{} MB of memory\n\n{}\n\nMissing files are downloaded\nautomatically when you play.",
+                clean(&p.name), clean(&p.game_version), loader(&p.loader), p.memory_mb,
+                if a.running.contains(&p.id) { "Playing now" } else { "Not running" }), TEXT);
+        } else {
+            text(
+                f,
+                info,
+                "Nothing installed yet.\n\nCreate a regular Minecraft world, or find a modpack.",
+                MUTED,
+            );
+        }
+    }
+    if activity_height > 0 {
+        activity(f, a, rows[3]);
+    }
 }
 fn discover(f: &mut Frame, a: &mut App, area: Rect) {
     let rows = split(
         area,
         Direction::Vertical,
         &[
-            Constraint::Length(4),
             Constraint::Length(3),
-            Constraint::Length(2),
-            Constraint::Min(8),
+            Constraint::Length(3),
+            Constraint::Length(4),
+            Constraint::Min(3),
         ],
     );
-    title(
+    heading(
         f,
         rows[0],
-        "DISCOVER / SOMETHING DIFFERENT",
-        "Find your next rabbit hole.",
+        "Find your next world",
+        "Search for a modpack, choose one, and click Install.",
     );
     let search = split(
         rows[1],
         Direction::Horizontal,
         &[Constraint::Min(20), Constraint::Length(14)],
     );
-    input(f, search[0], " / SEARCH MODPACKS ", &a.search, a.typing);
+    input(f, search[0], "Search modpacks", &a.search, a.typing);
     a.targets.push((search[0], Action::SearchFocus));
-    button(
-        f,
-        a,
-        Rect::new(search[1].x + 1, search[1].y + 1, 13, 1),
-        "Search",
-        Action::Search,
-        true,
-    );
+    button(f, a, search[1], "Search", Action::Search, true);
     let providers = split(
         rows[2],
         Direction::Horizontal,
         &[
-            Constraint::Length(20),
-            Constraint::Length(20),
+            Constraint::Length(18),
+            Constraint::Length(18),
             Constraint::Min(1),
         ],
     );
@@ -564,10 +570,10 @@ fn discover(f: &mut Frame, a: &mut App, area: Rect) {
         f,
         a,
         Rect {
-            height: 1,
+            height: 3,
             ..providers[0]
         },
-        "m Modrinth",
+        "Modrinth",
         Action::Provider(0),
         a.provider == 0,
     );
@@ -575,27 +581,48 @@ fn discover(f: &mut Frame, a: &mut App, area: Rect) {
         f,
         a,
         Rect {
-            height: 1,
+            height: 3,
             ..providers[1]
         },
-        "c CurseForge",
+        "CurseForge",
         Action::Provider(1),
         a.provider == 1,
     );
     text(
         f,
-        providers[2],
-        format!("  {} results", a.hits.len()),
+        providers[2].inner(Margin::new(1, 1)),
+        format!("{} packs", a.hits.len()),
         MUTED,
     );
-    let body = split(
-        rows[3],
-        Direction::Horizontal,
-        &[Constraint::Percentage(58), Constraint::Percentage(42)],
-    );
-    a.list_area = body[0].inner(Margin::new(1, 1));
+    let body = if area.width >= 70 {
+        split(
+            rows[3],
+            Direction::Horizontal,
+            &[Constraint::Percentage(58), Constraint::Percentage(42)],
+        )
+    } else {
+        vec![rows[3]]
+    };
+    // Narrow windows keep the list usable and offer an obvious Install button.
+    let list = if body.len() == 1 {
+        split(
+            body[0],
+            Direction::Vertical,
+            &[Constraint::Min(1), Constraint::Length(3)],
+        )
+    } else {
+        vec![body[0]]
+    };
+    a.list_area = list[0].inner(Margin::new(1, 1));
     if a.hits.is_empty() {
-        f.render_widget(Paragraph::new("\n  A whole world of other worlds.\n\n  Press / and search for a pack.\n  Enter searches the selected source.\n\n  CurseForge may need an API key.").style(style(MUTED)).block(panel("MODPACKS")), body[0]);
+        f.render_widget(
+            Paragraph::new(
+                "\n  What would you like to play?\n\n  Click the search box above to begin.",
+            )
+            .style(style(MUTED))
+            .block(panel("Modpacks")),
+            list[0],
+        );
     } else {
         let items: Vec<ListItem> = a
             .hits
@@ -604,7 +631,7 @@ fn discover(f: &mut Frame, a: &mut App, area: Rect) {
                 ListItem::new(vec![
                     Line::from(Span::styled(clean(&h.title), bold(TEXT))),
                     Line::from(Span::styled(
-                        format!("{} / {} downloads", clean(&h.author), h.downloads),
+                        format!("By {}  /  {}", clean(&h.author), downloads(h.downloads)),
                         style(MUTED),
                     )),
                 ])
@@ -612,182 +639,152 @@ fn discover(f: &mut Frame, a: &mut App, area: Rect) {
             .collect();
         f.render_stateful_widget(
             List::new(items)
-                .block(panel("MODPACKS"))
-                .highlight_symbol("> ")
+                .block(panel("Modpacks"))
+                .highlight_symbol("  ")
                 .highlight_style(Style::default().bg(SELECT).fg(LIME)),
-            body[0],
+            list[0],
             &mut a.list,
         );
         list_targets(a);
     }
-    f.render_widget(panel("PACK DETAILS"), body[1]);
-    let detail = body[1].inner(Margin::new(2, 1));
-    if let Some(h) = a.hits.get(a.selected) {
-        text(
-            f,
-            Rect::new(detail.x, detail.y, detail.width, 2),
-            clean(&h.title),
-            LIME,
-        );
-        text(
-            f,
-            Rect::new(
-                detail.x,
-                detail.y + 3,
-                detail.width,
-                detail.height.saturating_sub(8),
-            ),
-            format!(
-                "{}\n\nby {}\n{}\n{}",
-                clean(&h.description),
-                clean(&h.author),
-                clean(&h.game_versions.join(", ")),
-                clean(&h.loaders.join(", "))
-            ),
-            TEXT,
-        );
+    if body.len() > 1 {
+        f.render_widget(panel("About this pack"), body[1]);
+        let detail = body[1].inner(Margin::new(2, 1));
+        if let Some(h) = a.hits.get(a.selected) {
+            text(
+                f,
+                Rect::new(
+                    detail.x,
+                    detail.y,
+                    detail.width,
+                    detail.height.saturating_sub(4),
+                ),
+                format!(
+                    "{}\n\n{}\n\nBy {}\nMinecraft {}\n{}",
+                    clean(&h.title),
+                    clean(&h.description),
+                    clean(&h.author),
+                    clean(&h.game_versions.join(", ")),
+                    clean(&h.loaders.join(", "))
+                ),
+                TEXT,
+            );
+            button(
+                f,
+                a,
+                Rect::new(detail.x, detail.bottom().saturating_sub(3), detail.width, 3),
+                if h.install_available {
+                    "Install pack"
+                } else {
+                    "Not available"
+                },
+                Action::Install,
+                h.install_available,
+            );
+        } else {
+            text(f, detail, "Something for everyone.\n\nBrowse packs from Modrinth or CurseForge.\n\nInstalling a pack adds a new world to your library.", MUTED);
+        }
+    } else {
         button(
             f,
             a,
-            Rect::new(detail.x, detail.y + detail.height - 3, detail.width, 1),
-            if h.install_available {
-                "i Install pack"
-            } else {
-                "Unavailable"
-            },
+            list[1],
+            "Install selected pack",
             Action::Install,
-            h.install_available,
+            true,
         );
-    } else {
-        text(f, detail, "MODRINTH + CURSEFORGE\n\nSearch, inspect, install.\n\nDownloads, extraction and\nlaunch preparation use the\nsame core as the desktop app.", MUTED);
     }
-}
-fn friends(f: &mut Frame, a: &mut App, area: Rect) {
-    let rows = split(
-        area,
-        Direction::Vertical,
-        &[
-            Constraint::Length(4),
-            Constraint::Length(3),
-            Constraint::Min(10),
-            Constraint::Length(5),
-        ],
-    );
-    title(f, rows[0], "FRIENDS / THE CREW", "Better together.");
-    let buttons = split(
-        rows[1],
-        Direction::Horizontal,
-        &[
-            Constraint::Length(24),
-            Constraint::Length(22),
-            Constraint::Min(1),
-        ],
-    );
-    button(
-        f,
-        a,
-        Rect {
-            height: 1,
-            ..buttons[0]
-        },
-        "f Refresh friends",
-        Action::Friends,
-        true,
-    );
-    button(
-        f,
-        a,
-        Rect {
-            height: 1,
-            ..buttons[1]
-        },
-        "l Microsoft login",
-        Action::Login,
-        false,
-    );
-    f.render_widget(panel("LAUNCHER.DYLAN.LOL / READ ONLY"), rows[2]);
-    let inside = rows[2].inner(Margin::new(3, 2));
-    if a.friends.is_empty() {
-        text(
-            f,
-            inside,
-            if a.friends_loaded {
-                "No friend relationships found.\n\nYour account is connected to the hosted service.\nFriend requests and live presence are not implemented in this TUI."
-            } else {
-                "Your people belong here.\n\nSign in with Microsoft, then press f to load your existing\nfriend relationships from the hosted launcher service.\n\nNo sample friends. No simulated online status.\n\nFriend requests, names and live presence are not implemented yet."
-            },
-            MUTED,
-        );
-    } else {
-        let lines: Vec<ListItem> = a
-            .friends
-            .iter()
-            .map(|s| ListItem::new(vec![Line::from(clean(s)), Line::from("")]))
-            .collect();
-        a.list_area = rows[2].inner(Margin::new(1, 1));
-        f.render_stateful_widget(
-            List::new(lines)
-                .block(panel("RELATIONSHIPS / ACCOUNT IDS"))
-                .highlight_style(Style::default().fg(LIME).bg(SELECT)),
-            rows[2],
-            &mut a.list,
-        );
-        list_targets(a);
-    }
-    text(f, rows[3].inner(Margin::new(0, 1)), "Minecraft sign-in is exchanged only with the trusted hosted endpoint.\nThe TUI never creates development sessions or starts a local service.", MUTED);
 }
 fn settings(f: &mut Frame, a: &mut App, area: Rect) {
     let rows = split(
         area,
         Direction::Vertical,
         &[
+            Constraint::Length(3),
+            Constraint::Min(10),
             Constraint::Length(4),
-            Constraint::Min(15),
-            Constraint::Length(5),
         ],
     );
-    title(
+    heading(
         f,
         rows[0],
-        "SETTINGS / MAKE IT YOURS",
-        "Small controls. Real changes.",
+        "Settings",
+        "A few defaults. Most people can leave these alone.",
     );
-    let cards = split(
-        rows[1],
-        Direction::Horizontal,
-        &[Constraint::Percentage(58), Constraint::Percentage(42)],
-    );
-    f.render_widget(panel("LAUNCH DEFAULTS"), cards[0]);
-    let card = cards[0].inner(Margin::new(2, 1));
-    let labels = [
-        "OFFLINE USERNAME",
-        "MAXIMUM MEMORY / MB",
-        "JAVA EXECUTABLE / BLANK FOR AUTO",
-    ];
-    for (i, label) in labels.iter().enumerate() {
-        let r = Rect::new(card.x, card.y + i as u16 * 4, card.width, 3);
+    let cards = if area.width >= 70 {
+        split(
+            rows[1],
+            Direction::Horizontal,
+            &[Constraint::Percentage(60), Constraint::Percentage(40)],
+        )
+    } else {
+        vec![rows[1]]
+    };
+    let card = cards[0];
+    let compact = card.height < 15;
+    for (i, label) in [
+        "Offline player name",
+        "Memory for new worlds (MB)",
+        "Java location (optional)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = Rect::new(
+            card.x,
+            card.y + i as u16 * if compact { 3 } else { 4 },
+            card.width.saturating_sub(1),
+            3,
+        );
         input(f, r, label, &a.fields[i], a.field == Some(i));
         a.targets.push((r, Action::SettingsField(i)));
     }
+    if cards.len() > 1 {
+        text(f, cards[1].inner(Margin::new(2, 1)),
+            "Your Microsoft account\n\nSigning in lets you play with your Minecraft account.\n\nMemory changes apply to new worlds.\n\nLeave Java location blank to find it automatically.", MUTED);
+    }
+    let buttons = split(
+        rows[2],
+        Direction::Horizontal,
+        &[Constraint::Percentage(50); 2],
+    );
     button(
         f,
         a,
-        Rect::new(card.x, card.y + 13, card.width.min(22), 1),
-        "s Save settings",
+        Rect {
+            height: 3,
+            ..buttons[0]
+        },
+        "Save changes",
         Action::Save,
         true,
     );
-    let note = cards[1].inner(Margin::new(3, 1));
-    text(f, note, "ONE SHARED CORE\n\nSettings and instances are\nshared with the desktop app.\n\nMemory is a global default.\nExisting instances keep their\nown memory allocation.\n\nJava overrides are advanced.\nLeave blank for auto-detect.\n\nTelemetry is not changed.\n\nClick a field or press e.\nEnter saves. Esc leaves edit.", MUTED);
+    button(
+        f,
+        a,
+        Rect {
+            height: 3,
+            ..buttons[1]
+        },
+        if a.auth_url.is_some() {
+            "Open sign-in"
+        } else {
+            "Sign in with Microsoft"
+        },
+        Action::Login,
+        false,
+    );
     if let Some(url) = &a.auth_url {
-        text(
-            f,
-            rows[2],
-            format!("Sign-in link (open on this machine)\n{url}"),
-            LIME,
+        // Keep the fallback link accessible without ever displaying tokens.
+        let popup = Rect::new(
+            area.x,
+            area.y + 3,
+            area.width,
+            area.height.saturating_sub(7),
         );
-    } else {
-        text(f, rows[2].inner(Margin::new(0, 1)), "Microsoft PKCE sign-in opens your browser. Callback stays on localhost.\nNo client secret. Tokens stay inside launcher-core storage.", MUTED);
+        f.render_widget(Clear, popup);
+        text(f, popup, format!("Finish signing in in your browser.\n\nIf it did not open, click Open sign-in.\nOr open this link on this computer.\n\n{url}"), LIME);
+        a.targets.retain(|(r, _)| !r.intersects(popup));
     }
 }
 fn input(f: &mut Frame, area: Rect, label: &str, value: &Input, focused: bool) {
@@ -801,7 +798,7 @@ fn input(f: &mut Frame, area: Rect, label: &str, value: &Input, focused: bool) {
             .block(panel(label).border_style(style(if focused { LIME } else { EDGE }))),
         area,
     );
-    if focused && inner.width > 0 {
+    if focused && inner.width > 0 && inner.height > 0 {
         f.set_cursor_position((
             inner.x + (value.cursor - offset).min(width - 1) as u16,
             inner.y,
@@ -809,14 +806,15 @@ fn input(f: &mut Frame, area: Rect, label: &str, value: &Input, focused: bool) {
     }
 }
 fn modal(f: &mut Frame, a: &mut App, screen: Rect) {
-    let width = screen.width.saturating_sub(8).min(66);
-    let height = if matches!(a.modal, Some(Modal::New { .. })) {
+    let width = screen.width.saturating_sub(4).min(68);
+    let wanted_height = if matches!(a.modal, Some(Modal::New { .. })) {
         20
     } else if matches!(a.modal, Some(Modal::Help)) {
-        23
+        22
     } else {
-        13
+        15
     };
+    let height = wanted_height.min(screen.height);
     let area = Rect::new(
         (screen.width - width) / 2,
         (screen.height - height) / 2,
@@ -824,48 +822,66 @@ fn modal(f: &mut Frame, a: &mut App, screen: Rect) {
         height,
     );
     f.render_widget(Clear, area);
-    f.render_widget(
-        Block::default()
-            .style(style(TEXT))
-            .borders(Borders::ALL)
-            .border_style(style(LIME)),
-        area,
-    );
+    f.render_widget(panel("").border_style(style(LIME)), area);
     a.targets.clear();
-    let inner = area.inner(Margin::new(3, 1));
+    let inner = area.inner(Margin::new(2, 1));
     let mut fields_targets = Vec::new();
     match a.modal.as_ref().unwrap() {
         Modal::New { fields, field } => {
-            text(f, Rect::new(inner.x, inner.y, inner.width, 1), "NEW VANILLA INSTANCE", LIME);
-            for (i, label) in ["NAME", "MINECRAFT VERSION / EXACT ID", "MEMORY / MB"].iter().enumerate() {
+            text(f, Rect::new(inner.x, inner.y, inner.width, 1), "Create a Minecraft world", LIME);
+            for (i, label) in ["World name", "Minecraft version (blank for latest)", "Memory (MB)"].iter().enumerate() {
                 let rect = Rect::new(inner.x, inner.y + 2 + i as u16 * 4, inner.width, 3);
                 input(f, rect, label, &fields[i], *field == i);
                 fields_targets.push((rect, Action::ModalField(i)));
             }
-            text(f, Rect::new(inner.x, inner.y + 14, inner.width, 1), "Tab changes field. Enter creates. Esc cancels.", MUTED);
         }
-        Modal::Install(hit) => {
-            text(f, inner, format!("INSTALL PACK\n\n{}\n\nThis downloads the pack, game files and Java if needed.\nExisting instances are never overwritten.\n\nMod loaders run third-party code. Install trusted packs.", clean(&hit.title)), TEXT);
-        }
+        Modal::Install(hit) => text(f, inner,
+            format!("Install {}?\n\nWe'll download the pack and everything it needs.\nYour existing worlds will not be changed.\n\nPacks contain code made by other people.\nOnly install packs you trust.", clean(&hit.title)), TEXT),
         Modal::Help => text(f, inner,
-            "THEBOYSLAUNCHER / FIELD GUIDE\n\n1..5 / Tab       Change workspace\nj k / arrows     Select a row\np / Enter        Play selected instance\nr                Prepare / repair selected instance\nx                Stop selected game\nn                New vanilla instance\n/                Focus Discover search\nm / c            Modrinth / CurseForge\ni                Install selected pack (confirmation)\ne / s            Edit / save settings\nl / o            Microsoft login / open sign-in link\nf                Refresh friends (Friends tab)\nR                Refresh library\nq / Ctrl-C       Quit (confirms active work)\n\nMouse clicks select, buttons act, wheel scrolls.\nDouble-click an instance to play.\nHold Shift to select/copy terminal text.", TEXT),
-        Modal::Quit => text(f, inner, "LEAVE THE LAUNCHER?\n\nActive downloads will be cancelled.\nGames started by this TUI will be stopped.\n\nEnter confirms. Esc keeps everything running.", TEXT),
+            "Make yourself at home\n\nClick a page on the left (or across the top).\nClick a world to select it, then click Play.\nDouble-click a world to play right away.\nScroll the wheel to move through a list.\nClick a text box to type.\n\nOptional keyboard shortcuts\n1..4 or Tab     Change page\nArrow keys      Choose a world or pack\nEnter / p       Play a world\n/ then Enter    Search for packs\nn               Create a world\nEscape          Close a dialog or leave a text box\n?               Open this help\nq               Quit", TEXT),
+        Modal::Quit => text(f, inner,
+            "Close the launcher?\n\nDownloads in progress will be cancelled.\nGames opened by this launcher will be stopped.\n\nChoose Stay to keep playing.", TEXT),
     }
     a.targets.extend(fields_targets);
-    let buttons = Rect::new(inner.x, area.y + area.height - 3, inner.width, 1);
+    let buttons = Rect::new(inner.x, area.bottom() - 4, inner.width, 3);
     let halves = split(
         buttons,
         Direction::Horizontal,
-        &[Constraint::Percentage(50), Constraint::Percentage(50)],
+        &[Constraint::Percentage(50); 2],
     );
     if !matches!(a.modal, Some(Modal::Help)) {
-        button(f, a, halves[0], "Enter / Confirm", Action::Submit, true);
+        let label = match a.modal {
+            Some(Modal::New { .. }) => "Create world",
+            Some(Modal::Install(_)) => "Install pack",
+            _ => "Close launcher",
+        };
+        button(f, a, halves[0], label, Action::Submit, true);
     }
-    button(f, a, halves[1], "Esc / Close", Action::Close, false);
+    button(
+        f,
+        a,
+        halves[1],
+        if matches!(a.modal, Some(Modal::Quit)) {
+            "Stay"
+        } else {
+            "Close"
+        },
+        Action::Close,
+        false,
+    );
+}
+fn downloads(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M downloads", n as f64 / 1_000_000.)
+    } else if n >= 1_000 {
+        format!("{:.0}K downloads", n as f64 / 1_000.)
+    } else {
+        format!("{n} downloads")
+    }
 }
 fn loader(value: &shared::ModLoader) -> &'static str {
     match value {
-        shared::ModLoader::Vanilla => "Vanilla",
+        shared::ModLoader::Vanilla => "Standard Minecraft",
         shared::ModLoader::Fabric => "Fabric",
         shared::ModLoader::Quilt => "Quilt",
         shared::ModLoader::Forge => "Forge",
