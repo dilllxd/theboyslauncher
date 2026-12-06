@@ -27420,7 +27420,36 @@ version = "safeVersion"
             return;
         };
         let root = PathBuf::from(env::var_os("TBL_JOB_TEST_ROOT").unwrap());
-        if mode == "wrapper" {
+        if mode == "pipe-wrapper" || mode == "pipe-middle" {
+            let next = if mode == "pipe-wrapper" {
+                "pipe-middle"
+            } else {
+                "pipe-game"
+            };
+            let mut command = Command::new(env::current_exe().unwrap());
+            command
+                .args(["--exact", "tests::windows_job_fixture", "--nocapture"])
+                .env("TBL_JOB_TEST_MODE", next)
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+            apply_windowless_child_process(&mut command);
+            let _child = command.spawn().expect("detached fixture descendant spawns");
+            if mode == "pipe-wrapper" {
+                wait_for_job_test_file(&root.join("release-wrapper"));
+            }
+        } else if mode == "pipe-game" {
+            use std::io::Write;
+            // Larger than Windows anonymous pipe buffers on both streams.
+            let line = "fixture game output ".repeat(64);
+            for _ in 0..256 {
+                writeln!(std::io::stdout(), "{line}").unwrap();
+                writeln!(std::io::stderr(), "{line}").unwrap();
+            }
+            fs::write(root.join("game-pid"), std::process::id().to_string()).unwrap();
+            wait_for_job_test_file(&root.join("release-game"));
+            eprintln!("fixture game shutdown");
+        } else if mode == "wrapper" {
             let mut command = Command::new(env::current_exe().unwrap());
             command
                 .args(["--exact", "tests::windows_job_fixture", "--nocapture"])
@@ -27593,6 +27622,127 @@ version = "safeVersion"
             unsafe { WaitForSingleObject(handle.as_raw_handle(), 5000) },
             WAIT_OBJECT_0
         );
+    }
+
+    #[cfg(windows)]
+    fn windows_job_game_handle(root: &Path) -> std::os::windows::io::OwnedHandle {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        wait_for_job_test_file(&root.join("game-pid"));
+        let pid: u32 = fs::read_to_string(root.join("game-pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(
+            !raw.is_null(),
+            "open exact fixture game: {}",
+            std::io::Error::last_os_error()
+        );
+        unsafe { OwnedHandle::from_raw_handle(raw) }
+    }
+
+    #[cfg(windows)]
+    fn windows_job_assert_game_exit(handle: &std::os::windows::io::OwnedHandle, exited: bool) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
+        };
+        let result =
+            unsafe { WaitForSingleObject(handle.as_raw_handle(), if exited { 5000 } else { 0 }) };
+        assert_eq!(result, if exited { WAIT_OBJECT_0 } else { WAIT_TIMEOUT });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_piped_grandchild_stop_kills_exact_game_not_unmanaged_process() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // Same executable image, deliberately not registered in any game job.
+        let spec = windows_job_test_spec(other.path(), "game");
+        let mut command = Command::new(&spec.executable);
+        command
+            .args(&spec.args)
+            .current_dir(&spec.working_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for variable in &spec.env {
+            command.env(&variable.key, &variable.value);
+        }
+        apply_windowless_child_process(&mut command);
+        let mut unrelated = command.spawn().unwrap();
+        let unrelated_handle = windows_job_game_handle(other.path());
+        let registry = ProcessRegistry::new();
+        let target = registry
+            .spawn(windows_job_test_spec(root.path(), "pipe-wrapper"))
+            .unwrap();
+        let game_handle = windows_job_game_handle(root.path());
+        windows_job_test_release_wrapper(&registry, target.id, root.path());
+        {
+            let processes = registry.processes.lock().unwrap();
+            let job = processes[&target.id].job.as_ref().unwrap();
+            let mut flags = 0;
+            assert_ne!(
+                unsafe { GetHandleInformation(job.0.as_raw_handle(), &mut flags) },
+                0
+            );
+            assert_eq!(
+                flags & HANDLE_FLAG_INHERIT,
+                0,
+                "game cannot inherit the owning job handle"
+            );
+        }
+        assert_eq!(
+            registry.list().unwrap()[0].state,
+            ManagedProcessState::Running
+        );
+        windows_job_assert_game_exit(&game_handle, false);
+        let stopped = registry.stop(target.id).unwrap();
+        assert_eq!(stopped.state, ManagedProcessState::Exited);
+        assert!(stopped.stop_requested);
+        windows_job_assert_game_exit(&game_handle, true);
+        windows_job_assert_game_exit(&unrelated_handle, false);
+        assert!(unrelated.try_wait().unwrap().is_none());
+        fs::write(other.path().join("release-game"), "").unwrap();
+        assert!(unrelated.wait().unwrap().success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_piped_grandchild_natural_exit_refreshes_fresh_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = ProcessRegistry::new();
+        let target = registry
+            .spawn(windows_job_test_spec(root.path(), "pipe-wrapper"))
+            .unwrap();
+        let game_handle = windows_job_game_handle(root.path());
+        let updates = registry.subscribe().unwrap();
+        windows_job_test_release_wrapper(&registry, target.id, root.path());
+        assert_eq!(
+            registry.list().unwrap()[0].state,
+            ManagedProcessState::Running
+        );
+        fs::write(root.path().join("release-game"), "").unwrap();
+        windows_job_assert_game_exit(&game_handle, true);
+        let exited =
+            wait_for_managed_process(&registry, target.id, 200, Duration::from_millis(25), |p| {
+                p.state == ManagedProcessState::Exited
+            });
+        assert_eq!(exited.state, ManagedProcessState::Exited);
+        assert!(!exited.stop_requested);
+        assert_eq!(exited.exit_code, Some(0));
+        let fresh = registry.list().unwrap();
+        assert!(fresh.iter().all(|p| p.state == ManagedProcessState::Exited));
+        assert!(registry.processes.lock().unwrap()[&target.id].job.is_none());
+        assert!(updates
+            .try_iter()
+            .any(|p| p.id == target.id && p.state == ManagedProcessState::Exited));
+        assert!(registry.clear_exited().unwrap().is_empty());
     }
 
     #[test]
