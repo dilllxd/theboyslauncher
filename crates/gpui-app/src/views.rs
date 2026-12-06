@@ -1298,6 +1298,9 @@ impl Desktop {
             let (i, p) = filtered[0];
             page = page.child(
                 panel()
+                    .id("store-featured")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _, w, cx| app.act(Act::StoreDetail(i), w, cx)))
                     .flex()
                     .min_h(px(366.))
                     .child(
@@ -1350,14 +1353,7 @@ impl Desktop {
                                         .map(|t| pill(t.clone())),
                                 ),
                             )
-                            .child(div().mt_2().child(self.button(
-                                "featured-details",
-                                "View pack",
-                                Act::StoreDetail(i),
-                                true,
-                                !self.busy,
-                                cx,
-                            ))),
+                            .child(div().mt_2().w(px(200.)).child(self.store_cta(i, "featured-install", cx))),
                     ),
             );
         } else {
