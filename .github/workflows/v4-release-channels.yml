@@ -7,6 +7,11 @@ on:
         description: 'SemVer, e.g. 0.2.0 or 0.3.0-dev.1'
         required: true
         type: string
+      verify_only:
+        description: 'Run native regression tests only. Never package or publish a release.'
+        required: false
+        default: false
+        type: boolean
       channel:
         description: 'Update channel'
         required: true
@@ -63,7 +68,17 @@ jobs:
         run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
       - name: Updater recovery regression tests
         run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
+      - name: Launcher UI and owned download regression tests
+        if: inputs.verify_only
+        run: cargo test --locked --profile gpui-release -p theboyslauncher-gpui --bin tbl-desktop -- --test-threads=1
+      - name: Official launcher import regression tests
+        if: inputs.verify_only
+        run: cargo test --locked --profile gpui-release -p launcher-core --lib imports::tests -- --test-threads=1
+      - name: Minecraft year version regression tests
+        if: inputs.verify_only
+        run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
       - name: Build and package unsigned installers
+        if: ${{ !inputs.verify_only }}
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -71,12 +86,14 @@ jobs:
         run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
         shell: bash
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.verify_only }}
         with:
           name: launcher-${{ matrix.os }}
           path: dist/velopack/
           if-no-files-found: error
   # Single serialized publisher prevents competing matrix jobs mutating one release.
   publish:
+    if: ${{ !inputs.verify_only }}
     needs: package
     runs-on: ubuntu-latest
     permissions:
