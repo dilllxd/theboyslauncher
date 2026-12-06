@@ -86,6 +86,7 @@ enum Modal {
 
 struct Desktop {
     root_focus: FocusHandle,
+    memory_focus: FocusHandle,
     page_scroll: ScrollHandle,
     started: std::time::Instant,
     startup_report: bool,
@@ -225,6 +226,7 @@ impl Desktop {
             cx.new(|cx| TextInput::new(preferences.catalog_url.clone(), "Catalog URL", cx));
         let mut app = Self {
             root_focus: cx.focus_handle(),
+            memory_focus: cx.focus_handle().tab_stop(true),
             page_scroll: ScrollHandle::new(),
             started,
             startup_report: args.iter().any(|a| a == "--startup-report"),

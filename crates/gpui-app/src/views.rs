@@ -653,7 +653,7 @@ impl Desktop {
         let max = 16384u32
             .max(value)
             .max(self.memory_policy.recommended_mb.unwrap_or(0));
-        let proportion = ((value.saturating_sub(1024)) as f32 / (max - 512) as f32).clamp(0., 1.);
+        let proportion = ((value.saturating_sub(512)) as f32 / (max - 512) as f32).clamp(0., 1.);
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let record = bounds.clone();
         let click = bounds.clone();
@@ -672,7 +672,7 @@ impl Desktop {
                         }
                     })
                     .id("memory-slider")
-                    .track_focus(&cx.focus_handle())
+                    .track_focus(&self.memory_focus)
                     .tab_index(0)
                     .h(px(32.))
                     .min_h(px(32.))
@@ -682,7 +682,8 @@ impl Desktop {
                     .items_center()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                        cx.listener(move |app, e: &MouseDownEvent, w, cx| {
+                            w.focus(&app.memory_focus);
                             let b = click.get();
                             if b.size.width > px(0.) {
                                 let f = ((e.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
@@ -750,7 +751,7 @@ impl Desktop {
                 div()
                     .flex()
                     .justify_between()
-                    .child(muted("1 GB"))
+                    .child(muted("0.5 GB"))
                     .child(muted(format!("{} GB", ram::gb(max)))),
             )
     }
