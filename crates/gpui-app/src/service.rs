@@ -35,6 +35,7 @@ pub enum Command {
     Login,
 }
 pub enum Message {
+    UpdateTick,
     Catalog(Vec<crate::store::Pack>, String),
     Progress(String, Option<u8>),
     AuthUrl(String),

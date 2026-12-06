@@ -1,0 +1,405 @@
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const HEALTH_SECONDS: u64 = 90;
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Transaction {
+    config: PathBuf,
+    install: PathBuf,
+    backup: PathBuf,
+    executable: PathBuf,
+    old_pid: u32,
+    directory: bool,
+}
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(from)?;
+    // Symlinks in .app frameworks must be preserved, never followed into user data.
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(from)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, to)?;
+        #[cfg(windows)]
+        {
+            if from.is_dir() {
+                std::os::windows::fs::symlink_dir(target, to)?;
+            } else {
+                std::os::windows::fs::symlink_file(target, to)?;
+            }
+        }
+    } else if meta.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        fs::set_permissions(to, meta.permissions())?;
+    } else {
+        fs::copy(from, to)?;
+    }
+    Ok(())
+}
+fn replace(from: &Path, to: &Path) -> Result<()> {
+    // Recovery happens only after both old and failed new process have stopped.
+    if to.is_dir() {
+        fs::remove_dir_all(to)?;
+    } else if to.exists() {
+        fs::remove_file(to)?;
+    }
+    copy_tree(from, to)
+}
+pub(crate) fn prepare(config: &Path, root: &Path) -> Result<PathBuf> {
+    use velopack::locator::{auto_locate_app_manifest, LocationContext};
+    let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
+    #[cfg(target_os = "linux")]
+    let install = locator.get_appimage_path();
+    #[cfg(not(target_os = "linux"))]
+    let install = if cfg!(target_os = "windows") {
+        locator.get_current_bin_dir()
+    } else {
+        locator.get_root_dir()
+    };
+    // Never invoke an updater in an admin-owned location or request elevation.
+    let parent = install.parent().context("Install has no parent")?;
+    let probe = parent.join(format!(".launcher-write-{}", uuid::Uuid::new_v4()));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .context("Install the launcher in your own account before updating")?;
+    fs::remove_file(probe)?;
+    let executable = std::env::current_exe()?;
+    // Retain the last known-good version until the next update, not an unbounded archive.
+    for entry in fs::read_dir(root)?.flatten() {
+        let dir = entry.path();
+        if dir.is_dir() && (dir.join("healthy").exists() || dir.join("cancelled").exists()) {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+    let backup = root.join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&backup)?;
+    private_dir(&backup)?;
+    ensure!(
+        !config.starts_with(&install),
+        "Config must be outside installation"
+    );
+    ensure!(
+        !backup.starts_with(&install),
+        "Recovery must be outside installation"
+    );
+    copy_tree(&install, &backup.join("app"))?;
+    copy_tree(config, &backup.join("config"))?;
+    if let Ok(channel) = fs::read(config.join("previous-channel.json")) {
+        fs::write(backup.join("config/update-channel.json"), channel)?;
+        let _ = fs::remove_file(backup.join("config/previous-channel.json"));
+    }
+    let guardian = if install.is_dir() {
+        backup.join("app").join(
+            executable
+                .strip_prefix(&install)
+                .context("Executable outside install")?,
+        )
+    } else {
+        let guardian = backup.join(if cfg!(windows) {
+            "guardian.exe"
+        } else {
+            "guardian"
+        });
+        fs::copy(&executable, &guardian)?;
+        guardian
+    };
+    let tx = Transaction {
+        config: config.into(),
+        directory: install.is_dir(),
+        install,
+        backup: backup.clone(),
+        executable,
+        old_pid: std::process::id(),
+    };
+    let path = backup.join("transaction.json");
+    fs::write(&path, serde_json::to_vec(&tx)?)?;
+    fs::write(
+        backup.join("guardian-path"),
+        guardian.to_string_lossy().as_bytes(),
+    )?;
+    Ok(path)
+}
+pub(crate) fn start_guardian(path: &Path) -> Result<()> {
+    let dir = path.parent().context("Recovery path")?;
+    let exe = fs::read_to_string(dir.join("guardian-path"))?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--launcher-update-watch")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn()?;
+    let start = Instant::now();
+    while !dir.join("watching").exists() {
+        ensure!(child.try_wait()?.is_none(), "Recovery helper stopped");
+        ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "Recovery helper did not start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+pub(crate) fn cancel(path: &Path) -> Result<()> {
+    let tx: Transaction = serde_json::from_slice(&fs::read(path)?)?;
+    replace(&tx.backup.join("config"), &tx.config)?;
+    fs::write(tx.backup.join("cancelled"), b"")?;
+    Ok(())
+}
+pub(crate) fn alive(pid: u32) -> bool {
+    // Zero/negative Unix PIDs refer to process GROUPS, never one launcher.
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        (unsafe { libc::kill(pid as libc::pid_t, 0) == 0 })
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .any(|w| w == pid.to_string())
+            })
+    }
+}
+fn stop(pid: u32) -> Result<()> {
+    ensure!(
+        pid != std::process::id(),
+        "Refusing to stop recovery helper"
+    );
+    #[cfg(unix)]
+    let status = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()?;
+    #[cfg(windows)]
+    let status = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status()?;
+    ensure!(
+        status.success() || !alive(pid),
+        "Failed update still running"
+    );
+    Ok(())
+}
+fn restore(tx: &Transaction) -> Result<()> {
+    replace(&tx.backup.join("app"), &tx.install)?;
+    replace(&tx.backup.join("config"), &tx.config)?;
+    fs::write(tx.config.join("update-notice.txt"),"That update didn't start properly, so we restored your previous launcher. Your packs and worlds are untouched.")?;
+    // Pause retries after rollback. No repeated crash/update loop.
+    fs::write(tx.config.join("update-paused"), b"")?;
+    Ok(())
+}
+fn watch(path: &Path) -> Result<()> {
+    watch_for(path, Duration::from_secs(HEALTH_SECONDS), true)
+}
+fn watch_for(path: &Path, timeout: Duration, restart: bool) -> Result<()> {
+    let tx: Transaction = serde_json::from_slice(&fs::read(path)?)?;
+    fs::write(tx.backup.join("watching"), b"")?;
+    // Do not touch live installation while the original process still runs.
+    while alive(tx.old_pid) {
+        if tx.backup.join("cancelled").exists() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        if tx.backup.join("healthy").exists() || tx.backup.join("cancelled").exists() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        // A first-start crash is detected even before the deadline.
+        if let Ok(pid) = fs::read_to_string(tx.backup.join("new-pid")) {
+            if let Ok(pid) = pid.parse::<u32>() {
+                if !alive(pid) {
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Ok(pid) = fs::read_to_string(tx.backup.join("new-pid")) {
+        if let Ok(pid) = pid.parse::<u32>() {
+            if alive(pid) {
+                stop(pid)?;
+            }
+        }
+    }
+    restore(&tx)?;
+    let mut cmd = if cfg!(target_os = "linux") {
+        Command::new(&tx.install)
+    } else {
+        Command::new(&tx.executable)
+    };
+    if restart {
+        cmd.spawn()?;
+    }
+    Ok(())
+}
+/// Handle recovery before GPUI or any other app initialization.
+/// Returns true in helper mode so the caller exits without opening a window.
+pub fn early_start() -> Result<bool> {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "--launcher-uninstall") {
+        super::uninstall::run(Path::new(args.get(2).context("Missing uninstall plan")?))?;
+        return Ok(true);
+    }
+    if args.get(1).is_some_and(|a| a == "--launcher-update-watch") {
+        watch(Path::new(
+            args.get(2).context("Missing recovery transaction")?,
+        ))?;
+        return Ok(true);
+    }
+    if args.get(1).is_some_and(|a| a == "--launcher-update-health") {
+        let tx = Path::new(args.get(2).context("Missing recovery transaction")?);
+        let dir = tx.parent().context("Invalid transaction path")?;
+        fs::write(dir.join("new-pid"), std::process::id().to_string())?;
+    }
+    Ok(false)
+}
+/// Only acknowledge after GPUI has presented a frame and remained alive for 10 seconds.
+pub fn mark_healthy() {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "--launcher-update-health") {
+        if let Some(path) = args
+            .get(2)
+            .and_then(|p| Path::new(p).parent())
+            .map(Path::to_path_buf)
+        {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(10));
+                let _ = fs::write(path.join("healthy"), b"");
+                if let Ok(bytes) = fs::read(path.join("transaction.json")) {
+                    if let Ok(tx) = serde_json::from_slice::<Transaction>(&bytes) {
+                        let _ = fs::remove_file(tx.config.join("previous-channel.json"));
+                        let _ = fs::remove_file(tx.config.join("staged-update.json"));
+                    }
+                }
+            });
+        }
+    }
+}
+pub fn take_notice(config: &Path) -> Option<String> {
+    let path = config.join("update-notice.txt");
+    let text = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(path);
+    Some(text)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (tempfile::TempDir, Transaction) {
+        let d = tempfile::tempdir().unwrap();
+        let install = d.path().join("installed");
+        let config = d.path().join("config");
+        let backup = d.path().join("backup");
+        for p in [
+            &install,
+            &config,
+            &backup.join("app"),
+            &backup.join("config"),
+        ] {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(backup.join("app/version"), b"old").unwrap();
+        fs::write(backup.join("config/settings.json"), b"old settings").unwrap();
+        fs::write(install.join("version"), b"broken").unwrap();
+        fs::write(config.join("settings.json"), b"new settings").unwrap();
+        let tx = Transaction {
+            install,
+            config,
+            backup,
+            executable: PathBuf::new(),
+            old_pid: 0,
+            directory: true,
+        };
+        (d, tx)
+    }
+    #[test]
+    fn watchdog_timeout_restores_binary_and_config() {
+        let (_d, mut tx) = fixture();
+        tx.old_pid = u32::MAX;
+        let p = tx.backup.join("transaction.json");
+        fs::write(&p, serde_json::to_vec(&tx).unwrap()).unwrap();
+        watch_for(&p, Duration::ZERO, false).unwrap();
+        assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"old");
+    }
+    #[test]
+    fn healthy_start_does_not_rollback() {
+        let (_d, mut tx) = fixture();
+        tx.old_pid = u32::MAX;
+        fs::write(tx.backup.join("healthy"), b"").unwrap();
+        let p = tx.backup.join("transaction.json");
+        fs::write(&p, serde_json::to_vec(&tx).unwrap()).unwrap();
+        watch_for(&p, Duration::ZERO, false).unwrap();
+        assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"broken");
+    }
+    #[test]
+    fn first_start_crash_restores_without_waiting_for_deadline() {
+        let (_d, mut tx) = fixture();
+        tx.old_pid = u32::MAX;
+        fs::write(tx.backup.join("new-pid"), u32::MAX.to_string()).unwrap();
+        let p = tx.backup.join("transaction.json");
+        fs::write(&p, serde_json::to_vec(&tx).unwrap()).unwrap();
+        watch_for(&p, Duration::from_secs(90), false).unwrap();
+        assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"old");
+    }
+    #[test]
+    fn crash_recovery_restores_version_and_config_not_instances() {
+        let (d, tx) = fixture();
+        let world = d.path().join("instances");
+        fs::create_dir(&world).unwrap();
+        fs::write(world.join("world"), b"precious").unwrap();
+        restore(&tx).unwrap();
+        assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"old");
+        assert_eq!(
+            fs::read(tx.config.join("settings.json")).unwrap(),
+            b"old settings"
+        );
+        assert_eq!(fs::read(world.join("world")).unwrap(), b"precious");
+        assert!(tx.config.join("update-paused").exists());
+    }
+    #[test]
+    fn failed_apply_restores_config_and_disarms_guardian() {
+        let (_d, tx) = fixture();
+        let p = tx.backup.join("transaction.json");
+        fs::write(&p, serde_json::to_vec(&tx).unwrap()).unwrap();
+        cancel(&p).unwrap();
+        assert!(tx.backup.join("cancelled").exists());
+        assert_eq!(
+            fs::read(tx.config.join("settings.json")).unwrap(),
+            b"old settings"
+        );
+    }
+}
