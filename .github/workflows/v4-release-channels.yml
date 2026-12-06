@@ -44,6 +44,18 @@ jobs:
           sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2
       - name: Install matching Velopack CLI
         run: dotnet tool install --global vpk --version 1.2.161
+      - name: Offline packaging and manifest contract tests
+        run: |
+          python -m unittest discover -s tools -p test_release_launcher.py
+          python -m unittest discover -s tools -p test_windows_manifest.py
+      - name: Parse guarded Windows upgrade helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/tools/Upgrade-Legacy.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
       - name: Build and package unsigned installers
         env:
           RELEASE_VERSION: ${{ inputs.version }}
@@ -91,3 +103,7 @@ jobs:
             if [ "$RELEASE_CHANNEL" = dev ]; then flags+=(--pre); fi
             vpk upload github --repoUrl https://github.com/dilllxd/theboyslauncher --channel "$channel" --outputDir "$dir" --tag "launcher-$RELEASE_CHANNEL" --releaseName "Launcher $RELEASE_CHANNEL" --publish --merge "${flags[@]}"
           done
+
+      - name: Upload guarded Windows upgrade helper
+        run: |
+          gh release upload "launcher-$RELEASE_CHANNEL" dist/velopack/*/Upgrade-Legacy.ps1 --repo dilllxd/theboyslauncher --clobber

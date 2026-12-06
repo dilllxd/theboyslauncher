@@ -40,10 +40,13 @@ def main():
     if stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
+    os.environ["TBL_RELEASE_VERSION"] = args.version
     run("cargo", "build", "--locked", "--profile", "gpui-release", "-p", "theboyslauncher-gpui")
     exe = "tbl-desktop.exe" if os_name == "win" else "tbl-desktop"
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     binary = target / "gpui-release" / exe
+    if os_name == "win":
+        run("python", ROOT / "tools/verify-windows-resources.py", binary)
     if os_name == "osx":
         app = stage / "TheBoysLauncher.app"
         (app / "Contents/MacOS").mkdir(parents=True)
@@ -76,6 +79,8 @@ def main():
         "--packVersion", args.version, "--packDir", stage, "--mainExe", exe,
         "--runtime", f"{os_name}-{arch}", "--channel", channel, "--outputDir", out,
         "--delta", "BestSpeed", "--icon", icon)
+    if os_name == "win":
+        shutil.copy2(ROOT / "tools/Upgrade-Legacy.ps1", out / "Upgrade-Legacy.ps1")
     # A macOS user installs this zip into ~/Applications instead of a system-wide pkg.
     # Velopack's update package still contains the .app and UpdateMac.
     if os_name == "osx":
