@@ -109,6 +109,13 @@ foreach ($root in $shortcutRoots) {
 }
 $shortcuts | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $backup 'shortcuts.json') -Encoding UTF8
 # Move instead of executing NSIS/Inno or deleting files. The app remains recoverable.
+if (@(Get-Process -Name theboyslauncher,tbl-desktop -ErrorAction SilentlyContinue).Count) {
+    throw "A launcher opened during backup. Nothing has been removed; close it and retry."
+}
+$current = Get-ItemProperty -LiteralPath $key
+if ($current.DisplayVersion -ne $entry.DisplayVersion -or $current.UninstallString -ne $entry.UninstallString) {
+    throw "Legacy registration changed during backup. Refusing cleanup."
+}
 Move-Item -LiteralPath $app -Destination (Join-Path $backup 'LegacyApp')
 Remove-Item -LiteralPath $key
 foreach ($link in $shortcuts) { Remove-Item -LiteralPath $link.Original }
