@@ -1,35 +1,33 @@
-# Desktop verification
+Desktop verification, Stone round
 
-GPUI desktop was built on Linux x86_64 using the isolated fireboy-build sandbox because the original sandbox had only about 31 MB free. No source was pushed.
+Source is on the local gpui-v2 branch. Builds and headless checks ran on Linux x86_64 in fireboy-build because the original sandbox is disk constrained. Nothing was pushed.
 
-## Measured release build
+Current checks
 
-The stripped binary is 13,944,648 bytes (13.30 MiB). Five sequential warm launches reported median first-frame callback 111.913 ms, ranging from 102.067 to 150.125 ms. This is main-entry to the first subsequent GPUI frame callback, not a cold-boot or externally measured first-pixel guarantee.
+The current desktop debug build passes. All-target desktop clippy passes with --no-deps and warnings denied. Desktop tests report 25 passed and 2 ignored. One ignored test downloads and executes a real Minecraft client and remains unrun. The other is the opt-in live packwiz metadata test, which was explicitly run separately and passed against https://modpacks.dylan.lol/winterpack-modpack/pack.toml. It resolved Minecraft 1.20.1, Forge 47.4.0, and a 581-file native download plan. This verifies live metadata/provider resolution, not a full game install or launch.
 
-Settled idle median RSS was 158,768 KiB (155.05 MiB), with median CPU 0.4% of one logical CPU. Each idle sample starts two seconds after first frame and lasts five seconds, excluding GPUI's one-second post-input presentation window. Measurements use preview mode and include no sign-in or downloads.
+The new launcher-core optional-inventory fixture test passes. It verifies that the new inventory API includes initially disabled optional client mods, excludes server-only mods, and preserves the older API's default filtering. Desktop tests cover archive mod names/icons, optional choices, required locks, path safety, incremental file ownership, memory choices and theme contrast.
 
-The environment was Xvfb with Openbox, 1280 x 800 client, Mesa 25.2.8 lavapipe software Vulkan, and no physical GPU. RSS includes the software renderer. Hardware-GPU and Windows performance have not been measured. X11 GPUI itself maintains a frame-check timer; the application has no polling or idle animations.
+Full workspace tests are not claimed green. Existing launcher-core platform-specific fixtures have Windows-native/classpath assumptions that fail on Linux; those unrelated fixtures were not rewritten. Cargo also reports a transitive proc-macro-error2 future-incompatibility notice.
 
-Linux normal dependency graph has 537 unique packages including the app, versus 176 for the TUI using the same cargo-tree method. GPUI is clearly larger than the 2.78 MB terminal build. No component toolkit, webview or browser runtime was added.
+Visual verification
 
-Raw results and the repeatable measurement script are in the tbl-gpui artifact directory as metrics.json and measure.py.
+Six native screens were captured at both 1280x800 and 1920x1080, reviewed at full size/contact-sheet size, and iterated for layout and clipping. The final set is in ~/tbl-gpui-v2/final2/1280 and /1920. The screens are home, library, library-edit, discover, pack-detail and settings. They use explicit preview mode with a labelled sample library and block production operations. The bundled store still contains only the real catalog's one WinterPack listing.
 
-## Checks performed
+Four 4-second 15 fps GIFs are in final2/gifs. Snow and boo show Play hover particles followed by the press burst. Seasonal-background shows December snowfall. Reduce-motion shows the settings toggle stopping motion. Each GIF is 960x600 and less than 600 KB. The matching MP4s are retained. Preview effect flags are test-only and never modify an installed pack.
 
-Release build, all-target desktop clippy with warnings denied, and desktop tests pass. Desktop results are 10 passed, one explicitly ignored real-Minecraft test. Shared model crate results are six passed. A transitive proc-macro-error2 dependency emits Cargo's future-incompatibility notice, not an app clippy warning.
+Stone text and muted text are tested at >=4.5:1 against all used neutral surfaces. Pack button accents normalize to >=7:1 with dark labels. Control borders meet >=3:1 against panels. This checks the palette, not a claim of a complete native accessibility audit. Keyboard traversal/focus outlines are implemented, including modal field Tab/Shift+Tab, Enter confirmation, Escape cancellation and arrow-key memory changes.
 
-Additional full launcher-core testing is NOT green on Linux. Its unchanged baseline has hard-coded Windows native-library and classpath expectations. The unfiltered run produced 327 passed, 16 failed, 23 ignored, including cascading poisoned test mutexes. For example, an old fixture splits a C:/cache path using Linux's colon classpath separator; another expects a Windows native artifact on Linux. Core source SHA256 is identical to imported tui baseline c75f08a. These unrelated fixtures were not modified, and the full workspace is not claimed to pass. Logs are included in core-tests.log and core-tests-linux.log.
+Native non-preview smoke
 
-## Native mouse and keyboard smoke checks
+A separate launch used the disposable root ~/tbl-stone-native-2. Mouse-opened Create, typed name, Tab through version and memory, and Enter produced a real profile with Minecraft 1.20.1. Editing its name and waiting for the debounce persisted Stone auto saved; Done showed the saved library. Pack version/loader were read-only. The busy test machine triggered the real low-memory warning rather than silently claiming the recommendation fit. No Microsoft sign-in or Minecraft code was executed in this smoke.
 
-Four 1280 x 800 screenshots were captured and checked for clipping or overlap. Home, Library, Find packs and Settings are in home.png, library.png, discover.png and settings.png. Those four use clearly labelled sample preview data; preview blocks all core operations.
+The live native debug process used about 199824 KiB RSS and 0.67% of one logical CPU in a three-second settled idle sample with Reduce motion enabled. This is Xvfb/Openbox/Mesa lavapipe software Vulkan, not hardware-GPU production performance, and other workers were active. The app does not run an idle animation or polling loop with motion disabled, but GPUI's platform renderer still incurs a small baseline. Zero total idle CPU is not claimed. The previous GPUI-v1 13.30 MiB release and timing figures do not describe this newer debug build; this round did not remeasure an optimized release binary.
 
-Separately, the actual desktop was run against a fresh disposable data root, without preview. Mouse-opened Create world, autofocus, Ctrl+A, typed text, Tab through all three fields and Enter created the real persisted Native smoke profile, Minecraft 1.21.8, 3072 MB. Native settings editing, keyboard traversal and mouse Save persisted DesktopPlayer, 2048 MB, and no Java override. An actual Modrinth search for Fabulously Optimized returned 24 results through the core HTTP implementation. Evidence images are native-created.png, native-settings-saved.png and native-search-done.png.
+Real versus not yet verified
 
-Confirmation overlays occlude underlying controls and block unrelated actions. New-world dialogs autofocus their first field, support Tab/Shift+Tab and Enter, and Escape cancels. Microsoft sign-in link can be reopened or copied without restarting the operation.
+Native packwiz resolution, default/optional filtering, SHA1/SHA256/SHA512/MD5/Murmur2 verification, loader selection, ownership-ledger updates, optional persistence, archive names/icons, smart-memory selection, autosave, profile creation, settings, search adapters and launch preparation use real code. No fake installation timers are substituted.
 
-## Real versus unverified
+The visible pack details/mod-name summary are an explicitly dated WinterPack manifest/index snapshot bundled for immediate display. Install/update resolves the live manifest again. Preview optional rows and library profiles are sample data, not a claim that these are all optional in the current pack. Real optional rows come from the installed metadata inventory.
 
-All production actions are wired to the shared core service, not fake timers. Only explicit --preview data is mocked. Shared integration tests exercise real profile/settings persistence and process launch/stop with a controlled fake-Java executable.
-
-Microsoft account sign-in, live CurseForge search, a full pack installation and an actual Minecraft launch from this new desktop have not been end-to-end verified. The previous TUI smoke test is not relabelled as desktop verification. Native Windows/macOS and hardware Vulkan testing remain outstanding.
+Microsoft browser sign-in, a full live modpack install, optional toggle through the real graphical app after such an install, live CurseForge, native Windows/macOS, and an actual Minecraft launch from this desktop remain unverified end to end. Remote catalog art downloads, a store version picker, account removal and launcher auto-updating are not implemented. The UI's update note says so.
