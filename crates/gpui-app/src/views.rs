@@ -107,18 +107,22 @@ impl Desktop {
     }
     fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
         div()
-            .flex_shrink_0()
+            .w_full()
             .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_1()
             .child(
                 div()
                     .text_xs()
+                    .whitespace_nowrap()
                     .text_color(rgb(MUTED))
                     .child(label.to_owned()),
             )
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(value.into()))
+            .child(
+                div()
+                    .mt_1()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(value.into()),
+            )
     }
     fn play_button(
         &self,
@@ -527,14 +531,13 @@ impl Desktop {
                     .child(pill("Installed")))
                 .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Change its version, loader and mods in Edit pack.".into())))
                 .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
-                    .child(self.metric("Minecraft",p.game_version.clone()))
-                    .child(self.metric("Mod loader",model::loader(&p.loader)))
-                    .child(self.metric("Memory",format!("{} GB · Auto",ram::gb(choice.heap)))))
+                    .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
+                    .child(self.metric("Mod loader",model::loader(&p.loader)).flex_1())
+                    .child(self.metric("Memory",format!("{} GB · Auto",ram::gb(choice.heap))).flex_1()))
                 .child(div().flex().items_center().gap_3().relative()
                     .child(self.play_button("library-play",self.selected,cx))
                     .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy,cx))
                     .child(self.button("library-folder","Open folder",Act::OpenFolder,false,!self.busy,cx))
-                    .child(div().flex_1())
                     .child(self.button("library-more","More",Act::MoreActions,false,!self.busy,cx))
                     .when(self.more_actions,|d|d.child(panel().absolute().right_0().top(px(52.)).w(px(232.)).p_2().shadow_lg().occlude()
                         .flex().flex_col().gap_1()
@@ -602,6 +605,8 @@ impl Desktop {
         let click = bounds.clone();
         let drag = bounds.clone();
         div()
+            .w_full()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_1()
@@ -616,6 +621,8 @@ impl Desktop {
                     .track_focus(&cx.focus_handle())
                     .tab_index(0)
                     .h(px(32.))
+                    .min_h(px(32.))
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -898,7 +905,7 @@ impl Desktop {
                                 "mods-add",
                                 "Add mod",
                                 Act::PickMod,
-                                true,
+                                false,
                                 !self.busy,
                                 cx,
                             )),
@@ -1105,12 +1112,12 @@ impl Desktop {
             page = page.child(grid);
         }
         page.child(div().mt_7().flex().gap_8()
-            .child(div().flex_1().pt_5().border_t_1().border_color(rgb(EDGE))
+            .child(div().flex_1().min_w_0().pt_5().border_t_1().border_color(rgb(EDGE))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Made for this launcher"))
-                .child(div().mt_2().child(muted("One-click setup, the right Java and mod loader, and memory that fits your PC."))))
-            .child(div().flex_1().pt_5().border_t_1().border_color(rgb(EDGE))
+                .child(div().mt_2().w_full().child(muted("One-click setup, the right Java and mod loader, and memory that fits your PC.").w_full())))
+            .child(div().flex_1().min_w_0().pt_5().border_t_1().border_color(rgb(EDGE))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Your worlds stay yours"))
-                .child(div().mt_2().child(muted("Pack updates keep your saves and personal files. Edit any installed pack from your library.")))))
+                .child(div().mt_2().w_full().child(muted("Pack updates keep your saves and personal files. Edit any installed pack from your library.").w_full()))))
             .child(div().mt_6().flex().items_center().gap_4()
                 .child(div().flex_1().text_xs().text_color(rgb(MUTED)).child(format!("{} · More stores are optional in Settings.",self.catalog_status)))
                 .child(self.button("catalog-reload","Reload catalog",Act::Refresh,false,!self.busy,cx).h(px(34.)).text_xs()))
@@ -1138,8 +1145,6 @@ impl Desktop {
             .child(
                 div()
                     .h(px(296.))
-                    .min_h(px(296.))
-                    .max_h(px(296.))
                     .min_h(px(296.))
                     .max_h(px(296.))
                     .rounded_lg()
@@ -1176,7 +1181,7 @@ impl Desktop {
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("From the catalog"),
+                            .child("Earlier release notes"),
                     )
                     .child(
                         div()
@@ -1479,7 +1484,7 @@ impl Desktop {
                 .child(self.button("settings-save","Save settings",Act::Save,true,!self.busy,cx)))
             .child(account)
             .child(div().mt_8().flex().gap_8().items_start()
-                .child(panel().flex_1().p_7().flex().flex_col().gap_6()
+                .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game defaults"))
                     .child(field("Name for offline play",&self.fields[0]))
                     .child(field("Default memory (MB) · personal packs",&self.fields[1]))
@@ -1490,16 +1495,16 @@ impl Desktop {
                         .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(data))
                         .child(self.button("settings-data","Open launcher folder",Act::OpenData,false,true,cx))
                         .child(muted("Set THEBOYS_LAUNCHER_ROOT_DIR before opening the launcher to use a different folder."))))
-                .child(panel().flex_1().p_7().flex().flex_col().gap_6()
+                .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Your Discover page"))
                     .child(muted("TheBoys Store is always first. Add other stores only if you want them."))
                     .child(field("TheBoys Store catalog",&self.catalog_field))
                     .child(div().flex().items_center().justify_between().child(div().child("Modrinth")).child(self.button("toggle-modrinth",if self.preferences.modrinth{"On"}else{"Off"},Act::ToggleSource(true),self.preferences.modrinth,!self.busy,cx)))
                     .child(div().flex().items_center().justify_between().child(div().child("CurseForge")).child(self.button("toggle-cf",if self.preferences.curseforge{"On"}else{"Off"},Act::ToggleSource(false),self.preferences.curseforge,!self.busy,cx)))
-                    .child(muted("CurseForge needs CURSEFORGE_API_KEY. Provider toggles save immediately."))
+                    .child(muted("CurseForge needs CURSEFORGE_API_KEY. Provider toggles save immediately.").w_full())
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
-                        .child(muted("Development build · install launcher updates manually. Pack updates are available in your library.")).child(self.button("settings-quit","Close launcher",Act::Quit,false,true,cx)))))
+                        .child(muted("Development build · install launcher updates manually. Pack updates are available in your library.")))))
     }
     fn move_page_scroll(&self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let max = f32::from(self.page_scroll.max_offset().height);
@@ -1613,6 +1618,15 @@ impl Desktop {
                 .child(div().px_3().child(nav))
                 .child(div().flex_1())
                 .child(
+                    div().px_3().mb_3().child(
+                        self.button("app-quit", "Close launcher", Act::Quit, false, true, cx)
+                            .w_full()
+                            .justify_start()
+                            .text_xs()
+                            .h(px(34.)),
+                    ),
+                )
+                .child(
                     div()
                         .px_5()
                         .py_5()
@@ -1725,11 +1739,7 @@ impl Desktop {
                         div()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child(if self.preview {
-                                "LOCAL PREVIEW"
-                            } else {
-                                "NATIVE DESKTOP"
-                            }),
+                            .child(if self.preview { "Preview" } else { "Ready" }),
                     ),
             )
             .child(
@@ -1744,7 +1754,6 @@ impl Desktop {
                         div().w_full().flex().justify_center().child(
                             div()
                                 .w_full()
-                                .min_w_0()
                                 .min_w_0()
                                 .max_w(px(layout.max_width))
                                 .flex_shrink_0()
