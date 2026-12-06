@@ -34,14 +34,15 @@ fn pill(text: impl Into<SharedString>) -> Div {
         .px_3()
         .py_1()
         .rounded_full()
-        .bg(rgb(SELECT))
+        .bg(rgb(0x30392f))
         .text_xs()
-        .text_color(rgb(LIME))
+        .text_color(rgb(0xb5c5b5))
         .child(text.into())
 }
 fn field(label: &str, input: &Entity<TextInput>) -> Div {
     div()
-        .flex_1()
+        .w_full()
+        .flex_shrink_0()
         .min_w_0()
         .flex()
         .flex_col()
@@ -52,23 +53,33 @@ fn field(label: &str, input: &Entity<TextInput>) -> Div {
 
 impl Desktop {
     fn art(&self, _index: usize, id: Option<&str>) -> AnyElement {
-        if let Some(path) = id.and_then(|id| self.icons.get(id)) {
-            return img(path.clone())
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element();
-        }
-        match id {
-            Some("winterpack") => img(self.illustrations[0].clone())
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            Some("dylans-modpack") => img(self.illustrations[1].clone())
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            _ => div()
-                .size_full()
+        let image = if let Some(path) = id.and_then(|id| self.icons.get(id)) {
+            Some(img(path.clone()))
+        } else {
+            match id {
+                Some("winterpack") => Some(img(self.illustrations[0].clone())),
+                Some("dylans-modpack") => Some(img(self.illustrations[1].clone())),
+                _ => None,
+            }
+        };
+        let container = div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .overflow_hidden();
+        if let Some(image) = image {
+            container
+                .child(
+                    image
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .into_any_element()
+        } else {
+            container
                 .bg(rgb(0x26382d))
                 .flex()
                 .items_center()
@@ -80,11 +91,13 @@ impl Desktop {
                         "M"
                     },
                 ))
-                .into_any_element(),
+                .into_any_element()
         }
     }
     fn page_heading(&self, _label: &str, heading: &str, description: &str) -> Div {
         div()
+            .flex_1()
+            .min_w_0()
             .mb_7()
             .flex()
             .flex_col()
@@ -94,7 +107,7 @@ impl Desktop {
     }
     fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
         div()
-            .flex_1()
+            .flex_shrink_0()
             .min_w_0()
             .flex()
             .flex_col()
@@ -180,7 +193,9 @@ impl Desktop {
                         .flex_col()
                         .child(
                             div()
-                                .h(px(226.))
+                                .h(px(200.))
+                                .min_h(px(200.))
+                                .max_h(px(200.))
                                 .flex_shrink_0()
                                 .overflow_hidden()
                                 .child(self.art(*i, Some(&p.id))),
@@ -505,7 +520,7 @@ impl Desktop {
         );
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
         let mut detail=unclipped_panel().flex_1().min_w_0().flex().flex_col()
-            .child(div().h(px(268.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
+            .child(div().h(px(240.)).min_h(px(240.)).max_h(px(240.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
             .child(div().p_6().flex().flex_col().gap_5()
                 .child(div().flex().items_center().gap_3()
                     .child(div().flex_1().min_w_0().child(title(p.name.clone())))
@@ -1123,6 +1138,10 @@ impl Desktop {
             .child(
                 div()
                     .h(px(296.))
+                    .min_h(px(296.))
+                    .max_h(px(296.))
+                    .min_h(px(296.))
+                    .max_h(px(296.))
                     .rounded_lg()
                     .overflow_hidden()
                     .child(self.art(i, Some(&p.entry.id))),
@@ -1177,7 +1196,7 @@ impl Desktop {
                 .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(format!("Inside the pack · {} mods",mods.len())))
                 .child(muted("A preview from the pack index. Your installed mod list is editable in the library."))
                 .child(names)
-                .child(div().text_xs().text_color(rgb(MUTED)).child("Pack metadata snapshot · 6 December 2026. Current files are checked when installing.")));
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Pack index snapshot · 6 Dec 2026. Latest files are checked at install.")));
         }
         let mut aside = panel()
             .w(px(300.))
@@ -1725,11 +1744,13 @@ impl Desktop {
                         div().w_full().flex().justify_center().child(
                             div()
                                 .w_full()
+                                .min_w_0()
+                                .min_w_0()
                                 .max_w(px(layout.max_width))
                                 .flex_shrink_0()
                                 .pt_8()
                                 .pb_12()
-                                .child(content),
+                                .child(content.w_full().min_w_0()),
                         ),
                     ),
             )

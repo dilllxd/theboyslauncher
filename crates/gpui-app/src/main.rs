@@ -786,6 +786,7 @@ impl Desktop {
                 }
             }))
             .focus(|d| d.border_color(rgb(LIME)))
+            .flex_shrink_0()
             .h(px(44.))
             .px_5()
             .flex()

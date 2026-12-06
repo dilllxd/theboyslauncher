@@ -201,6 +201,14 @@ pub fn sample_hits() -> Vec<DiscoverModpackSearchResult> {
     .collect()
 }
 
+pub fn last_played(value: Option<&str>) -> String {
+    match value.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
+        Some(date) => format!("Last played {}", date.format("%b %-d")),
+        None if value.is_some() => "Played before".into(),
+        None => "Not played yet".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,13 +257,5 @@ mod tests {
         assert_eq!(Page::from_name("discover"), Page::Discover);
         assert_eq!(Page::from_name("friends"), Page::Home);
         assert_eq!(Page::ALL.len(), 4);
-    }
-}
-
-pub fn last_played(value: Option<&str>) -> String {
-    match value.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
-        Some(date) => format!("Last played {}", date.format("%b %-d")),
-        None if value.is_some() => "Played before".into(),
-        None => "Not played yet".into(),
     }
 }
