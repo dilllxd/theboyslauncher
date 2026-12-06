@@ -58,6 +58,7 @@ jobs:
           if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
       - name: Build and package unsigned installers
         env:
+          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
         run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
