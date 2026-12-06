@@ -27,7 +27,22 @@ struct PreparationRecipe {
         crate::ram::Policy,
         Vec<crate::mod_options::Mod>,
     )>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discovery_origin: Option<(String, String)>,
     pending: bool,
+}
+
+fn collect_discovery_origins(
+    profiles: &[ProfileSummary],
+    mut read_recipe: impl FnMut(&str) -> Result<Option<PreparationRecipe>>,
+) -> std::collections::HashMap<String, (String, String)> {
+    profiles
+        .iter()
+        .filter_map(|profile| {
+            let recipe = read_recipe(&profile.id).ok().flatten()?;
+            Some((profile.id.clone(), recipe.discovery_origin?))
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -82,6 +97,7 @@ pub enum Message {
     Progress(String, Option<u8>),
     AuthUrl(String),
     Snapshot(Vec<ProfileSummary>, LauncherSettings, Option<String>),
+    DiscoveryOrigins(std::collections::HashMap<String, (String, String)>),
     Search(Vec<DiscoverModpackSearchResult>),
     Accounts(Vec<crate::account_switcher::AccountView>),
     Done(Result<String, String>),
@@ -632,6 +648,7 @@ impl Service {
                 loader: plan.source.loader_version.clone(),
                 files: None,
                 store: None,
+                discovery_origin: None,
                 pending: true,
             },
         )?;
@@ -694,6 +711,7 @@ impl Service {
                 loader: resolved.loader_version,
                 files: Some(resolved.files),
                 store: Some((pack, resolved.policy, resolved.mods)),
+                discovery_origin: None,
                 pending: true,
             },
         )?;
@@ -806,6 +824,7 @@ impl Service {
                     loader: initial_loader,
                     files: None,
                     store: None,
+                    discovery_origin: None,
                     pending: true,
                 });
                 recipe.pending = true;
@@ -840,6 +859,7 @@ impl Service {
             loader: loader.map(str::to_owned),
             files: None,
             store: None,
+            discovery_origin: None,
             pending: true,
         }));
         if let Some(r) = &mut recipe {
@@ -907,13 +927,17 @@ impl Service {
         Ok(())
     }
     fn snapshot(&self) -> Result<()> {
+        // Rebuild the complete identity map, including an empty map, to clear deleted packs.
+        let profiles = core::load_profiles()?;
+        let origins = collect_discovery_origins(&profiles, |id| self.load_recipe(id));
         // Never forward stored sessions or tokens to the UI.
         self.send(Message::Snapshot(
-            core::load_profiles()?,
+            profiles.clone(),
             core::load_settings()?,
             core::load_minecraft_session()?.map(|s| s.session.username),
         ))?;
-        let pending = core::load_profiles()?
+        self.send(Message::DiscoveryOrigins(origins))?;
+        let pending = profiles
             .into_iter()
             .filter(|p| self.preparations.existing(&p.id).is_none())
             .filter_map(|p| match self.load_recipe(&p.id) {
@@ -1196,10 +1220,20 @@ impl Service {
         let _archive_guard = PendingArchive(archive.clone());
         self.phase(0, 10, "Downloading pack archive");
         self.downloads(&download).await?;
-        self.install_archive(&archive, &hit.title).await?;
+        self.install_archive(
+            &archive,
+            &hit.title,
+            Some((hit.provider.clone(), hit.project_id.clone())),
+        )
+        .await?;
         Ok(())
     }
-    async fn install_archive(&self, archive: &std::path::Path, title: &str) -> Result<()> {
+    async fn install_archive(
+        &self,
+        archive: &std::path::Path,
+        title: &str,
+        discovery_origin: Option<(String, String)>,
+    ) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
         self.phase(10, 20, "Extracting pack files");
         // Validate the planned ID before extracting anything. Never overwrite an existing instance.
@@ -1229,6 +1263,7 @@ impl Service {
                 loader,
                 files: Some(files),
                 store: None,
+                discovery_origin,
                 pending: true,
             },
         )?;
@@ -1387,6 +1422,70 @@ fn compatible_platform(platform: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn origin_recipe(origin: Option<(&str, &str)>) -> PreparationRecipe {
+        PreparationRecipe {
+            loader: None,
+            files: None,
+            store: None,
+            pending: false,
+            discovery_origin: origin.map(|(provider, project)| (provider.into(), project.into())),
+        }
+    }
+    #[test]
+    fn legacy_preparation_receipts_have_no_discovery_origin() {
+        let legacy =
+            serde_json::json!({"loader": null, "files": null, "store": null, "pending": false});
+        let receipt: PreparationRecipe = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(receipt.discovery_origin.is_none());
+        assert_eq!(serde_json::to_value(receipt).unwrap(), legacy);
+    }
+    #[test]
+    fn discovery_identity_uses_provider_and_project_not_titles_or_versions() {
+        let profiles = vec![
+            Service::pending_profile("first".into(), "Same title".into()),
+            Service::pending_profile("second".into(), "Same title".into()),
+            Service::pending_profile("third".into(), "Same title".into()),
+        ];
+        let origins = collect_discovery_origins(&profiles, |id| {
+            Ok(Some(origin_recipe(Some(if id == "first" {
+                ("modrinth", "123")
+            } else if id == "second" {
+                ("curseforge", "123")
+            } else {
+                ("modrinth", "456")
+            }))))
+        });
+        assert_eq!(origins["first"], ("modrinth".into(), "123".into()));
+        assert_ne!(origins["first"], origins["second"]);
+        assert_ne!(origins["first"], origins["third"]);
+        let bytes = serde_json::to_vec(&origin_recipe(Some(("modrinth", "123")))).unwrap();
+        let receipt: PreparationRecipe = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(receipt.discovery_origin.as_ref(), Some(&origins["first"]));
+    }
+    #[test]
+    fn discovery_origin_survives_rename_and_omits_missing_or_damaged_receipts() {
+        let mut profiles = vec![
+            Service::pending_profile("stable-id".into(), "Old title".into()),
+            Service::pending_profile("legacy".into(), "Old title".into()),
+            Service::pending_profile("missing".into(), "Old title".into()),
+            Service::pending_profile("damaged".into(), "Old title".into()),
+        ];
+        let lookup = |id: &str| -> Result<Option<PreparationRecipe>> {
+            match id {
+                "stable-id" => Ok(Some(origin_recipe(Some(("modrinth", "exact-project"))))),
+                "legacy" => Ok(Some(origin_recipe(None))),
+                "missing" => Ok(None),
+                _ => anyhow::bail!("fixture unreadable receipt"),
+            }
+        };
+        let original = collect_discovery_origins(&profiles, lookup);
+        profiles[0].name = "Renamed locally".into();
+        assert_eq!(collect_discovery_origins(&profiles, lookup), original);
+        assert_eq!(original.len(), 1);
+        profiles.remove(0);
+        assert!(collect_discovery_origins(&profiles, lookup).is_empty());
+        assert!(collect_discovery_origins(&[], |_| panic!("no orphan receipt reads")).is_empty());
+    }
     #[test]
     fn phase_percentages_are_monotonic_and_never_ready_early() {
         let mut progress = PreparationProgress::default();
@@ -1631,6 +1730,7 @@ mod tests {
             loader: Some("fixture-loader-pin".into()),
             files: None,
             store: None,
+            discovery_origin: None,
             pending: true,
         };
         s.save_recipe(&fixture.id, &recipe).unwrap();
@@ -1960,7 +2060,7 @@ mod tests {
         zip.finish()?;
         let (tx, _rx) = std::sync::mpsc::sync_channel(128);
         let service = Service::new(tx);
-        service.install_archive(&archive, title).await?;
+        service.install_archive(&archive, title, None).await?;
         let mut p = core::load_profiles()?
             .into_iter()
             .find(|p| p.name == title)
