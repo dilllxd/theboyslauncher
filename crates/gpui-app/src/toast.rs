@@ -148,6 +148,9 @@ impl super::Desktop {
             stack = stack.child(
                 div()
                     .id(("toast", id as usize))
+                    // Block underlying controls only within this visible toast,
+                    // not the empty area around the notification stack.
+                    .occlude()
                     .w(px(420.))
                     .max_w(px(420.))
                     .p_4()
