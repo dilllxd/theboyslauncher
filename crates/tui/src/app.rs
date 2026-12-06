@@ -464,8 +464,13 @@ impl App {
                     self.modal = Some(Modal::New {
                         fields: [
                             Input::new("New world"),
-                            Input::new("1.21.8"),
-                            Input::new("4096"),
+                            Input::new(
+                                self.profiles
+                                    .get(self.selected)
+                                    .map(|p| p.game_version.clone())
+                                    .unwrap_or_default(),
+                            ),
+                            Input::new(self.settings.max_memory_mb.to_string()),
                         ],
                         field: 0,
                     });

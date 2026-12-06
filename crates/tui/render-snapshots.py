@@ -11,6 +11,8 @@ normal = ImageFont.truetype(str(font_dir / "DejaVuSansMono.ttf"), 16)
 bold = ImageFont.truetype(str(font_dir / "DejaVuSansMono-Bold.ttf"), 16)
 for source in sorted(root.glob("*.json")):
     frame = json.loads(source.read_text())
+    if not isinstance(frame, dict) or not {"width", "height", "cells"}.issubset(frame):
+        continue
     width, height = frame["width"], frame["height"]
     image = Image.new("RGB", (width * 10 + 32, height * 22 + 32), (14, 18, 20))
     draw = ImageDraw.Draw(image)

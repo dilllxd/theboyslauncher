@@ -845,7 +845,7 @@ fn modal(f: &mut Frame, a: &mut App, screen: Rect) {
             text(f, Rect::new(inner.x, inner.y + 14, inner.width, 1), "Tab changes field. Enter creates. Esc cancels.", MUTED);
         }
         Modal::Install(hit) => {
-            text(f, inner, format!("INSTALL PACK\n\n{}\n\nThis downloads the pack, game files and Java if needed.\nExisting instances are never overwritten.", clean(&hit.title)), TEXT);
+            text(f, inner, format!("INSTALL PACK\n\n{}\n\nThis downloads the pack, game files and Java if needed.\nExisting instances are never overwritten.\n\nMod loaders run third-party code. Install trusted packs.", clean(&hit.title)), TEXT);
         }
         Modal::Help => text(f, inner,
             "THEBOYSLAUNCHER / FIELD GUIDE\n\n1..5 / Tab       Change workspace\nj k / arrows     Select a row\np / Enter        Play selected instance\nr                Prepare / repair selected instance\nx                Stop selected game\nn                New vanilla instance\n/                Focus Discover search\nm / c            Modrinth / CurseForge\ni                Install selected pack (confirmation)\ne / s            Edit / save settings\nl / o            Microsoft login / open sign-in link\nf                Refresh friends (Friends tab)\nR                Refresh library\nq / Ctrl-C       Quit (confirms active work)\n\nMouse clicks select, buttons act, wheel scrolls.\nDouble-click an instance to play.\nHold Shift to select/copy terminal text.", TEXT),

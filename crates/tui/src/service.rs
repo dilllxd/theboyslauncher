@@ -401,7 +401,7 @@ impl Service {
                     let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                     continue;
                 };
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 46\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\nYou can return to TheBoysLauncher terminal now.\n").await;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 48\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\nYou can return to TheBoysLauncher terminal now.\n").await;
                 let tokens = core::exchange_microsoft_authorization_code(plan).await?;
                 core::authenticate_and_save_minecraft_session(&tokens).await?;
                 return Ok::<(), anyhow::Error>(());
@@ -569,7 +569,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn real_core_create_settings_and_refresh_round_trip_isolated() {
+    async fn real_core_create_settings_launch_stop_and_refresh_isolated() {
         let root = tempfile::tempdir().unwrap();
         let old = std::env::var_os("THEBOYS_LAUNCHER_ROOT_DIR");
         std::env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", root.path());
@@ -595,6 +595,68 @@ mod tests {
         assert!(rx
             .try_iter()
             .any(|m| matches!(m,Message::Snapshot(_,s,_) if s.offline_username=="TerminalPlayer")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let java = root.path().join("fixture-java");
+            std::fs::write(&java, "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo 'openjdk version \"21.0.1\"' >&2; exit 0; fi\nexec sleep 60\n").unwrap();
+            std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut settings = core::load_settings().unwrap();
+            settings.java_runtime_override_path = Some(java.to_string_lossy().into_owned());
+            core::save_settings(&settings).unwrap();
+            let dirs = core::prepare_launcher_directories().unwrap();
+            let cache = PathBuf::from(&dirs.cache_dir);
+            for dir in ["versions/1.21.8", "assets/indexes", "natives/1.21.8"] {
+                std::fs::create_dir_all(cache.join(dir)).unwrap();
+            }
+            let metadata = serde_json::json!({
+                "id":"1.21.8","type":"release","mainClass":"net.minecraft.client.main.Main",
+                "assetIndex":{"id":"tui-smoke","sha1":"0000000000000000000000000000000000000000","size":2,"url":"https://example.invalid/assets.json"},
+                "downloads":{"client":{"url":"https://example.invalid/client.jar","sha1":"0000000000000000000000000000000000000000","size":1}},
+                "libraries":[],
+                "arguments":{"game":["--username","${auth_player_name}","--assetsDir","${assets_root}","--assetIndex","${assets_index_name}"],
+                "jvm":["-cp","${classpath}","-Djava.library.path=${natives_directory}"]}
+            });
+            std::fs::write(
+                cache.join("versions/1.21.8/1.21.8.json"),
+                serde_json::to_vec(&metadata).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(cache.join("versions/1.21.8/client.jar"), b"fixture").unwrap();
+            std::fs::write(cache.join("assets/indexes/tui-smoke.json"), b"{}").unwrap();
+            let profile = core::load_profiles()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.name == "TUI isolated test")
+                .unwrap();
+            std::fs::create_dir_all(
+                PathBuf::from(&dirs.data_dir)
+                    .join("profiles")
+                    .join(&profile.id),
+            )
+            .unwrap();
+            let plan = core::build_offline_launch_plan(&profile.id, &settings, &dirs).unwrap();
+            core::build_process_command_spec(&plan).unwrap();
+            s.play(&profile).await.unwrap();
+            assert!(
+                s.ensure_stopped(&profile).is_err(),
+                "duplicate play must be rejected"
+            );
+            assert!(core::load_profiles()
+                .unwrap()
+                .iter()
+                .find(|p| p.id == profile.id)
+                .unwrap()
+                .last_played
+                .is_some());
+            s.stop_all();
+            assert!(s
+                .processes
+                .list()
+                .unwrap()
+                .iter()
+                .all(|p| p.state != ManagedProcessState::Running));
+        }
         match old {
             Some(v) => std::env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", v),
             None => std::env::remove_var("THEBOYS_LAUNCHER_ROOT_DIR"),

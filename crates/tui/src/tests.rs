@@ -197,10 +197,7 @@ fn unicode_editing_and_control_filtering() {
     input.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
     assert!(input.text.is_empty());
     assert_eq!(input.cursor, 0);
-    assert_eq!(
-        crate::app::clean("hi\u{1b}\n\u{202e}bad"),
-        "hi[bad".replace('[', "")
-    );
+    assert_eq!(crate::app::clean("hi\u{1b}\n\u{202e}bad"), "hibad");
 }
 #[test]
 fn paste_targets_search_modal_and_settings_and_is_bounded() {
