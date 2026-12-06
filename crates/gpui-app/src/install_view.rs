@@ -8,10 +8,12 @@ impl Desktop {
     pub fn begin_install(&mut self, profile: &ProfileSummary, cx: &mut Context<Self>) {
         self.install_foreground = Some(profile.id.clone());
         self.page = Page::Library;
-        self.preparations.insert(
-            profile.id.clone(),
-            ("Preparing installation".into(), Some(0), true),
-        );
+        if !self.preparations.get(&profile.id).is_some_and(|(_, _, active)| *active) {
+            self.preparations.insert(
+                profile.id.clone(),
+                ("Preparing installation".into(), Some(0), true),
+            );
+        }
         let service = self.service.clone();
         let profile = profile.clone();
         self.runtime.spawn(async move {
@@ -69,7 +71,7 @@ impl Desktop {
                         .border_1()
                         .border_color(rgb(EDGE))
                         .cursor_pointer()
-                        .child("Cancel installation")
+                        .child("Cancel download")
                         .on_click(cx.listener(move |app, _, _, cx| {
                             let service = app.service.clone();
                             let id = cancel_id.clone();
@@ -89,7 +91,7 @@ impl Desktop {
                         .border_1()
                         .border_color(rgb(EDGE))
                         .cursor_pointer()
-                        .child("Retry installation")
+                        .child("Retry download")
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned()
                             {
@@ -102,7 +104,7 @@ impl Desktop {
                 div().w(px(560.)).p_7().rounded_xl().bg(rgb(PANEL)).border_1().border_color(rgb(EDGE))
                     .flex().flex_col().gap_5()
                     .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD)
-                        .child(if active { format!("Installing {name}") } else if ready { format!("{name} is ready") } else { "Installation paused".into() }))
+                        .child(if active { format!("Preparing {name}") } else if ready { format!("{name} is ready") } else { "Installation paused".into() }))
                     .child(div().text_color(rgb(MUTED)).child(text))
                     .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).child(format!("{}%", percent.unwrap_or(0))))
                     .child(div().h(px(6.)).w_full().rounded_full().bg(rgb(EDGE))

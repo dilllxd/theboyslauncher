@@ -257,7 +257,11 @@ pub async fn apply(
     drop(cleanup);
     Ok(kept)
 }
-pub async fn apply_optional_download(root: &Path, item: &DownloadItem) -> Result<()> {
+pub async fn apply_optional_download_with_progress(
+    root: &Path,
+    item: &DownloadItem,
+    mut note: impl FnMut(String, Option<u8>) -> Result<()>,
+) -> Result<()> {
     let destination = Path::new(&item.destination);
     let relative = destination.strip_prefix(root)?;
     child(root, relative)?;
@@ -275,7 +279,7 @@ pub async fn apply_optional_download(root: &Path, item: &DownloadItem) -> Result
             version_id: "optional".into(),
             items: vec![copy.clone()],
         },
-        |_| Ok(()),
+        |event| note(event.message, event.progress_percent),
     )
     .await?;
     ensure!(!destination.exists(), "Mod changed while downloading");

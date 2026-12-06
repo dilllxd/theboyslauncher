@@ -557,12 +557,23 @@ impl Desktop {
                     self.preparations.entry(id).or_insert(("Installation incomplete. Retry to finish.".into(), None, false));
                 }
             }
+            Message::PreparationStarted(id) => {
+                self.preparations.insert(id.clone(), ("Preparing pack".into(), Some(0), true));
+                if self.install_foreground.as_ref().is_none_or(|current|
+                    !self.preparations.get(current).is_some_and(|(_, _, active)| *active)) {
+                    self.install_foreground = Some(id);
+                    self.page = Page::Library;
+                }
+            }
             Message::InstallQueued(profile) => {
                 let id = profile.id.clone();
                 self.pending_installs.insert(id.clone(), profile.clone());
                 if !self.profiles.iter().any(|p| p.id == id) { self.profiles.push(profile); }
                 self.preparations.insert(id.clone(), ("Reading pack information".into(), Some(0), true));
-                self.install_foreground = Some(id);
+                if self.install_foreground.as_ref().is_none_or(|current|
+                    !self.preparations.get(current).is_some_and(|(_, _, active)| *active)) {
+                    self.install_foreground = Some(id);
+                }
                 self.page = Page::Library;
                 self.import = None;
                 self.modal = None;
@@ -590,6 +601,8 @@ impl Desktop {
                     let name = self.profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str()).unwrap_or("Pack");
                     self.install_toast = Some(format!("{name}. {}", model::clean(&text)));
                 }
+                let previous = self.preparations.get(&id).and_then(|(_, percent, _)| *percent);
+                let percent = percent.or(previous);
                 self.preparations.insert(id, (model::clean(&text), percent, active));
             }
             Message::Progress(text, percent) => {

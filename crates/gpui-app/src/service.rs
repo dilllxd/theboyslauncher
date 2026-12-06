@@ -35,6 +35,7 @@ enum InstallSource {
     Store(crate::store::Pack, bool),
     Provider(DiscoverModpackSearchResult),
     Import(core::imports::FullImportPlan),
+    OptionalMod(ProfileSummary, String),
 }
 
 pub enum Command {
@@ -70,6 +71,7 @@ pub enum Message {
     UpdateTick,
     GameTick,
     LogShared(Result<String, String>),
+    PreparationStarted(String),
     Preparation(String, String, Option<u8>, bool),
     PendingPreparations(Vec<String>),
     InstallQueued(ProfileSummary),
@@ -84,6 +86,38 @@ pub enum Message {
     Accounts(Vec<crate::account_switcher::AccountView>),
     Done(Result<String, String>),
 }
+// Fractions describe preparation phases, not bytes across unrelated manifests.
+// Only the owned worker may publish 100, after all phases and persistence succeed.
+struct PreparationProgress {
+    start: u8,
+    end: u8,
+    percent: u8,
+}
+impl Default for PreparationProgress {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            end: 10,
+            percent: 0,
+        }
+    }
+}
+impl PreparationProgress {
+    fn phase(&mut self, start: u8, end: u8) {
+        self.start = start.min(99);
+        self.end = end.clamp(self.start, 99);
+        self.percent = self.percent.max(self.start);
+    }
+    fn report(&mut self, percent: Option<u8>) -> u8 {
+        if let Some(percent) = percent {
+            let scaled =
+                self.start as u16 + (self.end - self.start) as u16 * percent.min(100) as u16 / 100;
+            self.percent = self.percent.max(scaled as u8).min(99);
+        }
+        self.percent
+    }
+}
+
 #[derive(Clone)]
 pub struct Service {
     pub processes: Arc<core::ProcessRegistry>,
@@ -97,6 +131,7 @@ pub struct Service {
     launch_lock: Arc<tokio::sync::Mutex<()>>,
     install_sources: Arc<std::sync::Mutex<std::collections::HashMap<String, InstallSource>>>,
     progress_profile: Option<String>,
+    progress_state: Arc<std::sync::Mutex<PreparationProgress>>,
     cancelled: Arc<AtomicBool>,
 }
 impl Service {
@@ -113,6 +148,7 @@ impl Service {
             launch_lock: Arc::new(tokio::sync::Mutex::new(())),
             install_sources: Default::default(),
             progress_profile: None,
+            progress_state: Default::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -126,6 +162,12 @@ impl Service {
             if self.cancelled.load(Ordering::SeqCst) {
                 return;
             }
+            let percent = Some(
+                self.progress_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .report(percent),
+            );
             if self
                 .tx
                 .try_send(Message::Preparation(id.clone(), text, percent, true))
@@ -138,6 +180,13 @@ impl Service {
         if self.tx.try_send(Message::Progress(text, percent)).is_ok() {
             self.wake.notify_one();
         }
+    }
+    fn phase(&self, start: u8, end: u8, text: &str) {
+        self.progress_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .phase(start, end);
+        self.note(text, None);
     }
     fn send(&self, message: Message) -> Result<()> {
         self.tx.send(message)?;
@@ -255,12 +304,12 @@ impl Service {
                     .find(|p| p.id == id)
                     .context("Pack not found")?;
                 self.ensure_mutable(&p)?;
-                let root = crate::library::profile_root(&id)?;
-                if !crate::mod_options::toggle(&root, &name).await? {
-                    crate::library::toggle(&id, &name)?;
-                }
-                self.send(Message::ModsChanged(id))?;
-                Ok("Mods changed".into())
+                ensure!(
+                    !self.load_recipe(&id)?.is_some_and(|recipe| recipe.pending),
+                    "Finish preparing this pack before changing its mods"
+                );
+                self.queue_install(p.clone(), InstallSource::OptionalMod(p, name))?;
+                Ok("Preparing mod change".into())
             }
             Command::ModAdd(id, path) => {
                 let p = core::load_profiles()?
@@ -377,7 +426,7 @@ impl Service {
                 let p = core::create_profile(request)?;
                 self.start_preparation(&p, None);
                 self.snapshot()?;
-                Ok(format!("Created {}. Preparing in the background.", p.name))
+                Ok(format!("Created {}. Preparing to play.", p.name))
             }
             Command::Settings(settings) => {
                 core::save_settings(&settings)?;
@@ -470,6 +519,29 @@ impl Service {
                     InstallSource::Import(plan) => {
                         service.import_one(plan).await?;
                     }
+                    InstallSource::OptionalMod(profile, name) => {
+                        service.phase(0, 99, "Preparing mod change");
+                        let root = crate::library::profile_root(&profile.id)?;
+                        if !crate::mod_options::toggle_with_progress(
+                            &root,
+                            &name,
+                            |text, percent| {
+                                ensure!(
+                                    !service.cancelled.load(Ordering::SeqCst)
+                                        && !service.stopping.load(Ordering::SeqCst),
+                                    "Download cancelled"
+                                );
+                                service.note(text, percent);
+                                Ok(())
+                            },
+                        )
+                        .await?
+                        {
+                            crate::library::toggle(&profile.id, &name)?;
+                        }
+                        service.send(Message::ModsChanged(profile.id.clone()))?;
+                        service.register_install(&profile)?;
+                    }
                 }
                 Ok(())
             },
@@ -518,12 +590,13 @@ impl Service {
             InstallSource::Store(pack, _) => Self::pending_profile(id.into(), pack.name()),
             InstallSource::Provider(hit) => Self::pending_profile(id.into(), hit.title.clone()),
             InstallSource::Import(plan) => plan.profile.clone(),
+            InstallSource::OptionalMod(profile, _) => profile.clone(),
         };
         self.queue_install(profile, source)
     }
     async fn import_one(&self, plan: core::imports::FullImportPlan) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
-        self.note("Copying pack files", Some(0));
+        self.phase(0, 20, "Copying pack files");
         let mut reported: Option<(String, u8, std::time::Instant)> = None;
         let report = core::imports::execute_import_with_progress(&plan, &dirs, |step, percent| {
             ensure!(
@@ -568,7 +641,7 @@ impl Service {
         self.prepare_recipe(&report.profile, None).await
     }
     async fn install_store(&self, pack: crate::store::Pack, update: bool) -> Result<String> {
-        self.note("Reading pack information", Some(0));
+        self.phase(0, 10, "Reading pack information");
         let dirs = core::prepare_launcher_directories()?;
         let mut resolved = crate::packwiz::resolve(&pack, &dirs).await?;
         ensure!(
@@ -631,7 +704,7 @@ impl Service {
         self.register_install(&resolved.profile)?;
         self.prepare_recipe(&resolved.profile, None).await?;
         self.snapshot()?;
-        Ok(format!("{pack_name} is preparing in the background"))
+        Ok(format!("{pack_name} is ready"))
     }
     fn start_job<F, Fut>(&self, p: &ProfileSummary, work: F) -> Arc<preparation::Job>
     where
@@ -655,7 +728,8 @@ impl Service {
         if let Some(job) = self.preparations.existing(&p.id).filter(|j| j.active()) {
             return job;
         }
-        let initialized = setup();
+        let initialized =
+            setup().and_then(|()| self.send(Message::PreparationStarted(p.id.clone())));
         let mut service = self.clone();
         service.cancelled = Arc::new(AtomicBool::new(false));
         self.cancellation
@@ -663,6 +737,7 @@ impl Service {
             .unwrap_or_else(|e| e.into_inner())
             .insert(p.id.clone(), service.cancelled.clone());
         service.progress_profile = Some(p.id.clone());
+        service.progress_state = Default::default();
         let id = p.id.clone();
         self.preparations.start(&p.id, move || async move {
             use futures_util::FutureExt;
@@ -772,6 +847,7 @@ impl Service {
             self.save_recipe(&p.id, r)?;
         }
         let pin = recipe.as_ref().and_then(|r| r.loader.as_deref()).or(loader);
+        self.phase(20, 40, "Preparing pack files");
         if let Some(r) = &recipe {
             if r.store.is_none() {
                 if let Some(files) = &r.files {
@@ -787,7 +863,7 @@ impl Service {
         if let Some(r) = &mut recipe {
             if let Some((pack, policy, mods)) = &mut r.store {
                 let root = crate::library::profile_root(&p.id)?;
-                self.note("Updating pack files", None);
+                self.phase(90, 99, "Updating pack files");
                 let kept = crate::packwiz::apply(
                     &root,
                     r.files.as_ref().context("Missing pack download plan")?,
@@ -942,13 +1018,14 @@ impl Service {
             "Launcher is closing"
         );
         let dirs = core::prepare_launcher_directories()?;
+        self.phase(40, 55, "Checking Java runtime");
         self.java(p, &dirs).await?;
-        self.note("Preparing Minecraft", None);
+        self.phase(55, 75, "Preparing Minecraft");
         let vanilla = core::build_vanilla_download_plan(Some(&p.game_version), &dirs).await?;
         self.downloads(&vanilla).await?;
         core::extract_native_libraries_from_download_plan(&vanilla)?;
         if p.loader != ModLoader::Vanilla {
-            self.note("Preparing mod loader", None);
+            self.phase(75, 82, "Preparing mod loader");
             let loader = core::build_modloader_download_plan_for_profile_with_loader_version(
                 p,
                 loader_version,
@@ -959,8 +1036,10 @@ impl Service {
             if let Some(deps) =
                 core::build_modloader_dependency_download_plan_for_profile(p, &dirs)?
             {
+                self.phase(82, 87, "Downloading mod loader files");
                 self.downloads(&deps).await?;
             }
+            self.phase(87, 90, "Finishing mod loader setup");
             core::execute_modloader_installer_processors_for_profile_with_event_callback(
                 p,
                 &core::load_settings()?,
@@ -1115,13 +1194,14 @@ impl Service {
             bail!("Only Modrinth and CurseForge installs are supported in the TUI");
         };
         let _archive_guard = PendingArchive(archive.clone());
+        self.phase(0, 10, "Downloading pack archive");
         self.downloads(&download).await?;
         self.install_archive(&archive, &hit.title).await?;
         Ok(())
     }
     async fn install_archive(&self, archive: &std::path::Path, title: &str) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
-        self.note("Extracting pack files", Some(0));
+        self.phase(10, 20, "Extracting pack files");
         // Validate the planned ID before extracting anything. Never overwrite an existing instance.
         let mut reservation;
         let (p, loader, files) = if core::modpack_archive_contains_modrinth_index(archive)? {
@@ -1308,6 +1388,112 @@ fn compatible_platform(platform: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn phase_percentages_are_monotonic_and_never_ready_early() {
+        let mut progress = PreparationProgress::default();
+        assert_eq!(progress.report(None), 0);
+        for (start, end) in [
+            (0, 10),
+            (10, 20),
+            (20, 40),
+            (40, 55),
+            (55, 75),
+            (75, 82),
+            (82, 87),
+            (87, 90),
+            (90, 99),
+        ] {
+            let before = progress.percent;
+            progress.phase(start, end);
+            let mut previous = before;
+            for raw in [
+                Some(0),
+                Some(50),
+                None,
+                Some(15),
+                Some(100),
+                Some(255),
+                None,
+            ] {
+                let current = progress.report(raw);
+                assert!(current >= previous && current < 100);
+                previous = current;
+            }
+            assert_eq!(previous, end);
+        }
+    }
+    #[tokio::test]
+    async fn every_preparation_path_uses_one_foreground_owned_progress_stream() {
+        for path in [
+            "new-pack",
+            "pack-update",
+            "import",
+            "java-runtime",
+            "loader",
+            "launch-repair",
+            "optional-mod",
+        ] {
+            let (tx, rx) = std::sync::mpsc::sync_channel(128);
+            let service = Service::new(tx);
+            let profile = Service::pending_profile(path.into(), path.into());
+            let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
+            let first = service.start_job(&profile, move |worker| async move {
+                worker.phase(0, 20, "Reading source");
+                worker.note("Source complete", Some(100));
+                worker.phase(20, 40, "Copying or downloading pack files");
+                worker.note("Files", Some(50));
+                worker.note("Next artifact", Some(0));
+                worker.phase(40, 55, "Java runtime");
+                worker.note("Runtime", Some(100));
+                worker.phase(55, 75, "Minecraft");
+                worker.note("Minecraft", Some(100));
+                worker.phase(75, 90, "Loader");
+                worker.note("Loader", Some(100));
+                worker.phase(90, 99, "Finalizing pack");
+                worker.note("Pack files", Some(100));
+                let _ = gate_rx.await;
+                Ok(())
+            });
+            let joined = service.start_job(&profile, |_| async {
+                panic!("duplicate download");
+            });
+            assert!(Arc::ptr_eq(&first, &joined));
+            assert!(
+                matches!(rx.try_recv().unwrap(), Message::PreparationStarted(id) if id == path)
+            );
+            tokio::task::yield_now().await;
+            let mut previous = 0;
+            let mut count = 0;
+            for message in rx.try_iter() {
+                if let Message::Preparation(id, _, Some(percent), active) = message {
+                    assert_eq!(id, path);
+                    assert!(active && percent < 100 && percent >= previous);
+                    previous = percent;
+                    count += 1;
+                }
+            }
+            assert!(count > 0);
+            assert_eq!(previous, 99);
+            assert!(first.active());
+            gate_tx.send(()).unwrap();
+            first.wait().await.unwrap();
+            assert!(rx.try_iter().any(|message| matches!(message,
+                Message::Preparation(id, text, Some(100), false) if id == path && text == "Ready to play")));
+            let retry = service.start_job(&profile, |worker| async move {
+                worker.note("Retry starts from zero", Some(0));
+                anyhow::bail!("fixture failure")
+            });
+            retry.wait().await.unwrap_err();
+            let messages = rx.try_iter().collect::<Vec<_>>();
+            assert!(matches!(&messages[0], Message::PreparationStarted(id) if id == path));
+            assert!(messages
+                .iter()
+                .any(|message| matches!(message, Message::Preparation(_, _, Some(0), true))));
+            assert!(!messages
+                .iter()
+                .any(|message| matches!(message, Message::Preparation(_, _, Some(100), _))));
+        }
+    }
+    #[test]
     fn platform_filter_never_downloads_windows_java_on_unix() {
         assert!(!compatible_platform("not-real-x64"));
         if cfg!(not(windows)) {
@@ -1467,14 +1653,16 @@ mod tests {
         assert!(s.preparations.existing(&fixture.id).is_some());
         s.snapshot().unwrap();
         let messages: Vec<_> = rx.try_iter().collect();
-        assert!(messages.iter().any(|m| matches!(m, Message::PendingPreparations(_))));
-        assert!(!messages.iter().any(
-            |m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&fixture.id))
-        ));
+        assert!(messages
+            .iter()
+            .any(|m| matches!(m, Message::PendingPreparations(_))));
+        assert!(!messages
+            .iter()
+            .any(|m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&fixture.id))));
         restarted.snapshot().unwrap();
-        assert!(fresh_rx.try_iter().any(
-            |m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&fixture.id))
-        ));
+        assert!(fresh_rx
+            .try_iter()
+            .any(|m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&fixture.id))));
         let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let gate = Arc::new(tokio::sync::Notify::new());
         let g = gate.clone();
@@ -1496,7 +1684,7 @@ mod tests {
         retried.wait().await.unwrap();
         assert!(rx
             .try_iter()
-            .any(|m| matches!(m, Message::Preparation(_, _, Some(42), true))));
+            .any(|m| matches!(m, Message::Preparation(_, _, Some(4), true))));
         // Exercise the SAME source job through metadata/archive/download gates. The
         // staged directory is owned, originals stay untouched, and retry joins cleanup.
         for stage in [
@@ -1546,7 +1734,14 @@ mod tests {
         }
         // Real loopback HTTP bodies stall halfway through, then cancel and retry.
         // No external services, real modpacks, account data or game processes are used.
-        for kind in ["archive", "pack-files"] {
+        for (kind, download_kind) in [
+            ("archive", DownloadKind::PackFile),
+            ("pack-files", DownloadKind::PackFile),
+            ("java-runtime", DownloadKind::JavaRuntimeArchive),
+            ("minecraft", DownloadKind::ClientJar),
+            ("loader", DownloadKind::ModLoaderInstaller),
+            ("loader-dependency", DownloadKind::Library),
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let (body_tx, body_rx) = tokio::sync::oneshot::channel();
@@ -1581,7 +1776,7 @@ mod tests {
                 version_id: "fixture".into(),
                 items: vec![DownloadItem {
                     id: "fixture".into(),
-                    kind: DownloadKind::PackFile,
+                    kind: download_kind,
                     url: format!("http://{address}/fixture"),
                     destination: destination.to_string_lossy().into_owned(),
                     size: Some(8),

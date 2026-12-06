@@ -61,7 +61,15 @@ pub fn from_resolved(root: &Path, mods: Vec<launcher_core::PackwizClientMod>) ->
         })
         .collect()
 }
+#[cfg(test)]
 pub async fn toggle(root: &Path, name: &str) -> Result<bool> {
+    toggle_with_progress(root, name, |_, _| Ok(())).await
+}
+pub async fn toggle_with_progress(
+    root: &Path,
+    name: &str,
+    note: impl FnMut(String, Option<u8>) -> Result<()>,
+) -> Result<bool> {
     let filename = name.trim_end_matches(".disabled");
     let mut mods = load(root)?;
     let Some(index) = mods.iter().position(|m| {
@@ -98,7 +106,7 @@ pub async fn toggle(root: &Path, name: &str) -> Result<bool> {
                     || item.murmur2.is_some(),
                 "Optional mod is missing a verification hash"
             );
-            crate::packwiz::apply_optional_download(root, &item).await?;
+            crate::packwiz::apply_optional_download_with_progress(root, &item, note).await?;
             downloaded = true;
         }
         m.enabled = true;
@@ -117,6 +125,94 @@ pub async fn toggle(root: &Path, name: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn optional_download_reports_progress_cancels_cleans_and_retries() {
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let bytes = b"fixture optional mod";
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).await.unwrap();
+                    request.push(byte[0]);
+                }
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                stream.write_all(header.as_bytes()).await.unwrap();
+                stream.write_all(bytes).await.unwrap();
+            }
+        });
+        let destination = root.path().join("mods/extra.jar");
+        let item = DownloadItem {
+            id: "extra".into(),
+            kind: DownloadKind::PackFile,
+            url: format!("http://{address}/extra.jar"),
+            destination: destination.to_string_lossy().into_owned(),
+            size: Some(bytes.len() as u64),
+            sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+            sha1: None,
+            sha512: None,
+            md5: None,
+            murmur2: None,
+        };
+        save(
+            root.path(),
+            &[Mod {
+                name: "Extra".into(),
+                relative: "mods/extra.jar".into(),
+                optional: true,
+                default: false,
+                enabled: false,
+                download: item,
+            }],
+        )
+        .unwrap();
+        std::fs::write(root.path().join("options.txt"), b"personal settings").unwrap();
+        let mut events = Vec::new();
+        let cancelled = toggle_with_progress(root.path(), "extra.jar", |_, percent| {
+            events.push(percent);
+            anyhow::ensure!(!percent.is_some_and(|p| p >= 85), "fixture cancellation");
+            Ok(())
+        })
+        .await;
+        assert!(cancelled.is_err());
+        assert!(!destination.exists());
+        assert!(!load(root.path()).unwrap()[0].enabled);
+        assert!(events.iter().any(Option::is_some));
+        assert!(!std::fs::read_dir(root.path()).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".optional-")));
+        events.clear();
+        assert!(
+            toggle_with_progress(root.path(), "extra.jar", |_, percent| {
+                events.push(percent);
+                Ok(())
+            })
+            .await
+            .unwrap()
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+        assert!(load(root.path()).unwrap()[0].enabled);
+        assert!(events.contains(&Some(100)));
+        assert_eq!(
+            std::fs::read(root.path().join("options.txt")).unwrap(),
+            b"personal settings"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
     #[tokio::test]
     async fn choices_survive_jar_renames_and_required_mods_are_locked() {
         let root = tempfile::tempdir().unwrap();
