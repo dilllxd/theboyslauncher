@@ -7,13 +7,43 @@ ART = ROOT / "crates/gpui-app/assets/logo"
 def run(*args):
     subprocess.run(args, check=True)
 
+def validate_b(rows):
+    # Enclosed empty components are the two counters, not the right-side notch.
+    width, height = len(rows[0]), len(rows)
+    assert all(len(row) == width and row.startswith("11") for row in rows)
+    unseen = {(x,y) for y,row in enumerate(rows) for x,bit in enumerate(row) if bit == "0"}
+    holes = []
+    while unseen:
+        pending = [unseen.pop()]
+        component = set(pending)
+        while pending:
+            x,y = pending.pop()
+            for point in [(x-1,y),(x+1,y),(x,y-1),(x,y+1)]:
+                if point in unseen:
+                    unseen.remove(point)
+                    component.add(point)
+                    pending.append(point)
+        if any(x in (0,width-1) or y in (0,height-1) for x,y in component):
+            continue
+        holes.append(component)
+    assert len(holes) == 2
+    for hole in holes:
+        xs,ys = zip(*hole)
+        assert max(xs)-min(xs) == max(ys)-min(ys) == 1
+        assert len(hole) == 4
+    assert rows[3][-1] == "0"  # The waist remains notched on the right.
+    assert sum(row.count("1") for row in rows[:4]) < sum(row.count("1") for row in rows[4:])
+
 def generate():
     # Each cell is drawn by hand. No fonts, raster contours, or embedded images.
     glyphs = [
         ["111111", "111111", "001100", "001100", "001100", "001100", "001100", "001100"],
-        ["111110", "110011", "110011", "111110", "110011", "110011", "110011", "111110"],
+        ["111110", "110011", "110011", "111110", "110011", "110011", "111111", "111110"],
         ["110000", "110000", "110000", "110000", "110000", "110000", "111111", "111111"],
     ]
+    # B has two square 2x2 counters, a flat spine and a one-cell waist notch.
+    # The lower bowl has an extra solid base row, so it is slightly larger.
+    validate_b(glyphs[1])
     palette = ["#f5f5f4", "#e7e5e4", "#d6d3d1", "#c9c6c2", "#b8b5b1", "#a8a5a1", "#96938f"]
     cells = [(4 + (g*7+x)*2, 16+y*2, y, x, g)
              for g, glyph in enumerate(glyphs) for y, row in enumerate(glyph)
@@ -33,10 +63,11 @@ def generate():
     # Narrow counters are opened and the surface has fewer shades for tiny icons.
     small = [
         ["1111","0110","0110","0110","0110","0110","0110","0110"],
-        ["1110","1101","1101","1110","1101","1101","1101","1110"],
+        ["11110","11001","11001","11110","11001","11001","11111","11110"],
         ["110","110","110","110","110","110","111","111"]
     ]
-    cells = [(1+g*5+x, 4+y, y) for g,glyph in enumerate(small)
+    validate_b(small[1])
+    cells = [([1,6,12][g]+x, 4+y, y) for g,glyph in enumerate(small)
              for y,row in enumerate(glyph) for x,bit in enumerate(row) if bit=="1"]
     svg = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">',
            '<title>TheBoysLauncher small stone block mark</title>',
