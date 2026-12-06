@@ -27,6 +27,7 @@ enum Act {
     Search,
     Login,
     Browser,
+    CopyAuth,
     Play,
     Prepare,
     Stop,
@@ -48,6 +49,9 @@ enum Modal {
 }
 
 struct Desktop {
+    started: std::time::Instant,
+    startup_report: bool,
+    first_frame_queued: bool,
     page: Page,
     profiles: Vec<ProfileSummary>,
     hits: Vec<DiscoverModpackSearchResult>,
@@ -72,7 +76,11 @@ struct Desktop {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 impl Desktop {
-    fn new(runtime: Arc<tokio::runtime::Runtime>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        runtime: Arc<tokio::runtime::Runtime>,
+        started: std::time::Instant,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = std::sync::mpsc::sync_channel(128);
         let (ui_tx, ui_rx) = async_channel::bounded(128);
         std::thread::spawn(move || {
@@ -111,6 +119,9 @@ impl Desktop {
             .map(|w| Page::from_name(&w[1]))
             .unwrap_or(Page::Home);
         let mut app = Self {
+            started,
+            startup_report: args.iter().any(|a| a == "--startup-report"),
+            first_frame_queued: false,
             page,
             profiles: vec![],
             hits: vec![],
@@ -251,6 +262,13 @@ impl Desktop {
                 }
             }
             Act::Browser => self.open_browser(),
+            Act::CopyAuth => {
+                if let Some(url) = &self.auth_url {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    self.status =
+                        "Sign-in link copied. Open it in a browser on this computer.".into();
+                }
+            }
             Act::Refresh => self.dispatch(Command::Refresh, cx),
             Act::Play | Act::Prepare => {
                 if let Some(p) = self.profiles.get(self.selected).cloned() {
@@ -378,6 +396,8 @@ impl Desktop {
     ) -> Stateful<Div> {
         div()
             .id(id)
+            .tab_index(0)
+            .focus(|d| d.border_color(rgb(LIME)))
             .h(px(44.))
             .px_5()
             .flex()
@@ -775,7 +795,7 @@ impl Desktop {
                     .child(self.button("settings-login", if self.auth_url.is_some() {"Open sign-in"} else {"Sign in with Microsoft"}, Act::Login, false, !self.busy || self.auth_url.is_some(), cx)))))
             .child(div().mt_6().flex().gap_3()
                 .child(self.button("save", "Save changes", Act::Save, true, !self.busy, cx))
-                .child(div().flex().items_center().text_color(rgb(MUTED)).text_size(px(12.)).child("Stored locally. No telemetry.")))
+                .child(div().flex().items_center().text_color(rgb(MUTED)).text_size(px(12.)).child("Stored locally on this computer.")))
     }
     fn modal_view(&self, cx: &Context<Self>) -> Div {
         let modal = self.modal.unwrap();
@@ -856,7 +876,18 @@ impl Desktop {
     }
 }
 impl Render for Desktop {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.startup_report && !self.first_frame_queued {
+            self.first_frame_queued = true;
+            let started = self.started;
+            window.on_next_frame(move |_, _| {
+                eprintln!(
+                    "TBL_FIRST_FRAME_MS={:.3}",
+                    started.elapsed().as_secs_f64() * 1000.
+                )
+            });
+            window.request_animation_frame();
+        }
         let mut nav = div().flex().flex_col().gap_2().flex_1();
         for (i, page) in Page::ALL.into_iter().enumerate() {
             nav = nav.child(
@@ -886,7 +917,16 @@ impl Render for Desktop {
             Page::Discover => self.discover(cx),
             Page::Settings => self.settings_page(cx),
         };
-        div().relative().size_full().flex().flex_col().bg(rgb(BG)).text_color(rgb(TEXT)).text_size(px(14.)).font_family("DejaVu Sans")
+        div().relative().size_full()
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "tab" => { if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); } cx.stop_propagation(); }
+                    "escape" => { app.act(Act::Close, window, cx); }
+                    "enter" if app.modal == Some(Modal::New) => app.act(Act::Create, window, cx),
+                    "enter" if app.page == Page::Discover && app.modal.is_none() => app.act(Act::Search, window, cx),
+                    _ => {}
+                }
+            })).flex().flex_col().bg(rgb(BG)).text_color(rgb(TEXT)).text_size(px(14.)).font_family("DejaVu Sans")
             .child(div().h(px(68.)).px_6().flex().items_center().justify_between().border_b_1().border_color(rgb(EDGE))
                 .child(div().flex().gap_2().font_weight(FontWeight::BOLD).text_size(px(15.))
                     .child(div().text_color(rgb(LIME)).child("THE BOYS")).child("LAUNCHER"))
@@ -908,11 +948,12 @@ impl Render for Desktop {
             .when(self.auth_url.is_some(), |d|d.child(div().absolute().bottom(px(64.)).left(px(240.)).right(px(28.)).p_4().bg(rgb(PANEL)).border_1().border_color(rgb(LIME)).flex().flex_col().gap_2()
                 .child("Finish signing in in your browser. If it didn't open, copy this link on this computer.")
                 .child(div().text_size(px(11.)).text_color(rgb(LIME)).child(self.auth_url.clone().unwrap_or_default()))
-                .child(self.button("browser-retry","Open browser",Act::Browser,false,true,cx))))
+                .child(div().flex().gap_3().child(self.button("browser-retry","Open browser",Act::Browser,false,true,cx)).child(self.button("copy-auth","Copy sign-in link",Act::CopyAuth,false,true,cx)))))
             .when(self.modal.is_some(), |d|d.child(self.modal_view(cx)))
     }
 }
 fn main() {
+    let started = std::time::Instant::now();
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -940,7 +981,7 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                let view = cx.new(|cx| Desktop::new(runtime, cx));
+                let view = cx.new(|cx| Desktop::new(runtime, started, cx));
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |app, cx| {

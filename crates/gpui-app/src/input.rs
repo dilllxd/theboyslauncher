@@ -619,7 +619,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: content.into(),
             placeholder: placeholder.to_owned().into(),
             selected_range: 0..0,
