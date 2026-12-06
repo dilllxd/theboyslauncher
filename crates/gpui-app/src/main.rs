@@ -462,6 +462,13 @@ impl Desktop {
         if app.editing {
             app.load_editor(cx);
         }
+        // Visual acceptance fixture only. Never create sample notifications in
+        // an installed user's session or perform network / filesystem work.
+        if preview && args.iter().any(|arg| arg == "--preview-toast") {
+            app.show_toast("Could not sign in. Try again.".into(), true, cx);
+            app.show_toast("WinterPack. Ready to play".into(), false, cx);
+            app.show_toast("A longer notification checks wrapping without covering the launcher controls. Hover pauses its remaining time, and Close dismisses it.".into(), false, cx);
+        }
         app
     }
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
