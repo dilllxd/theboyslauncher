@@ -47,6 +47,7 @@ enum Act {
     Category(String),
     Version(usize),
     OpenData,
+    MoreActions,
 
     Select(usize),
     Provider(usize),
@@ -113,6 +114,8 @@ struct Desktop {
     icons: std::collections::HashMap<String, std::path::PathBuf>,
     store_pending: Option<(store::Pack, bool)>,
 
+    more_actions: bool,
+    library_search: Entity<TextInput>,
     search: Entity<TextInput>,
     fields: [Entity<TextInput>; 3],
     new_fields: [Entity<TextInput>; 3],
@@ -227,17 +230,19 @@ impl Desktop {
             catalog_field,
             illustrations: [
                 Arc::new(Image::from_bytes(
-                    ImageFormat::Svg,
-                    include_bytes!("../assets/winter.svg").to_vec(),
+                    ImageFormat::Jpeg,
+                    include_bytes!("../assets/winter.jpg").to_vec(),
                 )),
                 Arc::new(Image::from_bytes(
-                    ImageFormat::Svg,
-                    include_bytes!("../assets/forest.svg").to_vec(),
+                    ImageFormat::Jpeg,
+                    include_bytes!("../assets/dylan.jpg").to_vec(),
                 )),
             ],
             icons: std::collections::HashMap::new(),
             store_pending: None,
 
+            more_actions: false,
+            library_search: cx.new(|cx| TextInput::new("", "Find a pack…", cx)),
             search: cx.new(|cx| TextInput::new("", "Search for a modpack", cx)),
             fields,
             new_fields,
@@ -246,6 +251,9 @@ impl Desktop {
             runtime,
             task: None,
         };
+        cx.observe(&app.search, |_, _, cx| cx.notify()).detach();
+        cx.observe(&app.library_search, |_, _, cx| cx.notify())
+            .detach();
         if preview {
             app.profiles = model::sample_profiles();
             app.hits = model::sample_hits();
@@ -397,6 +405,9 @@ impl Desktop {
         }
 
         self.error = false;
+        if !matches!(action, Act::MoreActions) {
+            self.more_actions = false;
+        }
         if matches!(
             action,
             Act::Page(_) | Act::Back | Act::StoreDetail(_) | Act::OpenProfile(_) | Act::EditProfile
@@ -404,6 +415,7 @@ impl Desktop {
             self.page_scroll.set_offset(point(px(0.), px(0.)));
         }
         match action {
+            Act::MoreActions => self.more_actions = !self.more_actions,
             Act::Page(page) => {
                 self.page = page;
                 self.selected = 0;

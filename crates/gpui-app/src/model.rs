@@ -132,13 +132,18 @@ pub fn sample_profiles() -> Vec<ProfileSummary> {
         ("Creative sandbox", "1.21.8", ModLoader::Vanilla),
     ]
     .into_iter()
-    .map(|(name, version, loader)| ProfileSummary {
+    .enumerate()
+    .map(|(i, (name, version, loader))| ProfileSummary {
         id: name.to_lowercase().replace(' ', "-"),
         name: name.into(),
         loader,
         game_version: version.into(),
         installed_pack_version: None,
-        last_played: None,
+        last_played: match i {
+            0 => Some("2026-12-05T21:45:00Z".into()),
+            1 => Some("2026-12-03T20:10:00Z".into()),
+            _ => None,
+        },
         memory_mb: 4096,
         jvm_args: vec![],
         resolution: None,
@@ -244,5 +249,13 @@ mod tests {
         assert_eq!(Page::from_name("discover"), Page::Discover);
         assert_eq!(Page::from_name("friends"), Page::Home);
         assert_eq!(Page::ALL.len(), 4);
+    }
+}
+
+pub fn last_played(value: Option<&str>) -> String {
+    match value.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
+        Some(date) => format!("Last played {}", date.format("%b %-d")),
+        None if value.is_some() => "Played before".into(),
+        None => "Not played yet".into(),
     }
 }

@@ -7,16 +7,9 @@ fn muted(text: impl Into<SharedString>) -> Div {
         .text_color(rgb(MUTED))
         .child(text.into())
 }
-fn eyebrow(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(LIME))
-        .child(text.into())
-}
 fn title(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(38.))
+        .text_size(px(34.))
         .line_height(relative(1.15))
         .font_weight(FontWeight::BOLD)
         .child(text.into())
@@ -29,6 +22,12 @@ fn panel() -> Div {
         .rounded_xl()
         .flex_shrink_0()
         .overflow_hidden()
+}
+fn unclipped_panel() -> Div {
+    let mut d = panel();
+    d.style().overflow.x = Some(Overflow::Visible);
+    d.style().overflow.y = Some(Overflow::Visible);
+    d
 }
 fn pill(text: impl Into<SharedString>) -> Div {
     div()
@@ -52,36 +51,72 @@ fn field(label: &str, input: &Entity<TextInput>) -> Div {
 }
 
 impl Desktop {
-    fn art(&self, index: usize, id: Option<&str>) -> AnyElement {
+    fn art(&self, _index: usize, id: Option<&str>) -> AnyElement {
         if let Some(path) = id.and_then(|id| self.icons.get(id)) {
-            img(path.clone())
-                .absolute()
+            return img(path.clone())
                 .size_full()
                 .object_fit(ObjectFit::Cover)
-                .into_any_element()
-        } else {
-            img(self.illustrations[index % 2].clone())
-                .absolute()
+                .into_any_element();
+        }
+        match id {
+            Some("winterpack") => img(self.illustrations[0].clone())
                 .size_full()
                 .object_fit(ObjectFit::Cover)
-                .into_any_element()
+                .into_any_element(),
+            Some("dylans-modpack") => img(self.illustrations[1].clone())
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            _ => div()
+                .size_full()
+                .bg(rgb(0x26382d))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().text_size(px(28.)).text_color(rgb(0xadc7a8)).child(
+                    if id.is_some_and(|id| id.contains("creative")) {
+                        "C"
+                    } else {
+                        "M"
+                    },
+                ))
+                .into_any_element(),
         }
     }
-    fn page_heading(&self, kicker: &str, heading: &str, sub: &str) -> Div {
+    fn page_heading(&self, _label: &str, heading: &str, description: &str) -> Div {
         div()
+            .mb_7()
             .flex()
             .flex_col()
             .gap_2()
-            .mb_9()
-            .child(eyebrow(kicker.to_owned()))
             .child(title(heading.to_owned()))
-            .child(muted(sub.to_owned()))
+            .child(muted(description.to_owned()))
     }
-    fn play_button(&self, id: &str, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(label.to_owned()),
+            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(value.into()))
+    }
+    fn play_button(
+        &self,
+        id: impl Into<SharedString>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         // Set the selected pack before invoking Play. One click, no detail-page detour.
         let enabled = !self.busy;
         div()
-            .id(SharedString::from(id.to_owned()))
+            .id(id.into())
             .track_focus(&cx.focus_handle())
             .tab_index(0)
             .px_5()
@@ -108,144 +143,221 @@ impl Desktop {
             .child("Play")
     }
     fn home_v2(&self, cx: &mut Context<Self>) -> Div {
-        let mut page = div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .child(self.page_heading(
-                "YOUR NEXT ADVENTURE",
-                "Pick up where you left off.",
-                "Your worlds, your people. One click away.",
-            ));
-        if self.profiles.is_empty() {
-            return page.child(panel().h(px(340.)).flex()
-                .child(div().w(relative(0.5)).p_8().flex().flex_col().gap_8().justify_center()
-                    .child(eyebrow("A FRESH START")).child(title("A world worth getting lost in."))
-                    .child(muted("Find a pack in TheBoys Store, or make a new world of your own."))
-                    .child(self.button("home-store","Explore our packs",Act::Page(Page::Discover),true,true,cx)))
-                .child(div().flex_1().overflow_hidden().child(self.art(0,None))))
-                .child(div().mt_8().child(self.button("first-new","Create a personal pack",Act::New,false,!self.busy,cx)));
+        let played: Vec<_> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.last_played.is_some())
+            .take(2)
+            .collect();
+        let unplayed: Vec<_> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.last_played.is_none())
+            .take(4)
+            .collect();
+        let mut page = div().flex_shrink_0().flex().flex_col().child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .child(self.page_heading(
+                    "",
+                    "Pick up where you left off.",
+                    "Your worlds, ready when you are.",
+                ))
+                .child(self.button("home-new", "Create a pack", Act::New, false, !self.busy, cx)),
+        );
+        let mut recent = div().flex().gap_6();
+        for (i, p) in &played {
+            recent =
+                recent.child(
+                    panel()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(226.))
+                                .flex_shrink_0()
+                                .overflow_hidden()
+                                .child(self.art(*i, Some(&p.id))),
+                        )
+                        .child(
+                            div()
+                                .p_6()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .justify_between()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(23.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(p.name.clone()),
+                                                )
+                                                .child(muted(format!(
+                                                    "Minecraft {} · {}",
+                                                    p.game_version,
+                                                    model::loader(&p.loader)
+                                                ))),
+                                        )
+                                        .child(pill("Installed")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div().flex_1().text_xs().text_color(rgb(MUTED)).child(
+                                                model::last_played(p.last_played.as_deref()),
+                                            ),
+                                        )
+                                        .child(self.button(
+                                            SharedString::from(format!("home-open-{i}")),
+                                            "Manage",
+                                            Act::OpenProfile(*i),
+                                            false,
+                                            true,
+                                            cx,
+                                        ))
+                                        .child(self.play_button(
+                                            SharedString::from(format!("home-play-{i}")),
+                                            *i,
+                                            cx,
+                                        )),
+                                ),
+                        ),
+                );
         }
-        let mut cards = div().flex().gap_8();
-        for (i, p) in self.profiles.iter().take(2).enumerate() {
-            let last = p
-                .last_played
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|d| format!("Last played {}", d.format("%b %-d")))
-                .unwrap_or_else(|| "Not played yet".into());
-            cards = cards.child(
+        page = page.child(
+            div()
+                .mb_4()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Recently played"),
+        );
+        if played.is_empty() {
+            page = page.child(
                 panel()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .h(px(184.))
-                            .relative()
-                            .overflow_hidden()
-                            .child(self.art(i, Some(&p.id)))
-                            .child(div().absolute().top_3().left_3().child(pill(if i == 0 {
-                                "READY WHEN YOU ARE"
-                            } else {
-                                model::loader(&p.loader)
-                            }))),
-                    )
-                    .child(
-                        div()
-                            .p_7()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(p.name.clone()),
-                            )
-                            .child(muted(format!(
-                                "Minecraft {}  ·  {}",
-                                p.game_version,
-                                model::loader(&p.loader)
-                            )))
-                            .child(
-                                div()
-                                    .mt_2()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(muted(last))
-                                    .child(self.play_button(&format!("recent-play-{i}"), i, cx)),
-                            )
-                            .child(self.button(
-                                SharedString::from(format!("recent-details-{i}")),
-                                "Pack details",
-                                Act::OpenProfile(i),
-                                false,
-                                !self.busy,
-                                cx,
-                            )),
-                    ),
-            );
-        }
-        page = page
-            .child(
-                div()
-                    .mb_3()
+                    .p_8()
                     .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Recently played"),
-                    )
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_lg().child("Your next adventure starts here."))
+                    .child(muted(
+                        "Play a pack from your library and it will appear here next time.",
+                    ))
                     .child(self.button(
-                        "all-packs",
-                        "View library",
+                        "first-library",
+                        "Open library",
                         Act::Page(Page::Library),
-                        false,
+                        true,
                         true,
                         cx,
                     )),
-            )
-            .child(cards);
-        page.child(
-            div()
-                .mt_9()
-                .pt_7()
-                .border_t_1()
-                .border_color(rgb(EDGE))
-                .flex()
-                .items_center()
-                .gap_8()
+            );
+        } else {
+            page = page.child(recent);
+        }
+        if !unplayed.is_empty() {
+            let mut list = div().flex().flex_col();
+            for (i, p) in unplayed {
+                list = list.child(
+                    div()
+                        .py_4()
+                        .border_b_1()
+                        .border_color(rgb(EDGE))
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .child(
+                            div()
+                                .size(px(48.))
+                                .rounded_md()
+                                .overflow_hidden()
+                                .child(self.art(i, Some(&p.id))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(p.name.clone()),
+                                )
+                                .child(muted(format!(
+                                    "{} · Not played yet",
+                                    model::loader(&p.loader)
+                                ))),
+                        )
+                        .child(self.play_button(
+                            SharedString::from(format!("home-unplayed-{i}")),
+                            i,
+                            cx,
+                        )),
+                );
+            }
+            page = page
                 .child(
                     div()
-                        .flex_1()
+                        .mt_7()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .items_center()
+                        .justify_between()
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Something new?"),
+                                .child("Your other packs"),
                         )
-                        .child(muted("Our hand-picked packs. No endless scrolling.")),
+                        .child(self.button(
+                            "all-packs",
+                            "View library",
+                            Act::Page(Page::Library),
+                            false,
+                            true,
+                            cx,
+                        )),
+                )
+                .child(list);
+        }
+        page.child(
+            div()
+                .mt_7()
+                .p_6()
+                .rounded_lg()
+                .bg(rgb(0x222d23))
+                .flex()
+                .items_center()
+                .gap_6()
+                .child(
+                    div()
+                        .flex_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("A good pack. A few friends. A new world."),
+                        )
+                        .child(muted("Find our latest packs in TheBoys Store.")),
                 )
                 .child(self.button(
                     "quick-store",
-                    "Browse TheBoys Store",
+                    "Explore the store",
                     Act::Page(Page::Discover),
                     false,
                     true,
-                    cx,
-                ))
-                .child(self.button(
-                    "quick-new",
-                    "Create a pack",
-                    Act::New,
-                    false,
-                    !self.busy,
                     cx,
                 )),
         )
@@ -254,15 +366,79 @@ impl Desktop {
         if self.editing {
             return self.editor_v2(cx);
         }
+        let query = self.library_search.read(cx).content.to_lowercase();
+        let mut list = div().flex().flex_col().gap_2();
+        let mut matched = 0;
+        for (i, p) in self
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.name.to_lowercase().contains(&query))
+        {
+            matched += 1;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("library-row-{i}")))
+                    .tab_index(0)
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if i == self.selected { 0x607c48 } else { PANEL }))
+                    .bg(rgb(if i == self.selected { SELECT } else { PANEL }))
+                    .hover(|d| d.bg(rgb(SELECT)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _, w, cx| app.act(Act::Select(i), w, cx)))
+                    .on_key_down(cx.listener(move |app, e: &KeyDownEvent, w, cx| {
+                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                            app.act(Act::Select(i), w, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .focus(|d| d.border_color(rgb(LIME)))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .child(self.art(i, Some(&p.id))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(p.name.clone()),
+                            )
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                                "{} · {}",
+                                p.game_version,
+                                model::loader(&p.loader)
+                            ))),
+                    ),
+            );
+        }
+        if matched == 0 {
+            list = list.child(div().p_4().child(muted("No matching packs.")));
+        }
         let mut page = div().flex_shrink_0().flex().flex_col().child(
             div()
                 .flex()
-                .justify_between()
                 .items_start()
+                .justify_between()
                 .child(self.page_heading(
-                    "MAKE YOURSELF AT HOME",
+                    "",
                     "Your library",
-                    "Everything installed on this PC. Nothing else.",
+                    "Installed here. Make every pack your own.",
                 ))
                 .child(self.button(
                     "library-new",
@@ -273,22 +449,47 @@ impl Desktop {
                     cx,
                 )),
         );
-        let mut tabs = div().flex().gap_3().mb_9().flex_wrap();
-        for (i, p) in self.profiles.iter().enumerate() {
-            tabs = tabs.child(self.button(
-                SharedString::from(format!("lib-tab-{i}")),
-                &p.name,
-                Act::Select(i),
-                self.selected == i,
-                !self.busy,
-                cx,
-            ));
-        }
-        page = page.child(tabs);
+        let pack_list = panel()
+            .w(px(280.))
+            .flex_shrink_0()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("All packs ({})", self.profiles.len())),
+            )
+            .child(self.library_search.clone())
+            .child(
+                div()
+                    .id("library-list-scroll")
+                    .max_h(px(560.))
+                    .overflow_y_scroll()
+                    .child(list),
+            );
         let Some(p) = self.profiles.get(self.selected) else {
-            return page.child(muted(
-                "No packs yet. Visit Discover or create a personal pack.",
-            ));
+            return page.child(
+                panel()
+                    .p_8()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(title("Room for your first pack."))
+                    .child(muted(
+                        "Install a pack from TheBoys Store, or create your own.",
+                    ))
+                    .child(self.button(
+                        "library-empty-store",
+                        "Browse the store",
+                        Act::Page(Page::Discover),
+                        true,
+                        true,
+                        cx,
+                    )),
+            );
         };
         let choice = ram::pick(
             self.machine,
@@ -302,114 +503,78 @@ impl Desktop {
                 ram::load(&p.id)
             },
         );
-        let mut main = div().flex().gap_10();
-        main = main.child(
-            panel()
-                .w(relative(0.4))
-                .flex_shrink_0()
-                .h(px(288.))
-                .overflow_hidden()
-                .child(self.art(self.selected, Some(&p.id))),
-        );
-        let mut info = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .py_2()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(pill("INSTALLED"))
-                    .child(pill(model::loader(&p.loader))),
-            )
-            .child(title(p.name.clone()))
-            .child(muted(format!(
-                "Minecraft {}  ·  Pack version {}",
-                p.game_version,
-                p.installed_pack_version.as_deref().unwrap_or("personal")
-            )))
-            .child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .child(choice.explanation.clone()),
-            );
-        if let Some(warning) = choice.warning {
-            info = info.child(div().text_sm().text_color(rgb(RED)).child(warning));
-        }
-        main = main.child(
-            info.child(
-                div()
-                    .mt_4()
-                    .flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .child(self.play_button("library-play", self.selected, cx))
-                    .child(self.button(
-                        "library-edit",
-                        "Edit pack",
-                        Act::EditProfile,
+        let source = self.packs.iter().find(|s| s.entry.id == p.id);
+        let mut detail=unclipped_panel().flex_1().min_w_0().flex().flex_col()
+            .child(div().h(px(268.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
+            .child(div().p_6().flex().flex_col().gap_5()
+                .child(div().flex().items_center().gap_3()
+                    .child(div().flex_1().min_w_0().child(title(p.name.clone())))
+                    .child(pill("Installed")))
+                .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Change its version, loader and mods in Edit pack.".into())))
+                .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
+                    .child(self.metric("Minecraft",p.game_version.clone()))
+                    .child(self.metric("Mod loader",model::loader(&p.loader)))
+                    .child(self.metric("Memory",format!("{} GB · Auto",ram::gb(choice.heap)))))
+                .child(div().flex().items_center().gap_3().relative()
+                    .child(self.play_button("library-play",self.selected,cx))
+                    .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy,cx))
+                    .child(self.button("library-folder","Open folder",Act::OpenFolder,false,!self.busy,cx))
+                    .child(div().flex_1())
+                    .child(self.button("library-more","More",Act::MoreActions,false,!self.busy,cx))
+                    .when(self.more_actions,|d|d.child(panel().absolute().right_0().top(px(52.)).w(px(232.)).p_2().shadow_lg().occlude()
+                        .flex().flex_col().gap_1()
+                        .child(self.button("more-duplicate","Duplicate pack",Act::Duplicate,false,!self.busy,cx).justify_start())
+                        .child(self.button("more-repair","Repair game files",Act::Prepare,false,!self.busy,cx).justify_start())
+                        .child(self.button("more-stop","Stop game",Act::Stop,false,!self.busy && self.is_running(&p.id),cx).justify_start())
+                        .child(div().h(px(1.)).bg(rgb(EDGE)).my_1())
+                        .child(self.button("more-delete","Delete pack…",Act::Delete,false,!self.busy,cx).justify_start().text_color(rgb(RED))))))
+                .child(div().text_xs().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref()))));
+        detail = detail.child(
+            div()
+                .px_6()
+                .py_5()
+                .border_t_1()
+                .border_color(rgb(EDGE))
+                .bg(rgb(0x202821))
+                .flex()
+                .items_center()
+                .gap_5()
+                .child(
+                    div()
+                        .flex_1()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
+                            if source.is_some() {
+                                "TheBoys Store pack"
+                            } else {
+                                "Personal pack"
+                            },
+                        ))
+                        .child(muted(if source.is_some() {
+                            "Update the pack without losing your worlds or personal files."
+                        } else {
+                            "You control this pack's Minecraft version and mods."
+                        })),
+                )
+                .when(source.is_some(), |d| {
+                    d.child(self.button(
+                        "library-update",
+                        "Check for updates",
+                        Act::UpdatePack,
                         false,
                         !self.busy,
                         cx,
                     ))
-                    .child(self.button(
-                        "library-folder",
-                        "Open folder",
-                        Act::OpenFolder,
-                        false,
-                        !self.busy,
-                        cx,
-                    )),
-            ),
+                }),
         );
-        page = page.child(main);
-        let source = self.packs.iter().find(|s| s.entry.id == p.id);
-        page=page.child(panel().mt_9().p_7().flex().items_center().gap_8()
-            .child(div().flex_1().flex().flex_col().gap_2()
-                .child(eyebrow(if source.is_some() {"FROM THEBOYS STORE"}else{"YOUR PERSONAL PACK"}))
-                .child(muted(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"You control the version, loader and mods. Make it yours in Edit pack.".into()))))
-            .child(self.button("library-update","Check for pack updates",Act::UpdatePack,false,!self.busy && source.is_some(),cx)));
-        page.child(
+        page = page.child(
             div()
-                .mt_8()
                 .flex()
-                .gap_4()
-                .child(self.button(
-                    "library-duplicate",
-                    "Duplicate pack",
-                    Act::Duplicate,
-                    false,
-                    !self.busy,
-                    cx,
-                ))
-                .child(self.button(
-                    "library-prepare",
-                    "Repair game files",
-                    Act::Prepare,
-                    false,
-                    !self.busy,
-                    cx,
-                ))
-                .child(self.button(
-                    "library-delete",
-                    "Delete pack",
-                    Act::Delete,
-                    false,
-                    !self.busy,
-                    cx,
-                ))
-                .child(self.button(
-                    "library-stop",
-                    "Stop game",
-                    Act::Stop,
-                    false,
-                    !self.busy,
-                    cx,
-                )),
-        )
+                .items_start()
+                .gap_6()
+                .child(pack_list)
+                .child(detail),
+        );
+        page
     }
     fn slider(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let value = self.memory_choice().heap;
@@ -536,7 +701,7 @@ impl Desktop {
             .child(
                 div()
                     .flex_1()
-                    .child(title("Make it yours."))
+                    .child(title("Edit pack"))
                     .child(muted(p.name.clone())),
             )
             .child(self.button(
@@ -697,7 +862,7 @@ impl Desktop {
         div().flex().flex_col().child(heading).child(
             div().flex().gap_8().items_start().child(settings).child(
                 panel()
-                    .w(px(440.))
+                    .w(px(400.))
                     .flex_shrink_0()
                     .p_7()
                     .flex()
@@ -737,241 +902,364 @@ impl Desktop {
                 return self.pack_v2(p, cx);
             }
         }
-        let mut page = div().flex_shrink_0().flex().flex_col();
         let available = store::providers(&self.preferences);
-        let mut sources = div().flex().gap_2();
-        for (i, provider) in available.iter().enumerate() {
-            sources = sources.child(self.button(
-                SharedString::from(format!("source-{i}")),
-                provider.label(),
-                Act::Provider(i),
-                i == self.provider,
-                !self.busy,
-                cx,
-            ));
-        }
-        page = page.child(
+        let mut page = div().flex_shrink_0().flex().flex_col().child(
             div()
                 .flex()
                 .items_start()
                 .justify_between()
-                .mb_7()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(eyebrow("GOOD PACKS. GOOD COMPANY."))
-                        .child(title(if self.provider == 0 {
-                            "TheBoys Store"
-                        } else {
-                            available
-                                .get(self.provider)
-                                .map(|p| p.label())
-                                .unwrap_or("Discover")
-                        })),
-                )
-                .child(
-                    div()
-                        .w(px(360.))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(self.search.clone())
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(self.button(
-                                    "store-search",
-                                    "Search packs",
-                                    Act::Search,
-                                    false,
-                                    !self.busy,
-                                    cx,
-                                ))
-                                .child(self.button(
-                                    "store-refresh",
-                                    "Refresh",
-                                    Act::Refresh,
-                                    false,
-                                    !self.busy,
-                                    cx,
-                                )),
-                        ),
-                ),
+                .gap_6()
+                .child(self.page_heading(
+                    "",
+                    "TheBoys Store",
+                    "Packs we put together. Worlds worth getting lost in.",
+                ))
+                .child(div().w(px(300.)).flex_shrink_0().child(self.search.clone())),
         );
         if available.len() > 1 {
-            page = page.child(sources.mb_7());
+            page = page.child(div().mb_6().flex().gap_2().children(
+                available.iter().enumerate().map(|(i, p)| {
+                    self.button(
+                        SharedString::from(format!("source-{i}")),
+                        p.label(),
+                        Act::Provider(i),
+                        i == self.provider,
+                        !self.busy,
+                        cx,
+                    )
+                }),
+            ));
         }
         if self.provider > 0 {
-            return page.child(self.external_store_v2(cx));
+            return page
+                .child(div().mb_4().child(self.button(
+                    "external-search",
+                    "Search this store",
+                    Act::Search,
+                    true,
+                    !self.busy,
+                    cx,
+                )))
+                .child(self.external_store_v2(cx));
         }
         let query = self.search.read(cx).content.to_string();
         let filtered = store::filter(&self.packs, &query, &self.category);
-        if query.is_empty() && self.category == "All packs" {
-            if let Some((i, p)) = self
-                .packs
-                .iter()
-                .enumerate()
-                .find(|(_, p)| p.featured())
-                .or_else(|| self.packs.iter().enumerate().next())
-            {
-                page = page.child(
-                    panel()
-                        .h(px(296.))
-                        .flex()
-                        .mb_7()
-                        .child(
-                            div()
-                                .w(relative(0.48))
-                                .p_7()
-                                .flex()
-                                .flex_col()
-                                .gap_4()
-                                .justify_center()
-                                .child(eyebrow("THE FEATURED PACK"))
-                                .child(
-                                    div()
-                                        .text_size(px(32.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .child(p.name()),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .text_sm()
-                                        .child(p.entry.description.clone().unwrap_or_default()),
-                                )
-                                .child(div().mt_2().child(self.button(
-                                    "featured-details",
-                                    "Explore pack",
-                                    Act::StoreDetail(i),
-                                    true,
-                                    !self.busy,
-                                    cx,
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .child(self.art(i, Some(&p.entry.id))),
-                        ),
-                );
-            }
-        }
         let mut categories = vec!["All packs".to_owned()];
-        for pack in &self.packs {
-            if let Some(c) = &pack.entry.category {
+        for p in &self.packs {
+            if let Some(c) = &p.entry.category {
                 if !categories.contains(c) {
                     categories.push(c.clone());
                 }
             }
-            for t in &pack.entry.tags {
-                if !categories.contains(t) {
-                    categories.push(t.clone());
-                }
-            }
         }
-        let mut chips = div().flex().gap_2().mb_4().flex_wrap();
-        for (i, c) in categories.iter().take(8).enumerate() {
-            chips = chips.child(self.button(
-                SharedString::from(format!("category-{i}")),
-                c,
-                Act::Category(c.clone()),
-                *c == self.category,
-                true,
-                cx,
-            ));
-        }
-        page = page.child(chips);
+        page = page.child(
+            div()
+                .mb_6()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(categories.iter().enumerate().map(|(i, c)| {
+                    self.button(
+                        SharedString::from(format!("category-{i}")),
+                        c.clone(),
+                        Act::Category(c.clone()),
+                        *c == self.category,
+                        true,
+                        cx,
+                    )
+                }))
+                .child(div().flex_1())
+                .child(muted(format!(
+                    "{} pack{}",
+                    filtered.len(),
+                    if filtered.len() == 1 { "" } else { "s" }
+                ))),
+        );
         if filtered.is_empty() {
-            page = page.child(muted("No packs match. Try another search."));
-        }
-        let mut row = div().flex().gap_6().flex_wrap();
-        for (i, p) in filtered {
-            row = row.child(
+            return page.child(
                 panel()
-                    .w(relative(0.48))
-                    .min_h(px(172.))
+                    .p_8()
+                    .child(muted("No packs match. Try a different name or category.")),
+            );
+        }
+        let single = self.packs.len() == 1;
+        if single {
+            let (i, p) = filtered[0];
+            page = page.child(
+                panel()
                     .flex()
+                    .min_h(px(366.))
                     .child(
                         div()
-                            .w(px(160.))
+                            .w(relative(0.52))
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .child(self.art(i, Some(&p.entry.id))),
+                            .relative()
+                            .child(self.art(i, Some(&p.entry.id)))
+                            .child(div().absolute().left_5().top_5().child(pill(
+                                if p.featured() {
+                                    "Featured"
+                                } else {
+                                    "TheBoys Store"
+                                },
+                            ))),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .p_6()
+                            .p_8()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .justify_center()
+                            .gap_5()
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
+                                    .text_size(px(34.))
+                                    .font_weight(FontWeight::BOLD)
                                     .child(p.name()),
                             )
-                            .child(muted(
-                                p.entry
-                                    .author
-                                    .clone()
-                                    .map(|a| format!("by {a}"))
-                                    .unwrap_or_else(|| "TheBoys".into()),
-                            ))
-                            .child(self.button(
-                                SharedString::from(format!("catalog-pack-{i}")),
-                                "View pack",
+                            .child(
+                                div()
+                                    .line_height(relative(1.7))
+                                    .text_color(rgb(MUTED))
+                                    .child(p.entry.description.clone().unwrap_or_default()),
+                            )
+                            .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                                "By {} · {} GB recommended",
+                                p.entry.author.as_deref().unwrap_or("TheBoys"),
+                                ram::gb(p.entry.recommended_ram.unwrap_or(4096))
+                            )))
+                            .child(
+                                div().flex().gap_2().flex_wrap().children(
+                                    p.entry
+                                        .tags
+                                        .iter()
+                                        .filter(|t| t.as_str() != "featured")
+                                        .map(|t| pill(t.clone())),
+                                ),
+                            )
+                            .child(div().mt_2().child(self.button(
+                                "featured-details",
+                                "Explore WinterPack",
                                 Act::StoreDetail(i),
-                                false,
+                                true,
                                 !self.busy,
                                 cx,
-                            )),
+                            ))),
                     ),
             );
+        } else {
+            let mut grid = div().flex().flex_wrap().gap_6();
+            for (i, p) in filtered {
+                grid = grid.child(
+                    panel()
+                        .w(relative(0.48))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(200.))
+                                .overflow_hidden()
+                                .child(self.art(i, Some(&p.entry.id))),
+                        )
+                        .child(
+                            div()
+                                .p_6()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(p.name()),
+                                )
+                                .child(muted(p.entry.description.clone().unwrap_or_default()))
+                                .child(self.button(
+                                    SharedString::from(format!("store-pack-{i}")),
+                                    "View pack",
+                                    Act::StoreDetail(i),
+                                    false,
+                                    !self.busy,
+                                    cx,
+                                )),
+                        ),
+                );
+            }
+            page = page.child(grid);
         }
-        page.child(row).child(div().mt_4().child(muted(format!(
-            "{}  ·  External stores are off unless you enable them in Settings.",
-            self.catalog_status
-        ))))
+        page.child(div().mt_7().flex().gap_8()
+            .child(div().flex_1().pt_5().border_t_1().border_color(rgb(EDGE))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Made for this launcher"))
+                .child(div().mt_2().child(muted("One-click setup, the right Java and mod loader, and memory that fits your PC."))))
+            .child(div().flex_1().pt_5().border_t_1().border_color(rgb(EDGE))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Your worlds stay yours"))
+                .child(div().mt_2().child(muted("Pack updates keep your saves and personal files. Edit any installed pack from your library.")))))
+            .child(div().mt_6().flex().items_center().gap_4()
+                .child(div().flex_1().text_xs().text_color(rgb(MUTED)).child(format!("{} · More stores are optional in Settings.",self.catalog_status)))
+                .child(self.button("catalog-reload","Reload catalog",Act::Refresh,false,!self.busy,cx).h(px(34.)).text_xs()))
     }
     fn pack_v2(&self, p: &store::Pack, cx: &mut Context<Self>) -> Div {
         let i = self.detail.unwrap_or(0);
-        let installed = self
-            .profiles
-            .iter()
-            .position(|profile| profile.id == p.entry.id);
-        let policy = ram::Policy {
-            min_mb: p.entry.min_ram,
-            recommended_mb: p.entry.recommended_ram,
-            manual_mb: None,
-        };
-        let memory = ram::pick(self.machine, policy);
-        let mut page=div().flex().flex_col()
-            .child(div().mb_4().child(self.button("pack-back","Back to store",Act::Back,false,true,cx)))
-            .child(panel().h(px(256.)).relative().overflow_hidden().child(self.art(i,Some(&p.entry.id)))
-                .child(div().absolute().left_5().bottom_5().child(pill("THEBOYS STORE · HAND PICKED"))))
-            .child(div().mt_9().flex().items_start().gap_8()
-                .child(div().flex_1().flex().flex_col().gap_6()
-                    .child(title(p.name())).child(muted(p.entry.author.clone().map(|a|format!("Made by {a}")).unwrap_or_else(||"Made for the boys".into())))
-                    .child(div().text_color(rgb(TEXT)).child(p.entry.description.clone().unwrap_or_default()))
-                    .child(div().flex().gap_2().flex_wrap().children(p.entry.tags.iter().map(|t|pill(t.clone()))))
-                    .child(muted("Minecraft version and the exact mod loader are read from pack.toml when you install. Native downloads, no Java bootstrap.")))
-                .child(panel().w(px(340.)).p_7().flex().flex_col().gap_6()
-                    .child(eyebrow(if installed.is_some(){"IN YOUR LIBRARY"}else{"READY FOR A NEW WORLD?"}))
-                    .child(if let Some(index)=installed {
-                        self.button("store-installed","Open in library",Act::OpenProfile(index),true,!self.busy,cx).into_any_element()
-                    } else {self.button("store-install","Install pack",Act::StoreInstall,true,!self.busy,cx).into_any_element()})
-                    .child(muted(memory.explanation))
-                    .child(muted(format!("Minimum {} GB  ·  Recommended {} GB",ram::gb(p.entry.min_ram.unwrap_or(2048)),ram::gb(p.entry.recommended_ram.unwrap_or(4096)))))
-                    .children(memory.warning.map(|w|div().text_sm().text_color(rgb(RED)).child(w)))));
+        let installed = self.profiles.iter().position(|q| q.id == p.entry.id);
+        let memory = ram::pick(
+            self.machine,
+            ram::Policy {
+                min_mb: p.entry.min_ram,
+                recommended_mb: p.entry.recommended_ram,
+                manual_mb: None,
+            },
+        );
+        let snapshot: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/winter-details.json")).unwrap_or_default();
+        let known = snapshot["source"].as_str() == Some(p.entry.pack_url.as_str());
+        let mut overview = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                div()
+                    .h(px(296.))
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .child(self.art(i, Some(&p.entry.id))),
+            )
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("About this pack"),
+            )
+            .child(
+                div()
+                    .line_height(relative(1.75))
+                    .text_color(rgb(MUTED))
+                    .child(
+                        p.entry
+                            .description
+                            .clone()
+                            .unwrap_or_else(|| "A Minecraft pack from TheBoys Store.".into()),
+                    ),
+            );
+        if let Some(changelog) = &p.entry.changelog {
+            overview = overview.child(
+                div()
+                    .pt_5()
+                    .border_t_1()
+                    .border_color(rgb(EDGE))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("From the catalog"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .line_height(relative(1.7))
+                            .child(changelog.clone()),
+                    ),
+            );
+        }
+        if known {
+            let mods = snapshot["mods"].as_array().cloned().unwrap_or_default();
+            let mut names = div().flex().flex_wrap().gap_2();
+            for name in mods.iter().take(18).filter_map(|m| m.as_str()) {
+                names = names.child(pill(name.replace('-', " ")));
+            }
+            overview=overview.child(div().pt_5().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_4()
+                .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(format!("Inside the pack · {} mods",mods.len())))
+                .child(muted("A preview from the pack index. Your installed mod list is editable in the library."))
+                .child(names)
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Pack metadata snapshot · 6 December 2026. Current files are checked when installing.")));
+        }
+        let mut aside = panel()
+            .w(px(300.))
+            .flex_shrink_0()
+            .p_6()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(if let Some(index) = installed {
+                self.button(
+                    "store-installed",
+                    "Open in library",
+                    Act::OpenProfile(index),
+                    true,
+                    !self.busy,
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                self.button(
+                    "store-install",
+                    "Install pack",
+                    Act::StoreInstall,
+                    true,
+                    !self.busy,
+                    cx,
+                )
+                .into_any_element()
+            })
+            .child(muted("Java and the mod loader are set up for you."))
+            .child(div().h(px(1.)).bg(rgb(EDGE)));
+        if known {
+            aside = aside
+                .child(
+                    self.metric(
+                        "Minecraft",
+                        snapshot["minecraft"]
+                            .as_str()
+                            .unwrap_or("From pack.toml")
+                            .to_owned(),
+                    ),
+                )
+                .child(
+                    self.metric(
+                        "Mod loader",
+                        snapshot["loader"]
+                            .as_str()
+                            .unwrap_or("From pack.toml")
+                            .to_owned(),
+                    ),
+                )
+                .child(self.metric(
+                    "Pack version",
+                    snapshot["version"].as_str().unwrap_or("Current").to_owned(),
+                ));
+        } else {
+            aside = aside.child(muted(
+                "Minecraft and loader versions are read from pack.toml during install.",
+            ));
+        }
+        aside =
+            aside
+                .child(div().h(px(1.)).bg(rgb(EDGE)))
+                .child(self.metric(
+                    "Memory recommendation",
+                    format!("{} GB", ram::gb(p.entry.recommended_ram.unwrap_or(4096))),
+                ))
+                .child(muted(format!(
+                    "{} GB minimum · Auto uses {} GB on this PC",
+                    ram::gb(p.entry.min_ram.unwrap_or(2048)),
+                    ram::gb(memory.heap)
+                )))
+                .children(
+                    memory
+                        .warning
+                        .map(|w| div().text_sm().text_color(rgb(RED)).child(w)),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                    "Leaves memory for your other apps. Adjust this any time in Edit pack.",
+                ));
         if !p.versions.is_empty() {
-            let mut versions = div().mt_4().flex().gap_2().child(self.button(
+            aside = aside.child(self.button(
                 "version-current",
                 "Current release",
                 Act::Version(0),
@@ -979,19 +1267,67 @@ impl Desktop {
                 true,
                 cx,
             ));
-            for (i, v) in p.versions.iter().enumerate() {
-                versions = versions.child(self.button(
-                    SharedString::from(format!("version-{i}")),
-                    &v.id,
-                    Act::Version(i + 1),
-                    self.version == i + 1,
+            for (n, v) in p.versions.iter().enumerate() {
+                aside = aside.child(self.button(
+                    SharedString::from(format!("version-{n}")),
+                    v.id.clone(),
+                    Act::Version(n + 1),
+                    self.version == n + 1,
                     true,
                     cx,
                 ));
             }
-            page = page.child(versions);
         }
-        page
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .mb_5()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        self.button("pack-back", "Discover", Act::Back, false, true, cx)
+                            .h(px(34.))
+                            .text_xs(),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(format!("/ {}", p.name())),
+                    ),
+            )
+            .child(
+                div()
+                    .mb_6()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(div().flex_1().child(title(p.name())).child(muted(format!(
+                        "By {} · TheBoys Store",
+                        p.entry.author.as_deref().unwrap_or("TheBoys")
+                    ))))
+                    .child(
+                        div().flex().gap_2().children(
+                            p.entry
+                                .tags
+                                .iter()
+                                .filter(|t| t.as_str() != "featured")
+                                .take(3)
+                                .map(|t| pill(t.clone())),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_6()
+                    .child(overview)
+                    .child(aside),
+            )
     }
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
@@ -1185,96 +1521,142 @@ impl Desktop {
             Page::Discover => self.discover_v2(cx),
             Page::Settings => self.settings_v2(cx),
         };
-        let mut nav = div().flex().items_center().gap_2();
+        let mut nav = div().flex().flex_col().gap_2();
         for (i, p) in Page::ALL.iter().enumerate() {
-            nav = nav.child(self.button(
-                SharedString::from(format!("nav-{i}")),
-                p.label(),
-                Act::Page(*p),
-                self.page == *p,
-                true,
-                cx,
-            ));
+            nav = nav.child(
+                self.button(
+                    SharedString::from(format!("nav-{i}")),
+                    p.label(),
+                    Act::Page(*p),
+                    false,
+                    true,
+                    cx,
+                )
+                .w_full()
+                .justify_start()
+                .h(px(46.))
+                .rounded_md()
+                .border_0()
+                .bg(rgb(if self.page == *p { SELECT } else { 0x101512 }))
+                .text_color(rgb(if self.page == *p { LIME } else { MUTED }))
+                .child(div().flex_1())
+                .when(*p == Page::Library, |d| {
+                    d.child(div().text_xs().child(self.profiles.len().to_string()))
+                }),
+            );
         }
-        let status = if self.preview {
-            "DESIGN PREVIEW · Sample library. Nothing will be installed.".to_owned()
-        } else {
-            self.status.clone()
-        };
-        let mut root =
+        let sidebar =
             div()
-                .size_full()
-                .bg(rgb(BG))
-                .text_color(rgb(TEXT))
-                .font_family("Inter")
-                .text_size(px(14.))
-                .line_height(relative(1.5))
+                .w(px(208.))
+                .flex_shrink_0()
+                .h_full()
+                .bg(rgb(0x101512))
+                .border_r_1()
+                .border_color(rgb(EDGE))
                 .flex()
                 .flex_col()
-                .relative()
-                .track_focus(&self.root_focus)
-                .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "escape" {
-                        if app.modal.is_some() {
-                            app.act(Act::Close, w, cx);
-                        } else {
-                            app.act(Act::Back, w, cx);
-                        }
-                    } else if e.keystroke.key == "enter" {
-                        match app.modal {
-                            Some(Modal::Store) => app.act(Act::ConfirmStore, w, cx),
-                            Some(Modal::Delete) => app.act(Act::ConfirmDelete, w, cx),
-                            Some(Modal::Install) => app.act(Act::ConfirmInstall, w, cx),
-                            Some(Modal::New) => app.act(Act::Create, w, cx),
-                            Some(Modal::Quit) => app.act(Act::ConfirmQuit, w, cx),
-                            None => {}
-                        }
-                    }
-                }))
                 .child(
                     div()
-                        .h(px(88.))
+                        .h(px(96.))
+                        .px_6()
                         .flex_shrink_0()
-                        .px(px(layout.gutter))
-                        .border_b_1()
-                        .border_color(rgb(EDGE))
                         .flex()
                         .items_center()
-                        .gap_8()
+                        .gap_3()
                         .child(
                             div()
+                                .size(px(32.))
+                                .rounded_md()
+                                .bg(rgb(LIME))
+                                .text_color(rgb(BG))
+                                .font_weight(FontWeight::EXTRA_BOLD)
                                 .flex()
-                                .gap_4()
                                 .items_center()
+                                .justify_center()
+                                .child("b."),
+                        )
+                        .child(
+                            div()
                                 .child(
                                     div()
-                                        .size(px(34.))
-                                        .bg(rgb(LIME))
-                                        .rounded_lg()
-                                        .text_color(rgb(BG))
-                                        .font_weight(FontWeight::EXTRA_BOLD)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child("b."),
+                                        .text_lg()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("theboys"),
                                 )
                                 .child(
                                     div()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_lg()
-                                        .child("theboys"),
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child("Minecraft launcher"),
                                 ),
-                        )
-                        .child(nav)
-                        .child(div().flex_1())
+                        ),
+                )
+                .child(div().px_3().child(nav))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .px_5()
+                        .py_5()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
                         .child(
                             div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("THIS COMPUTER"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format!("{} GB memory", ram::gb(self.machine.total))),
+                        )
+                        .child(
+                            div().h(px(3.)).rounded_full().bg(rgb(EDGE)).child(
+                                div()
+                                    .h_full()
+                                    .w(relative(
+                                        (self.machine.available as f32
+                                            / self.machine.total.max(1) as f32)
+                                            .clamp(0., 1.),
+                                    ))
+                                    .rounded_full()
+                                    .bg(rgb(0x769563)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{} GB available", ram::gb(self.machine.available))),
+                        ),
+                )
+                .child(
+                    div()
+                        .px_5()
+                        .py_5()
+                        .border_t_1()
+                        .border_color(rgb(EDGE))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .size(px(30.))
+                                .rounded_full()
+                                .bg(rgb(SELECT))
                                 .flex()
-                                .flex_col()
-                                .items_end()
-                                .gap_1()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(LIME))
+                                .text_xs()
+                                .child("MC"),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
                                 .child(
-                                    div().text_sm().child(
+                                    div().text_sm().truncate().child(
                                         self.account
                                             .clone()
                                             .unwrap_or_else(|| "Not signed in".into()),
@@ -1282,65 +1664,139 @@ impl Desktop {
                                 )
                                 .child(div().text_xs().text_color(rgb(MUTED)).child(
                                     if self.preview {
-                                        "PREVIEW"
+                                        "Design preview"
                                     } else {
-                                        "MINECRAFT LAUNCHER"
+                                        "Microsoft account"
                                     },
                                 )),
                         ),
-                )
-                .child(
-                    div()
-                        .id("page-scroll")
-                        .track_scroll(&self.page_scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px(px(layout.gutter))
-                        .child(
-                            div().w_full().flex().justify_center().child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(layout.max_width))
-                                    .flex_shrink_0()
-                                    .pt_12()
-                                    .pb_16()
-                                    .child(content),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .h(px(36.))
-                        .flex_shrink_0()
-                        .px(px(layout.gutter))
-                        .border_t_1()
-                        .border_color(rgb(EDGE))
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .text_xs()
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(if self.error {
-                            RED
-                        } else {
-                            LIME
-                        })))
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_color(rgb(if self.error { RED } else { MUTED }))
-                                .child(status),
-                        )
-                        .children(
-                            self.progress
-                                .map(|p| div().text_color(rgb(LIME)).child(format!("{p}%"))),
-                        )
-                        .child(div().text_color(rgb(MUTED)).child("THEBOYS / DESKTOP")),
                 );
+        let status = if self.preview {
+            "Design preview · Sample library. Nothing will be installed.".to_owned()
+        } else {
+            self.status.clone()
+        };
+        let workspace = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x191e1a))
+            .child(
+                div()
+                    .h(px(72.))
+                    .flex_shrink_0()
+                    .px(px(layout.gutter))
+                    .border_b_1()
+                    .border_color(rgb(EDGE))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(div().text_sm().text_color(rgb(MUTED)).child("Workspace"))
+                    .child(div().text_sm().text_color(rgb(0x526456)).child("/"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.page.label()),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(if self.preview {
+                                "LOCAL PREVIEW"
+                            } else {
+                                "NATIVE DESKTOP"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("page-scroll")
+                    .track_scroll(&self.page_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(layout.gutter))
+                    .child(
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .w_full()
+                                .max_w(px(layout.max_width))
+                                .flex_shrink_0()
+                                .pt_8()
+                                .pb_12()
+                                .child(content),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(36.))
+                    .flex_shrink_0()
+                    .px(px(layout.gutter))
+                    .border_t_1()
+                    .border_color(rgb(EDGE))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_xs()
+                    .child(div().size(px(5.)).rounded_full().bg(rgb(if self.error {
+                        RED
+                    } else {
+                        LIME
+                    })))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_color(rgb(if self.error { RED } else { MUTED }))
+                            .child(status),
+                    )
+                    .children(
+                        self.progress
+                            .map(|p| div().text_color(rgb(LIME)).child(format!("{p}%"))),
+                    ),
+            );
+        let mut root = div()
+            .size_full()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .font_family("Inter")
+            .text_size(px(14.))
+            .line_height(relative(1.5))
+            .flex()
+            .relative()
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" {
+                    if app.more_actions {
+                        app.more_actions = false;
+                        cx.notify();
+                    } else if app.modal.is_some() {
+                        app.act(Act::Close, w, cx);
+                    } else {
+                        app.act(Act::Back, w, cx);
+                    }
+                } else if e.keystroke.key == "enter" {
+                    match app.modal {
+                        Some(Modal::Store) => app.act(Act::ConfirmStore, w, cx),
+                        Some(Modal::Delete) => app.act(Act::ConfirmDelete, w, cx),
+                        Some(Modal::Install) => app.act(Act::ConfirmInstall, w, cx),
+                        Some(Modal::New) => app.act(Act::Create, w, cx),
+                        Some(Modal::Quit) => app.act(Act::ConfirmQuit, w, cx),
+                        None => {}
+                    }
+                }
+            }))
+            .child(sidebar)
+            .child(workspace);
         // Draw after the scroll content so the handle has this frame's measured extent.
         // This makes long, deliberately spacious pages visibly scrollable at 800px.
-        let rail_height = (f32::from(window.viewport_size().height) - 124.).max(1.);
+        let rail_height = (f32::from(window.viewport_size().height) - 108.).max(1.);
         let rail_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let measured = rail_bounds.clone();
         let click_bounds = rail_bounds.clone();
@@ -1350,7 +1806,7 @@ impl Desktop {
             .id("page-scrollbar")
             .absolute()
             .right_2()
-            .top(px(88.))
+            .top(px(72.))
             .w(px(12.))
             .h(px(rail_height))
             .cursor_pointer()
@@ -1414,8 +1870,8 @@ struct PageLayout {
 impl PageLayout {
     fn for_width(width: f32) -> Self {
         Self {
-            gutter: if width >= 1600. { 80. } else { 48. },
-            max_width: 1248.,
+            gutter: if width >= 1600. { 48. } else { 32. },
+            max_width: 1480.,
         }
     }
 }
@@ -1426,9 +1882,12 @@ mod layout_tests {
     fn target_sizes_keep_breathing_room_and_bound_content() {
         let compact = PageLayout::for_width(1280.);
         let wide = PageLayout::for_width(1920.);
-        assert_eq!(compact.gutter, 48.);
-        assert_eq!(wide.gutter, 80.);
-        assert_eq!((1280. - 2. * compact.gutter).min(compact.max_width), 1184.);
-        assert_eq!((1920. - 2. * wide.gutter).min(wide.max_width), 1248.);
+        assert_eq!(compact.gutter, 32.);
+        assert_eq!(wide.gutter, 48.);
+        assert_eq!(
+            (1280. - 208. - 2. * compact.gutter).min(compact.max_width),
+            1008.
+        );
+        assert_eq!((1920. - 208. - 2. * wide.gutter).min(wide.max_width), 1480.);
     }
 }
