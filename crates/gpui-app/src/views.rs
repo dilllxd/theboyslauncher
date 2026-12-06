@@ -36,6 +36,23 @@ fn unclipped_panel() -> Div {
     d.style().overflow.y = Some(Overflow::Visible);
     d
 }
+fn progress_bar(percent: u8) -> Div {
+    let percent = percent.min(100);
+    div()
+        .w_full()
+        .h(px(6.))
+        .rounded_full()
+        .bg(rgb(EDGE))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(percent as f32 / 100.))
+                .rounded_full()
+                .bg(rgb(LIME)),
+        )
+}
+
 fn pill(text: impl Into<SharedString>) -> Div {
     div()
         .px_3()
@@ -1673,6 +1690,10 @@ impl Desktop {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
 
                         .child(muted(self.update_state.text.clone()))
+                        .when_some(self.update_state.download_percent, |d, pct| d.child(
+                            div().flex().flex_col().gap_2()
+                                .child(div().flex().justify_between().text_xs().child(div().child("Downloading update")).child(div().text_color(rgb(MUTED)).child(format!("{}%", pct.min(100)))))
+                                .child(progress_bar(pct))))
                         .child(self.button("update-channel",if self.update_state.channel==launcher_update::Channel::Dev {"Get early updates (dev) · On"}else{"Get early updates (dev) · Off"},Act::UpdateChannel,false,!self.update_state.working && !self.confirm_stable,cx))
                         .child(muted("Updates download in the background and install next time you open the launcher."))
                         .when(self.confirm_stable, |d| d.child(
@@ -1763,6 +1784,29 @@ impl Desktop {
                 .flex()
                 .flex_col()
                 .child(div().px_3().pt_4().child(nav))
+                .when_some(
+                    self.update_state.download_percent.filter(|_| !self.update_state.ready),
+                    |d, pct| {
+                        d.child(
+                            div()
+                                .px_3()
+                                .mt_4()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_between()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(div().child("Downloading update"))
+                                        .child(div().child(format!("{}%", pct.min(100)))),
+                                )
+                                .child(progress_bar(pct)),
+                        )
+                    },
+                )
                 .when(self.update_state.ready, |d| {
                     d.child(
                         div().px_3().mt_4().child(
