@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use shared::ModpackCatalogEntry;
 use std::{
     collections::HashSet,
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -132,9 +133,13 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Pack>> {
         Doc::Entries(p) => p,
         Doc::Wrapped { modpacks } => modpacks,
     };
+    validate_packs(&packs)?;
+    Ok(packs)
+}
+fn validate_packs(packs: &[Pack]) -> Result<()> {
     ensure!(packs.len() <= 1000, "Too many catalog entries");
     let mut ids = HashSet::new();
-    for p in &packs {
+    for p in packs {
         ensure!(
             safe_id(&p.entry.id) && ids.insert(p.entry.id.clone()),
             "Invalid or duplicate pack id"
@@ -148,7 +153,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Pack>> {
             https_url(a)?;
         }
     }
-    Ok(packs)
+    Ok(())
 }
 fn path(name: &str) -> Result<PathBuf> {
     Ok(Path::new(&launcher_core::prepare_launcher_directories()?.config_dir).join(name))
@@ -175,14 +180,37 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     std::fs::rename(tmp, path)?;
     Ok(())
 }
+#[derive(Deserialize, Serialize)]
+struct Cache {
+    url: String,
+    packs: Vec<Pack>,
+}
+// Cache files are local, but still bounded and revalidated before use. Reading an
+// older catalog must never bypass the URL/id checks applied to live responses.
+fn read_cache(cache: &Path, url: &str) -> Option<Vec<Pack>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(cache)
+        .ok()?
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let cache: Cache = serde_json::from_slice(&bytes).ok()?;
+    if cache.url != url || validate_packs(&cache.packs).is_err() {
+        return None;
+    }
+    Some(cache.packs)
+}
+/// Read on the background service, before awaiting a potentially slow network.
+pub fn cached(p: &Preferences) -> Option<Vec<Pack>> {
+    https_url(&p.catalog_url).ok()?;
+    read_cache(&path("store-cache.json").ok()?, &p.catalog_url)
+}
 pub async fn fetch(p: &Preferences) -> Result<(Vec<Pack>, String)> {
     https_url(&p.catalog_url)?;
     let cache = path("store-cache.json")?;
-    #[derive(Deserialize, Serialize)]
-    struct Cache {
-        url: String,
-        packs: Vec<Pack>,
-    }
     let remote = async {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
@@ -222,13 +250,8 @@ pub async fn fetch(p: &Preferences) -> Result<(Vec<Pack>, String)> {
             Ok((packs, "Live catalog".into()))
         }
         Err(_) => {
-            if let Ok(bytes) = std::fs::read(&cache) {
-                if let Ok(c) = serde_json::from_slice::<Cache>(&bytes) {
-                    if c.url == p.catalog_url {
-                        let packs = parse(&serde_json::to_vec(&c.packs)?)?;
-                        return Ok((packs, "Saved catalog. You are offline.".into()));
-                    }
-                }
+            if let Some(packs) = read_cache(&cache, &p.catalog_url) {
+                return Ok((packs, "Saved catalog. You are offline.".into()));
             }
             Ok((
                 parse(BUNDLED.as_bytes()).context("Bundled catalog")?,
@@ -243,14 +266,19 @@ pub fn filter<'a>(packs: &'a [Pack], query: &str, category: &str) -> Vec<(usize,
         .iter()
         .enumerate()
         .filter(|(_, p)| {
-            let text = format!(
-                "{} {} {}",
-                p.name(),
-                p.entry.description.as_deref().unwrap_or(""),
-                p.entry.tags.join(" ")
-            )
-            .to_lowercase();
-            text.contains(&q)
+            // Scrolling/repainting an unfiltered catalog needs no search strings.
+            // Keep the original combined-field matching for nonempty queries.
+            let matches_query = q.is_empty() || {
+                let text = format!(
+                    "{} {} {}",
+                    p.name(),
+                    p.entry.description.as_deref().unwrap_or(""),
+                    p.entry.tags.join(" ")
+                )
+                .to_lowercase();
+                text.contains(&q)
+            };
+            matches_query
                 && (category == "All packs"
                     || p.entry
                         .tags
@@ -284,6 +312,49 @@ mod tests {
                 .len(),
             1
         );
+    }
+    #[test]
+    fn empty_search_keeps_category_filtering_and_source_indices() {
+        let mut packs = parse(BUNDLED.as_bytes()).unwrap();
+        packs[0].entry.tags = vec!["cozy".into()];
+        assert_eq!(filter(&packs, "  ", "All packs").len(), packs.len());
+        assert_eq!(filter(&packs, "", "COZY")[0].0, 0);
+        assert!(filter(&packs, "", "missing").is_empty());
+        let original = format!(
+            "{} {} {}",
+            packs[0].name(),
+            packs[0].entry.description.as_deref().unwrap_or(""),
+            packs[0].entry.tags.join(" ")
+        );
+        assert!(!filter(&packs, &original, "All packs").is_empty());
+    }
+    #[test]
+    fn saved_catalog_is_url_scoped_and_revalidated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.json");
+        let mut cache = Cache {
+            url: DEFAULT_CATALOG.into(),
+            packs: parse(BUNDLED.as_bytes()).unwrap(),
+        };
+        atomic_json(&path, &cache).unwrap();
+        assert_eq!(
+            read_cache(&path, DEFAULT_CATALOG).unwrap().len(),
+            cache.packs.len()
+        );
+        assert!(read_cache(&path, "https://other.example/catalog.json").is_none());
+        cache.packs[0].entry.id = "../escape".into();
+        atomic_json(&path, &cache).unwrap();
+        assert!(read_cache(&path, DEFAULT_CATALOG).is_none());
+        std::fs::write(&path, "not json").unwrap();
+        assert!(read_cache(&path, DEFAULT_CATALOG).is_none());
+    }
+    #[test]
+    fn oversized_saved_catalog_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.json");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(16 * 1024 * 1024 + 1).unwrap();
+        assert!(read_cache(&path, DEFAULT_CATALOG).is_none());
     }
     #[test]
     fn rejects_unsafe_ids_duplicates_and_urls() {

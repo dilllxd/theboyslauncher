@@ -90,6 +90,12 @@ impl Service {
     async fn execute(&self, command: Command) -> Result<String> {
         match command {
             Command::Catalog(preferences) => {
+                if let Some(packs) = crate::store::cached(&preferences) {
+                    self.send(Message::Catalog(
+                        packs,
+                        "Saved catalog. Checking for updates.".into(),
+                    ))?;
+                }
                 let (packs, source) = crate::store::fetch(&preferences).await?;
                 self.send(Message::Catalog(packs, source))?;
                 Ok("Store refreshed".into())

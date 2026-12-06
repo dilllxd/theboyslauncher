@@ -340,9 +340,9 @@ impl Desktop {
             app.profiles = model::sample_profiles();
             app.hits = model::sample_hits();
             app.status = "Preview only. Sample worlds are not installed.".into();
-        } else {
-            app.dispatch(Command::Refresh, cx);
         }
+        // The first-frame callback starts the initial refresh. Starting it here
+        // as well duplicates disk reads and can publish snapshots before paint.
         if requested == "library-edit" {
             app.page = Page::Library;
         }
