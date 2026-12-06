@@ -61,6 +61,8 @@ jobs:
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
         run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
+      - name: Updater recovery regression tests
+        run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
       - name: Build and package unsigned installers
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
