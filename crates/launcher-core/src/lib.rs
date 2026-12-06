@@ -8346,9 +8346,20 @@ fn is_preserved_download_item(item: &DownloadItem) -> bool {
     item.kind == DownloadKind::PreservedPackFile
 }
 
-pub async fn fetch_packwiz_metafile_download_plan(
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PackwizClientMod {
+    pub name: String,
+    pub optional: bool,
+    pub default: bool,
+    pub download: DownloadItem,
+}
+pub async fn fetch_packwiz_client_mods(plan: &DownloadPlan) -> Result<Vec<PackwizClientMod>> {
+    fetch_packwiz_client_mods_inner(plan, true).await
+}
+async fn fetch_packwiz_client_mods_inner(
     plan: &DownloadPlan,
-) -> Result<Option<DownloadPlan>> {
+    include_disabled: bool,
+) -> Result<Vec<PackwizClientMod>> {
     let metafiles = plan
         .items
         .iter()
@@ -8360,7 +8371,7 @@ pub async fn fetch_packwiz_metafile_download_plan(
         })
         .collect::<Result<Vec<_>>>()?;
     if metafiles.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     let mut items = Vec::new();
@@ -8384,19 +8395,53 @@ pub async fn fetch_packwiz_metafile_download_plan(
                 item.id
             )
         })?;
-        let metafile = parse_packwiz_metafile_toml(&body)?;
+        let mut metafile = parse_packwiz_metafile_toml(&body)?;
+        let optional = metafile.option.as_ref().is_some_and(|o| o.optional);
+        let default = !optional
+            || metafile
+                .option
+                .as_ref()
+                .and_then(|o| o.default)
+                .unwrap_or(false);
+        if include_disabled {
+            metafile.option = None;
+        }
         if !packwiz_metafile_applies_to_client(&metafile) {
             continue;
         }
         if let Some(resolved) = packwiz_metafile_direct_download_item(&item, &metafile)? {
-            items.push(resolved);
+            items.push(PackwizClientMod {
+                name: metafile
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| metafile.filename.clone()),
+                optional,
+                default,
+                download: resolved,
+            });
         } else if let Some(resolved) = packwiz_metafile_curseforge_download_item(&item, &metafile)?
         {
-            items.push(resolved);
+            items.push(PackwizClientMod {
+                name: metafile
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| metafile.filename.clone()),
+                optional,
+                default,
+                download: resolved,
+            });
         } else if let Some(resolved) =
             fetch_modrinth_packwiz_metafile_download_item(&item, &metafile).await?
         {
-            items.push(resolved);
+            items.push(PackwizClientMod {
+                name: metafile
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| metafile.filename.clone()),
+                optional,
+                default,
+                download: resolved,
+            });
         } else {
             return Err(anyhow!(
                 "packwiz metafile '{}' has no supported download provider",
@@ -8405,12 +8450,18 @@ pub async fn fetch_packwiz_metafile_download_plan(
         }
     }
 
-    if items.is_empty() {
+    Ok(items)
+}
+pub async fn fetch_packwiz_metafile_download_plan(
+    plan: &DownloadPlan,
+) -> Result<Option<DownloadPlan>> {
+    let mods = fetch_packwiz_client_mods_inner(plan, false).await?;
+    if mods.is_empty() {
         return Ok(None);
     }
     Ok(Some(DownloadPlan {
         version_id: format!("{}-metafile-downloads", plan.version_id),
-        items,
+        items: mods.into_iter().map(|m| m.download).collect(),
     }))
 }
 
@@ -22509,6 +22560,60 @@ hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             "expected hash mismatch error, got {error:#}"
         );
         assert_eq!(request_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn packwiz_client_inventory_includes_disabled_options_but_never_server_mods() {
+        let body = r#"
+name = "Optional client mod"
+filename = "optional.jar"
+side = "client"
+[download]
+url = "https://cdn.example/optional.jar"
+hash-format = "sha256"
+hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+[option]
+optional = true
+default = false
+"#;
+        let server = body.replace("side = \"client\"", "side = \"server\"");
+        let responses = vec![
+            http_response("200 OK", body),
+            http_response("200 OK", &server),
+            http_response("200 OK", body),
+            http_response("200 OK", &server),
+        ];
+        let (url, requests) = serve_http_responses(responses);
+        let items = [("client", body), ("server", server.as_str())]
+            .into_iter()
+            .map(|(name, body)| DownloadItem {
+                id: name.into(),
+                kind: DownloadKind::PackFile,
+                url: format!("{url}/{name}.pw.toml"),
+                sha1: None,
+                sha256: Some(format!("{:x}", Sha256::digest(body.as_bytes()))),
+                sha512: None,
+                md5: None,
+                murmur2: None,
+                size: Some(body.len() as u64),
+                destination: format!("/fixture/mods/{name}.pw.toml"),
+            })
+            .collect();
+        let plan = DownloadPlan {
+            version_id: "fixture".into(),
+            items,
+        };
+        let mods = fetch_packwiz_client_mods(&plan).await.unwrap();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].name, "Optional client mod");
+        assert!(mods[0].optional);
+        assert!(!mods[0].default);
+        assert!(mods[0].download.destination.ends_with("optional.jar"));
+        assert!(fetch_packwiz_metafile_download_plan(&plan)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
     }
 
     #[test]

@@ -2,6 +2,8 @@ mod editor;
 mod effects;
 mod input;
 mod library;
+mod mod_metadata;
+mod mod_options;
 mod model;
 mod packwiz;
 mod ram;
@@ -189,11 +191,34 @@ impl Desktop {
             .find(|w| w[0] == "--page")
             .map(|w| w[1].as_str())
             .unwrap_or("home");
-        let preferences = if preview {
+        let mut preferences = if preview {
             store::Preferences::default()
         } else {
             store::load_preferences()
         };
+        let mut packs = store::parse(store::BUNDLED.as_bytes()).unwrap_or_default();
+        if preview {
+            // Screenshot/animation fixtures cannot perform real installs or launches.
+            if args.iter().any(|a| a == "--preview-no-season") {
+                preferences.season = theme::Season::Off;
+            }
+            if args.iter().any(|a| a == "--preview-reduced-motion") {
+                preferences.reduce_motion = true;
+            }
+            if let Some(effect) = args
+                .windows(2)
+                .find(|w| w[0] == "--preview-effect")
+                .map(|w| w[1].clone())
+            {
+                for p in &mut packs {
+                    p.effect = Some(match effect.as_str() {
+                        "snow" => theme::Effect::Snow,
+                        "boo" => theme::Effect::Boo,
+                        _ => theme::Effect::None,
+                    });
+                }
+            }
+        }
         let catalog_field =
             cx.new(|cx| TextInput::new(preferences.catalog_url.clone(), "Catalog URL", cx));
         let mut app = Self {
@@ -218,7 +243,7 @@ impl Desktop {
             install_pending: None,
             preview,
             preferences,
-            packs: store::parse(store::BUNDLED.as_bytes()).unwrap_or_default(),
+            packs,
             catalog_status: if preview {
                 "Bundled catalog · preview"
             } else {
@@ -292,6 +317,11 @@ impl Desktop {
                 .detach();
         }
         if preview {
+            if std::env::var("TBL_PREVIEW_EFFECT").as_deref() == Ok("boo") {
+                if let Some(pack) = app.packs.first_mut() {
+                    pack.effect = Some(theme::Effect::Boo);
+                }
+            }
             app.profiles = model::sample_profiles();
             app.hits = model::sample_hits();
             app.status = "Preview only. Sample worlds are not installed.".into();
@@ -723,11 +753,17 @@ impl Desktop {
                 }
             }
             Act::Delete => {
+                if self.editor_dirty(cx) || self.editor_saving.is_some() {
+                    self.flush_editor(cx);
+                    return;
+                }
                 if !self.busy {
                     self.modal = Some(Modal::Delete);
                 }
             }
             Act::ConfirmDelete => {
+                self.editing = false;
+                self.editor_save_task = None;
                 self.modal = None;
                 if let Some(p) = self.profiles.get(self.selected) {
                     self.dispatch(Command::Delete(p.clone()), cx);

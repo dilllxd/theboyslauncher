@@ -153,6 +153,7 @@ impl Service {
                     &crate::library::child(&root, std::path::Path::new(".store-pack.json"))?,
                     &pack,
                 )?;
+                crate::mod_options::save(&root, &resolved.mods)?;
                 if let Some(r) = &mut reservation {
                     r.commit();
                 }
@@ -182,7 +183,11 @@ impl Service {
                 })?;
                 // A duplicate is personal, not a second first-party catalog target.
                 let root = crate::library::profile_root(&copy.id)?;
-                for name in [".packwiz-ledger.json", ".store-pack.json"] {
+                for name in [
+                    ".packwiz-ledger.json",
+                    ".store-pack.json",
+                    ".pack-mods.json",
+                ] {
                     let path = crate::library::child(&root, std::path::Path::new(name))?;
                     if path.is_file() {
                         std::fs::remove_file(path)?;
@@ -204,7 +209,10 @@ impl Service {
                     .find(|p| p.id == id)
                     .context("Pack not found")?;
                 self.ensure_stopped(&p)?;
-                crate::library::toggle(&id, &name)?;
+                let root = crate::library::profile_root(&id)?;
+                if !crate::mod_options::toggle(&root, &name).await? {
+                    crate::library::toggle(&id, &name)?;
+                }
                 Ok("Mods changed".into())
             }
             Command::ModAdd(id, path) => {

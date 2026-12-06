@@ -22,6 +22,7 @@ pub struct Resolved {
     pub loader_version: Option<String>,
     pub files: DownloadPlan,
     pub policy: crate::ram::Policy,
+    pub mods: Vec<crate::mod_options::Mod>,
 }
 pub async fn resolve(pack: &Pack, dirs: &LauncherDirectories) -> Result<Resolved> {
     ensure!(crate::store::safe_id(&pack.entry.id), "Unsafe pack id");
@@ -40,13 +41,17 @@ pub async fn resolve(pack: &Pack, dirs: &LauncherDirectories) -> Result<Resolved
         version_id: pack.entry.id.clone(),
         items: vec![],
     });
-    if let Some(mods) = core::fetch_packwiz_metafile_download_plan(&plan).await? {
-        files.items.extend(mods.items);
-    }
     let mut destinations = HashSet::new();
     let root = PathBuf::from(&dirs.data_dir)
         .join("profiles")
         .join(&pack.entry.id);
+    let mods =
+        crate::mod_options::from_resolved(&root, core::fetch_packwiz_client_mods(&plan).await?)?;
+    files.items.extend(
+        mods.iter()
+            .filter(|m| !m.optional || m.enabled)
+            .map(|m| m.download.clone()),
+    );
     for item in &files.items {
         let relative = Path::new(&item.destination)
             .strip_prefix(&root)
@@ -67,6 +72,7 @@ pub async fn resolve(pack: &Pack, dirs: &LauncherDirectories) -> Result<Resolved
         loader_version: info.loader_version,
         files,
         policy,
+        mods,
     })
 }
 pub fn digest(path: &Path) -> Result<String> {
@@ -250,6 +256,43 @@ pub async fn apply(
     let kept = delta.kept.len();
     drop(cleanup);
     Ok(kept)
+}
+pub async fn apply_optional_download(root: &Path, item: &DownloadItem) -> Result<()> {
+    let destination = Path::new(&item.destination);
+    let relative = destination.strip_prefix(root)?;
+    child(root, relative)?;
+    ensure!(!destination.exists(), "Mod already exists");
+    let stage = child(
+        root,
+        Path::new(&format!(".optional-{}", uuid::Uuid::new_v4())),
+    )?;
+    std::fs::create_dir(&stage)?;
+    let _cleanup = Stage(stage.clone());
+    let mut copy = item.clone();
+    copy.destination = stage.join("mod.jar").to_string_lossy().into_owned();
+    core::execute_download_plan_with_event_callback(
+        &DownloadPlan {
+            version_id: "optional".into(),
+            items: vec![copy.clone()],
+        },
+        |_| Ok(()),
+    )
+    .await?;
+    ensure!(!destination.exists(), "Mod changed while downloading");
+    std::fs::create_dir_all(destination.parent().context("Missing mod folder")?)?;
+    std::fs::rename(&copy.destination, destination)?;
+    let result = (|| -> Result<()> {
+        let mut ledger = load(root)?;
+        ledger.files.insert(
+            relative.to_str().context("Invalid path")?.into(),
+            digest(destination)?,
+        );
+        crate::store::atomic_json(&ledger_path(root)?, &ledger)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(destination);
+    }
+    result
 }
 struct Stage(PathBuf);
 impl Drop for Stage {

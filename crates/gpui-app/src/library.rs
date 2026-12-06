@@ -47,33 +47,81 @@ pub struct ModFile {
     pub icon: Option<PathBuf>,
 }
 pub fn mods(id: &str) -> Result<Vec<ModFile>> {
-    let root = profile_root(id)?;
-    let dir = child(&root, Path::new("mods"))?;
-    if !dir.exists() {
-        return Ok(vec![]);
-    }
+    mods_at(&profile_root(id)?)
+}
+fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
+    let dir = child(root, Path::new("mods"))?;
+    let inventory = crate::mod_options::load(root)?;
+    let owned = crate::packwiz::load(root)?.files;
     let mut files = vec![];
-    for e in std::fs::read_dir(&dir)? {
-        let e = e?;
-        if e.file_type()?.is_file() {
-            if let Some(n) = e.file_name().to_str() {
-                if n.ends_with(".jar") || n.ends_with(".jar.disabled") {
-                    files.push(ModFile {
-                        name: n.into(),
-                        enabled: n.ends_with(".jar"),
-                        title: n
-                            .trim_end_matches(".disabled")
-                            .trim_end_matches(".jar")
-                            .replace(['_', '-'], " "),
-                        optional: true,
-                        icon: None,
-                    });
-                }
+    if dir.exists() {
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            if !e.file_type()?.is_file() {
+                continue;
             }
+            let Some(n) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !n.ends_with(".jar") && !n.ends_with(".jar.disabled") {
+                continue;
+            }
+            let base = n.trim_end_matches(".disabled");
+            let relative = format!("mods/{base}");
+            let m = inventory.iter().find(|m| m.relative == relative);
+            let info = crate::mod_metadata::inspect(root, &e.path()).unwrap_or_default();
+            let title = m
+                .map(|m| m.name.clone())
+                .or(info.name)
+                .unwrap_or_else(|| clean_mod_filename(base));
+            let icon = info
+                .icon
+                .and_then(|p| child(root, Path::new(&p)).ok())
+                .filter(|p| p.is_file());
+            files.push(ModFile {
+                name: n.clone(),
+                title,
+                enabled: n.ends_with(".jar"),
+                optional: m
+                    .map(|m| m.optional)
+                    .unwrap_or(!owned.contains_key(&relative)),
+                icon,
+            });
         }
     }
-    files.sort_by_key(|m| m.name.to_lowercase());
+    for m in &inventory {
+        if !m.relative.starts_with("mods/") || !m.relative.ends_with(".jar") {
+            continue;
+        }
+        let path = child(root, Path::new(&m.relative))?;
+        let disabled = child(root, Path::new(&format!("{}.disabled", m.relative)))?;
+        if !path.exists() && !disabled.exists() && m.optional {
+            files.push(ModFile {
+                name: path
+                    .file_name()
+                    .context("Missing mod filename")?
+                    .to_string_lossy()
+                    .into(),
+                title: m.name.clone(),
+                enabled: false,
+                optional: true,
+                icon: None,
+            });
+        }
+    }
+    files.sort_by_key(|m| (!m.optional, m.title.to_lowercase()));
     Ok(files)
+}
+fn clean_mod_filename(n: &str) -> String {
+    let base = n.trim_end_matches(".jar");
+    let cut = base
+        .char_indices()
+        .find_map(|(i, c)| {
+            ((c == '-' || c == '_') && base[i + 1..].starts_with(|c: char| c.is_ascii_digit()))
+                .then_some(i)
+        })
+        .unwrap_or(base.len());
+    crate::mod_metadata::clean(&base[..cut].replace(['_', '-'], " "))
 }
 pub fn toggle(id: &str, name: &str) -> Result<()> {
     ensure!(
@@ -81,6 +129,11 @@ pub fn toggle(id: &str, name: &str) -> Result<()> {
         "Not a mod file"
     );
     let root = profile_root(id)?;
+    let relative = format!("mods/{}", name.trim_end_matches(".disabled"));
+    ensure!(
+        !crate::packwiz::load(&root)?.files.contains_key(&relative),
+        "This mod is required by the pack"
+    );
     let from = child(&root, &Path::new("mods").join(name))?;
     let target = if let Some(n) = name.strip_suffix(".disabled") {
         n.to_owned()
@@ -98,6 +151,11 @@ pub fn remove(id: &str, name: &str) -> Result<()> {
         "Not a mod file"
     );
     let root = profile_root(id)?;
+    let relative = format!("mods/{}", name.trim_end_matches(".disabled"));
+    ensure!(
+        !crate::packwiz::load(&root)?.files.contains_key(&relative),
+        "Use the optional mod switch instead of removing a pack mod"
+    );
     let file = child(&root, &Path::new("mods").join(name))?;
     // Recoverable removal, not a permanent unlink.
     let trash = child(&root, Path::new(".removed-mods"))?;

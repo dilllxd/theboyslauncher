@@ -100,7 +100,7 @@ impl Desktop {
                 .into_any_element()
         }
     }
-    fn page_heading(&self, _label: &str, heading: &str, _description: &str) -> Div {
+    fn page_heading(&self, heading: &str) -> Div {
         div()
             .flex_1()
             .min_w_0()
@@ -262,7 +262,7 @@ impl Desktop {
                 .flex()
                 .items_start()
                 .justify_between()
-                .child(self.page_heading("", "Home", "Your worlds, ready when you are."))
+                .child(self.page_heading("Home"))
                 .child(self.button("home-new", "Create a pack", Act::New, false, !self.busy, cx)),
         );
         let mut recent = div().flex().gap_6();
@@ -431,7 +431,14 @@ impl Desktop {
                 )
                 .child(list);
         }
-        page
+        page.child(div().mt_7().child(self.button(
+            "quick-store",
+            "Explore the store",
+            Act::Page(Page::Discover),
+            false,
+            true,
+            cx,
+        )))
     }
 
     fn library_v2(&self, cx: &mut Context<Self>) -> Div {
@@ -507,11 +514,7 @@ impl Desktop {
                 .flex()
                 .items_start()
                 .justify_between()
-                .child(self.page_heading(
-                    "",
-                    "Your library",
-                    "Installed here. Make every pack your own.",
-                ))
+                .child(self.page_heading("Library"))
                 .child(self.button(
                     "library-new",
                     "Create a pack",
@@ -980,9 +983,7 @@ impl Desktop {
                             .child(optional_count.to_string()),
                     ),
             )
-            .child(muted(
-                "Make it yours. Changes apply when the game is closed.",
-            ))
+            .child(muted("Changes apply when the game is closed."))
             .child(
                 div()
                     .id("optional-mod-list")
@@ -1025,6 +1026,12 @@ impl Desktop {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
+                    .child("Removed mods are kept in .removed-mods (recoverable)."),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
                     .child("Only add mods you trust. Pack updates keep your choices."),
             );
         div().flex().flex_col().child(heading).child(
@@ -1059,11 +1066,7 @@ impl Desktop {
                 .items_start()
                 .justify_between()
                 .gap_6()
-                .child(self.page_heading(
-                    "",
-                    "TheBoys Store",
-                    "Packs we put together. Worlds worth getting lost in.",
-                ))
+                .child(self.page_heading("TheBoys Store"))
                 .child(div().w(px(300.)).flex_shrink_0().child(self.search.clone())),
         );
         if available.len() > 1 {
@@ -1581,11 +1584,9 @@ impl Desktop {
                     .flex_col()
                     .gap_1()
                     .child(
-                        div().font_weight(FontWeight::SEMIBOLD).child(
-                            self.account
-                                .clone()
-                                .unwrap_or_else(|| "Make yourself at home".into()),
-                        ),
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.account.clone().unwrap_or_else(|| "Account".into())),
                     )
                     .child(muted(if self.account.is_some() {
                         "Microsoft account connected"
@@ -1633,7 +1634,7 @@ impl Desktop {
         };
         div().flex().flex_col()
             .child(div().flex().items_start().justify_between()
-                .child(self.page_heading("JUST THE ESSENTIALS","Settings","Set it once. Get back to playing."))
+                .child(self.page_heading("Settings"))
                 .child(self.button("settings-save","Save settings",Act::Save,true,!self.busy,cx)))
             .child(account)
             .child(panel().mt_6().p_6().flex().flex_col().gap_4()
@@ -1648,7 +1649,7 @@ impl Desktop {
             .child(div().mt_8().flex().gap_8().items_start()
                 .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game defaults"))
-                    .child(field("Name for offline play",&self.fields[0]))
+                    .child(field("Name for local play",&self.fields[0]))
                     .child(field("Default memory (MB) · personal packs",&self.fields[1]))
                     .child(field("Java path · blank means automatic",&self.fields[2]))
                     .child(muted("Store packs choose memory automatically. Override it in Edit pack."))
@@ -2015,7 +2016,7 @@ impl Desktop {
                         window.paint_quad(quad(
                             rect,
                             px(3.),
-                            rgb(0x536359),
+                            rgb(EDGE),
                             px(0.),
                             transparent_black(),
                             Default::default(),
