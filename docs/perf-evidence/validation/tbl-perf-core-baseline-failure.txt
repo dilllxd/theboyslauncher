@@ -1,0 +1,27 @@
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized] target(s) in 1.29s
+     Running unittests src/lib.rs (target/debug/deps/launcher_core-d588ffe64560abc4)
+
+running 1 test
+test tests::download_plan_includes_client_asset_index_and_libraries ... FAILED
+
+failures:
+
+---- tests::download_plan_includes_client_asset_index_and_libraries stdout ----
+
+thread 'tests::download_plan_includes_client_asset_index_and_libraries' (4465) panicked at crates/launcher-core/src/lib.rs:29435:9:
+assertion failed: plan.items.iter().any(|item|
+        item.kind == DownloadKind::NativeLibrary &&
+                item.id ==
+                    "native-library-com.example:native:1.0.0-natives-windows" &&
+            item.destination ==
+                "C:/cache/natives/1.21.8/native-1.0.0-natives-windows.jar")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::download_plan_includes_client_asset_index_and_libraries
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 366 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p launcher-core --lib`

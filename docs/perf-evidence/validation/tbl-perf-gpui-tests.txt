@@ -1,0 +1,38 @@
+    Finished `test` profile [unoptimized] target(s) in 0.37s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/main.rs (/home/kit/theboyslauncher-gpui/target/debug/deps/tbl_desktop-f3e049af4a61aba1)
+
+running 30 tests
+test library::tests::child_rejects_escape_and_links ... ok
+test library::tests::editor_locks_versions_and_keeps_unrelated_fields ... ok
+test model::tests::external_text_removes_controls_and_bidi ... ok
+test model::tests::new_world_accepts_latest_and_rejects_empty_name ... ok
+test mod_metadata::tests::reads_fabric_and_forge_names_without_executing_or_extracting ... ok
+test model::tests::settings_clamp_minimum_and_clear_java ... ok
+test model::tests::settings_roundtrip_keeps_unrelated_fields ... ok
+test model::tests::settings_validate_memory_and_name ... ok
+test mod_options::tests::choices_survive_jar_renames_and_required_mods_are_locked ... ok
+test model::tests::page_routing_has_no_friends_feature ... ok
+test packwiz::tests::live_winterpack_native_metadata ... ignored, Live metadata and provider requests, run explicitly with --ignored
+test packwiz::tests::disabled_mods_and_paths_are_preserved ... ok
+test ram::tests::machine_sizes_and_busy_pcs ... ok
+test ram::tests::jvm_flags_do_not_duplicate_collectors ... ok
+test packwiz::tests::incremental_only_changed_removes_deleted_and_preserves_user_files ... ok
+test ram::tests::manual_and_explicit_large_pack ... ok
+test service::tests::install_guard_cleans_only_its_owned_uncommitted_directory ... ok
+test service::tests::live_linux_archive_install_and_real_game_start ... ignored, Downloads Minecraft from Mojang and opens a real game; requires DISPLAY and a disposable root
+test service::tests::platform_filter_never_downloads_windows_java_on_unix ... ok
+test service::tests::rejects_untrusted_browser_urls_without_starting_a_browser ... ok
+test store::tests::existing_catalog_is_supported_without_new_fields ... ok
+test store::tests::empty_search_keeps_category_filtering_and_source_indices ... ok
+test store::tests::optional_extensions_and_wrapped_legacy_format ... ok
+test store::tests::rejects_unsafe_ids_duplicates_and_urls ... ok
+test store::tests::saved_catalog_is_url_scoped_and_revalidated ... ok
+test theme::tests::motion_policy_and_colors ... ok
+test theme::tests::stone_is_aa_and_pack_buttons_are_aaa ... ok
+test views::layout_tests::target_sizes_keep_breathing_room_and_bound_content ... ok
+test store::tests::oversized_saved_catalog_is_rejected ... ok
+test service::tests::real_core_create_settings_launch_stop_and_refresh_isolated ... ok
+
+test result: ok. 28 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.53s

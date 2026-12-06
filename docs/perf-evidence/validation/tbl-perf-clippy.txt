@@ -1,0 +1,6 @@
+    Checking shared v0.1.0 (/home/kit/tbl-perf/crates/shared)
+    Checking launcher-core v0.1.0 (/home/kit/tbl-perf/crates/launcher-core)
+    Checking theboyslauncher-gpui v0.1.0 (/home/kit/tbl-perf/crates/gpui-app)
+    Finished `dev` profile [unoptimized] target(s) in 6.01s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`

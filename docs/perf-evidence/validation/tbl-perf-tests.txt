@@ -1,0 +1,490 @@
+   Compiling shared v0.1.0 (/home/kit/tbl-perf/crates/shared)
+   Compiling launcher-core v0.1.0 (/home/kit/tbl-perf/crates/launcher-core)
+   Compiling theboyslauncher-gpui v0.1.0 (/home/kit/tbl-perf/crates/gpui-app)
+    Finished `test` profile [unoptimized] target(s) in 17.73s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (theboyslauncher-gpui/target/debug/deps/launcher_core-59c5ec3c471a1ea2)
+
+running 367 tests
+test tests::all_discover_search_uses_public_catalog_providers ... ok
+test tests::all_discover_search_extracts_private_ftb_shortcut_codes ... ok
+test tests::all_discover_search_interleaves_provider_results_before_truncating ... ok
+test tests::archive_profile_rejects_blank_or_missing_ids ... ok
+test tests::archive_profile_removes_catalog_entry_and_returns_profile ... ok
+test tests::atlauncher_install_plan_builds_profile_and_downloads ... ok
+test tests::atlauncher_install_plan_extracts_client_archive_entries ... ok
+test tests::atlauncher_install_plan_downloads_and_extracts_configs_bundle ... ok
+test tests::atlauncher_search_results_filter_public_packs ... ok
+test tests::atlauncher_latest_version_resolves_from_pack_index ... ok
+test tests::authenticated_launch_plan_rejects_invalid_session ... ok
+test tests::authenticated_minecraft_session_does_not_persist_without_entitlement ... ok
+test tests::authenticated_minecraft_session_persists_to_json ... ok
+test tests::authenticated_launch_plan_uses_session_identity_and_token ... ok
+test tests::create_profile_rejects_duplicate_slug ... ok
+test tests::create_profile_persists_sorted_profile ... ok
+test tests::curated_pack_file_download_plan_rejects_unknown_pack ... ok
+test tests::curated_pack_file_download_plan_targets_profile_directory ... ok
+test tests::curated_pack_file_plan_can_use_remote_only_catalog_entry ... ok
+test tests::curseforge_archive_extract_rejects_escaping_overrides ... ok
+test tests::curseforge_archive_plan_reads_manifest_and_extracts_overrides ... ok
+test tests::curseforge_download_url_uses_file_id_path_and_encoded_filename ... ok
+test tests::curseforge_archive_plan_resolves_required_files_without_download_urls ... ok
+test tests::curseforge_exact_project_file_links_build_keyless_download_plan ... ok
+test tests::curseforge_file_response_builds_archive_download_plan ... ok
+test tests::curseforge_exact_project_id_query_accepts_prism_style_hash_id ... ok
+test tests::curseforge_keyless_search_accepts_public_pack_page_url ... ok
+test tests::curseforge_keyless_search_browses_seed_packs_without_api_key ... ok
+test tests::curseforge_keyless_search_builds_installable_slug_guess ... ok
+test tests::curseforge_keyless_search_matches_known_pack_query ... ok
+test tests::curseforge_manifest_resolved_file_builds_mod_download_item ... ok
+test tests::curseforge_manifest_resolved_file_falls_back_to_public_download_url ... ok
+test tests::curseforge_plain_slug_links_build_keyless_latest_download_plan ... ok
+test tests::curseforge_project_id_resolves_from_slug_search_results ... ok
+test tests::curseforge_project_response_builds_search_result_with_icon ... ok
+test tests::curseforge_search_results_keep_pack_files_without_direct_download_url ... ok
+test tests::curseforge_search_results_select_downloadable_modpack_file ... ok
+test tests::delete_profile_rejects_blank_missing_or_unsafe_ids ... ok
+test tests::curseforge_slug_file_links_build_keyless_download_plan ... ok
+test tests::direct_pack_file_plan_skips_packwiz_metafiles ... ok
+test tests::delete_profile_removes_catalog_entry_and_managed_profile_directory_only ... ok
+test tests::discover_provider_query_recognizes_curseforge_install_scheme ... ok
+test tests::download_artifact_plan_reports_pending_items_without_execution ... ok
+test tests::discover_provider_query_recognizes_provider_page_links ... ok
+test tests::download_item_label_includes_kind_and_human_size ... ok
+test tests::download_item_rejects_non_http_urls_before_requesting ... ok
+test tests::download_item_does_not_retry_non_transient_http_status ... ok
+test tests::download_item_writer_persists_valid_bytes ... ok
+test tests::download_item_writer_rejects_murmur2_mismatch ... ok
+test tests::download_item_writer_rejects_sha1_mismatch ... ok
+test tests::download_item_writer_rejects_sha256_mismatch ... ok
+test tests::download_item_writer_rejects_sha512_and_md5_mismatch ... ok
+test tests::download_item_writer_replaces_existing_stale_pack_file ... ok
+test tests::download_item_writer_skips_existing_valid_file ... ok
+test tests::download_item_writer_validates_murmur2 ... ok
+test tests::download_item_writer_validates_sha512_and_md5 ... ok
+test tests::download_plan_adds_modern_jna_for_old_narrator_snapshots ... ok
+test tests::download_plan_applies_os_rules_to_libraries ... ok
+test tests::download_plan_empty_plan_completes_without_verification_step ... ok
+test tests::download_plan_empty_stream_completes_without_calling_writer ... ok
+test tests::download_plan_executor_rejects_missing_fixture_bytes ... ok
+test tests::download_plan_executor_reuses_existing_valid_items ... ok
+test tests::download_plan_executor_runs_independent_files_concurrently ... ok
+test tests::download_plan_executor_serializes_duplicate_destinations ... ok
+test tests::download_plan_executor_streams_failed_event_before_error ... ok
+test tests::download_plan_executor_streams_live_progress_events ... ok
+test tests::download_plan_executor_writes_items_and_reports_progress ... ok
+test tests::download_plan_extends_with_asset_objects ... ok
+test tests::download_plan_includes_client_asset_index_and_libraries ... FAILED
+test tests::download_plan_rejects_escaping_library_paths ... ok
+test tests::download_plan_rejects_invalid_asset_hashes ... ok
+test tests::download_plan_rejects_non_http_manifest_urls ... ok
+test tests::download_plan_summary_includes_known_and_unknown_sizes ... ok
+test tests::download_retry_status_classification_is_conservative ... ok
+test tests::duplicate_profile_copies_managed_data_as_independent_profile ... ok
+test tests::duplicate_profile_rejects_blank_missing_or_unsafe_ids ... ok
+test tests::explicit_server_quick_join_overrides_profile_default_server ... ok
+test tests::fabric_and_quilt_modloader_metadata_plans_use_requested_loader_version ... ok
+test tests::forge_install_profile_preserves_client_processors_in_cached_metadata ... ok
+test tests::forge_installer_metadata_feeds_dependencies_and_launch_plan ... ok
+test tests::forge_installer_processor_command_specs_read_cached_jar_main_classes ... ok
+test tests::forge_installer_processor_plan_substitutes_client_arguments ... ok
+test tests::ftb_install_plan_builds_profile_and_client_file_downloads ... ok
+test tests::ftb_latest_version_resolves_from_pack_detail ... ok
+test tests::ftb_legacy_archive_rejects_path_traversal ... ok
+test tests::ftb_legacy_metadata_builds_download_and_extract_plan ... ok
+test tests::ftb_legacy_search_results_parse_public_feed ... ok
+test tests::ftb_private_search_results_preserve_private_code ... ok
+test tests::ftb_search_index_keeps_only_ftb_pack_ids ... ok
+test tests::ftb_search_result_extracts_latest_version_targets ... ok
+test tests::import_plan_detects_multimc_loader_and_game_version_metadata ... ok
+test tests::import_plan_execution_can_overwrite_existing_destinations ... ok
+test tests::import_plan_execution_can_rename_existing_destinations ... ok
+test tests::import_plan_execution_can_skip_existing_destinations ... ok
+test tests::import_plan_execution_copies_existing_items_without_mutating_source ... ok
+test tests::import_plan_execution_copies_nested_minecraft_data_items ... ok
+test tests::import_plan_execution_rejects_existing_destinations ... ok
+test tests::import_plan_execution_rejects_out_of_bounds_destination ... ok
+test tests::import_plan_rejects_missing_source_directory ... ok
+test tests::import_plan_reports_copy_candidates_without_mutating ... ok
+test tests::import_plan_uses_nested_minecraft_data_folder_when_present ... ok
+test tests::imported_profile_is_persisted_after_successful_import ... ok
+test tests::imported_profile_persistence_updates_existing_profile_id ... ok
+test tests::install_auxiliary_download_plan_combines_pack_files_and_modloader ... ok
+test tests::install_auxiliary_download_plan_for_pack_profile_uses_packwiz_and_modloader ... ok
+test tests::install_pack_plan_can_use_remote_only_catalog_entry ... ok
+test tests::install_pack_plan_has_ordered_progress_events ... ok
+test tests::install_pack_plan_reports_prepare_for_current_installed_profile ... ok
+test tests::install_pack_plan_reports_update_for_outdated_installed_profile ... ok
+test tests::install_pack_plan_uses_setup_label_for_repair_needed_profiles ... ok
+test tests::install_pack_rejects_unknown_packs ... ok
+test tests::installed_pack_profile_persists_new_profile ... ok
+test tests::installed_pack_profile_updates_metadata_and_keeps_launch_customizations ... ok
+test tests::installer_with_version_json_preserves_top_level_install_profile_libraries ... ok
+test tests::java_argument_file_quoting_escapes_special_characters ... ok
+test tests::java_launch_executable_selection_rejects_incompatible_runtime ... ok
+test tests::java_launch_executable_selection_returns_compatible_path ... ok
+test tests::java_release_file_parser_reads_java_version ... ok
+test tests::java_runtime_manifest_parses_bare_array ... ok
+test tests::java_runtime_manifest_parses_object_and_normalizes_entries ... ok
+test tests::java_runtime_manifest_rejects_duplicate_or_unsafe_entries ... ok
+test tests::java_runtime_selection_can_use_bundled_runtime ... ok
+test tests::java_runtime_selection_prefers_lowest_satisfying_runtime ... ok
+test tests::java_runtime_selection_requires_java_8_for_legacy_profiles ... ok
+test tests::java_runtime_summary_can_be_built_from_version_output ... ok
+test tests::java_version_parser_handles_legacy_and_modern_versions ... ok
+test tests::launch_failed_operation_plan_records_spawn_error ... ok
+test tests::launch_operation_plan_records_started_process ... ok
+test tests::launch_plan_can_use_minecraft_version_json_arguments_and_main_class ... FAILED
+test tests::launch_plan_honors_minecraft_argument_feature_rules ... FAILED
+test tests::launch_plan_prepends_modern_jna_for_old_narrator_snapshots ... FAILED
+test tests::launch_plan_substitutes_minecraft_version_type_from_metadata ... FAILED
+test tests::launch_plan_uses_cached_fabric_metadata_for_main_class_and_classpath ... FAILED
+test tests::launch_plan_uses_cached_minecraft_version_details_when_available ... FAILED
+test tests::launch_plan_uses_legacy_minecraft_arguments_string ... FAILED
+test tests::launch_plan_uses_profile_jvm_args_resolution_and_default_server ... FAILED
+test tests::launch_planning_failed_operation_plan_records_java_error ... ok
+test tests::launcher_event_log_ignores_dropped_subscribers ... ok
+test tests::launcher_event_log_keeps_newest_events_within_capacity ... ok
+test tests::launcher_event_log_notifies_subscribers ... ok
+test tests::launcher_event_log_records_plan_events_in_order ... ok
+test tests::launcher_event_log_records_single_live_event ... ok
+test tests::launcher_event_log_stores_player_facing_download_progress ... ok
+test tests::launcher_root_env_override_is_used_for_all_local_directories ... ok
+test tests::launcher_specific_directory_env_overrides_win_over_root ... ok
+test tests::legacy_minecraft_arguments_do_not_get_modern_resolution_flags ... FAILED
+test tests::legacy_profiles_load_with_default_launch_metadata ... ok
+test tests::live_curseforge_archive_plan_reads_enigmatica_export ... ignored, downloads the live Enigmatica 9 Expert CurseForge export and validates archive planning without downloading every mod
+test tests::live_dylan_catalog_and_winterpack_packwiz_metadata_parse ... ignored, hits live modpacks.dylan.lol and packwiz metadata endpoints
+test tests::live_modrinth_discover_search_resolves_installable_archive ... ignored, hits live Modrinth search and project-version APIs without downloading the archive
+test tests::live_modrinth_loader_matrix_install_artifacts_pass_launch_preflight ... ignored, downloads live Fabric, Forge, NeoForge, and Quilt Modrinth packs plus loader and vanilla artifacts before launch preflight
+test tests::live_neoforge_install_artifacts_pass_launch_preflight ... ignored, downloads live NeoForge, vanilla, and processor artifacts before launch preflight
+test tests::live_neoforge_installer_extracts_launch_metadata_and_dependencies ... ignored, downloads the live NeoForge seed-catalog installer and verifies extracted launch dependencies
+test tests::live_neoforge_installer_processors_resolve_command_specs_from_real_jars ... ignored, downloads real NeoForge installer dependencies and resolves client processor Java command specs
+test tests::live_neoforge_launch_process_survives_startup_and_can_stop ... ignored, downloads live NeoForge artifacts, starts the real Minecraft Java process, verifies it survives startup, and stops it
+test tests::live_public_fabric_packwiz_install_artifacts_pass_launch_preflight ... ignored, downloads live public Fabric packwiz, Fabric loader, and vanilla artifacts before launch preflight
+test tests::live_public_fabric_packwiz_install_planning_uses_standard_pack_metadata ... ignored, hits a public GitHub-hosted packwiz Fabric pack plus Fabric metadata planning
+test tests::live_public_fabric_packwiz_launch_process_survives_startup_and_can_stop ... ignored, downloads live public Fabric packwiz artifacts, starts the real Minecraft Java process, verifies it survives startup, and stops it
+test tests::live_public_modrinth_mrpack_install_artifacts_pass_launch_preflight ... ignored, downloads a live public Modrinth .mrpack, Fabric loader, pack files, and vanilla artifacts before launch preflight
+test tests::live_remote_winterpack_install_planning_uses_packwiz_and_forge_metadata ... ignored, hits live modpacks.dylan.lol, packwiz metadata, and modloader metadata endpoints
+test tests::live_vanilla_compat_version_launch_process_survives_startup_and_can_stop ... ignored, downloads and launches the vanilla Minecraft version from THEBOYS_VANILLA_COMPAT_VERSION, then stops it
+test tests::live_vanilla_delete_removes_profile_data_but_keeps_shared_cache ... ignored, downloads live vanilla Minecraft artifacts, deletes the managed profile instance, and verifies shared cache is retained
+test tests::live_vanilla_launch_process_survives_startup_and_can_stop ... ignored, downloads live vanilla Minecraft artifacts, starts the real Java process, verifies it survives startup, and stops it
+test tests::live_winterpack_delete_removes_profile_data_but_keeps_shared_cache ... ignored, downloads full live WinterPack artifacts, deletes the managed profile instance, and verifies shared cache is retained
+test tests::live_winterpack_forge_installer_extracts_launch_metadata_and_dependencies ... ignored, downloads the live Forge installer declared by the current WinterPack pack.toml
+test tests::live_winterpack_install_artifacts_pass_launch_preflight ... ignored, downloads full live WinterPack vanilla, packwiz, Forge, and mod artifacts before launch preflight
+test tests::live_winterpack_launch_process_survives_startup_and_can_stop ... ignored, downloads full live WinterPack artifacts, starts the real Minecraft Java process, verifies it survives startup, and stops it
+test tests::live_winterpack_repair_restores_deleted_launch_dependency ... ignored, downloads full live WinterPack artifacts, deletes a Forge dependency, repairs it, and verifies launch preflight
+test tests::live_winterpack_stored_authenticated_command_uses_saved_session ... ignored, requires an existing live smoke root with installed WinterPack artifacts and a stored Microsoft/Minecraft session
+test tests::live_winterpack_stored_authenticated_launch_process_survives_startup_and_can_stop ... ignored, requires an existing live smoke root with installed WinterPack artifacts and a stored Microsoft/Minecraft session, then starts real Java
+test tests::long_java_process_uses_argument_file ... ok
+test tests::managed_java_candidate_paths_scan_launcher_runtime_layouts ... ok
+test tests::managed_java_runtime_download_plan_rejects_archive_path_escape ... ok
+test tests::managed_java_runtime_download_plan_rejects_non_http_urls ... ok
+test tests::managed_java_runtime_download_plan_targets_runtime_directory ... ok
+test tests::managed_java_runtime_install_extracts_tar_gz_archive ... ok
+test tests::managed_java_runtime_install_extracts_zip_archive ... ok
+test tests::managed_java_runtime_install_plan_rejects_missing_archive ... ok
+test tests::managed_java_runtime_install_plan_rejects_non_runtime_items ... ok
+test tests::managed_java_runtime_install_plan_validates_staged_archive ... ok
+test tests::managed_java_runtime_install_rejects_tar_gz_path_traversal ... ok
+test tests::managed_java_runtime_install_rejects_zip_path_traversal ... ok
+test tests::managed_java_runtime_summary_can_use_release_file_after_extract ... ok
+test tests::managed_process_lifecycle_event_records_exits ... ok
+test tests::managed_process_lifecycle_event_records_requested_stops_as_completed ... ok
+test tests::managed_process_lifecycle_event_skips_running_output_updates ... ok
+test tests::mark_profile_launched_rejects_missing_or_blank_values ... ok
+test tests::mark_profile_launched_updates_last_played_without_reordering ... ok
+test tests::mark_profile_launched_uses_unix_timestamp_marker ... ok
+test tests::auth_http_client_times_out_slow_auth_endpoints ... ok
+test tests::microsoft_auth_flow_builds_authorization_url ... ok
+test tests::microsoft_auth_flow_rejects_missing_or_unsupported_client_ids ... ok
+test tests::microsoft_callback_builds_token_exchange_plan ... ok
+test tests::microsoft_callback_rejects_control_character_codes ... ok
+test tests::microsoft_callback_rejects_duplicate_sensitive_query_params ... ok
+test tests::microsoft_callback_rejects_state_mismatch_and_oauth_errors ... ok
+test tests::microsoft_callback_rejects_unconfigured_redirect_uri ... ok
+test tests::microsoft_refresh_token_form_rejects_unsupported_scopes ... ok
+test tests::microsoft_refresh_token_form_uses_stored_client_and_refresh_token ... ok
+test tests::microsoft_token_exchange_form_preserves_planned_fields ... ok
+test tests::microsoft_token_exchange_plan_rejects_conflicting_renderer_form_fields ... ok
+test tests::microsoft_token_exchange_plan_rejects_malformed_renderer_codes ... ok
+test tests::microsoft_token_response_parses_success ... ok
+test tests::microsoft_token_response_rejects_error_body ... ok
+test tests::microsoft_token_response_rejects_missing_access_token ... ok
+test tests::minecraft_entitlements_response_detects_ownership ... ok
+test tests::minecraft_login_payload_uses_xbl_identity_token_format ... ok
+test tests::minecraft_manifest_rejects_unknown_versions ... ok
+test tests::minecraft_manifest_resolves_explicit_snapshot ... ok
+test tests::minecraft_manifest_resolves_latest_release_by_default ... ok
+test tests::minecraft_metadata_fetch_rejects_non_http_urls_before_requesting ... ok
+test tests::minecraft_profile_response_parses_simple_uuid ... ok
+test tests::minecraft_profile_response_rejects_invalid_names ... ok
+test tests::minecraft_services_token_response_parses_success ... ok
+test tests::minecraft_version_detector_accepts_releases_snapshots_and_prereleases ... ok
+test tests::modloader_classpath_deduplicates_vanilla_library_entries ... FAILED
+test tests::modloader_classpath_keeps_classified_maven_artifacts ... ok
+test tests::modloader_classpath_prefers_later_maven_artifact_versions ... ok
+test tests::modloader_download_plan_builds_fabric_metadata_item ... ok
+test tests::modloader_download_plan_builds_forge_installer_item ... ok
+test tests::modloader_download_plan_builds_neoforge_installer_item ... ok
+test tests::modloader_download_plan_prefers_packwiz_forge_version ... ok
+test tests::modloader_download_plan_rejects_missing_installer_catalog_entries ... ok
+test tests::modloader_download_plan_rejects_vanilla_profiles ... ok
+test tests::modloader_metadata_accepts_single_entry_response ... ok
+test tests::modloader_metadata_accepts_string_main_class ... ok
+test tests::download_item_retries_transient_http_status_and_writes_success ... ok
+test tests::modloader_metadata_builds_dependency_download_plan ... ok
+test tests::modloader_processor_command_spec_accepts_existing_classpath_entries ... ok
+test tests::modloader_processor_command_spec_rejects_missing_classpath_entries ... ok
+test tests::modloader_processor_executor_rejects_output_hash_mismatch ... ok
+test tests::modloader_processor_command_spec_rejects_missing_main_class ... ok
+test tests::modloader_processor_executor_runs_in_order_and_verifies_outputs ... ok
+test tests::modloader_processor_executor_streams_events_as_processors_run ... ok
+test tests::modloader_processor_executor_streams_failed_event_before_error ... ok
+test tests::modpack_catalog_parses_legacy_remote_shape ... ok
+test tests::modrinth_archive_resolution_from_version_json_rejects_non_https_archive ... ok
+test tests::modrinth_archive_resolution_from_version_json_uses_exact_version ... ok
+test tests::modrinth_archive_resolution_prefers_primary_mrpack_file ... ok
+test tests::modrinth_archive_resolution_rejects_missing_archives ... ok
+test tests::modrinth_search_results_keep_modpack_hits_and_loader_summary ... ok
+test tests::modrinth_archive_plan_reads_index_and_extracts_overrides ... ok
+test tests::murmur2_fingerprint_ignores_curseforge_whitespace_bytes ... ok
+test tests::native_actions_validate_required_subjects ... ok
+test tests::native_library_extraction_rejects_path_traversal ... ok
+test tests::offline_launch_plan_can_include_server_quick_join ... FAILED
+test tests::offline_launch_plan_rejects_invalid_server_targets ... ok
+test tests::native_library_extraction_writes_allowed_native_files_only ... ok
+test tests::offline_launch_plan_uses_profile_settings_and_directories ... FAILED
+test tests::offline_uuid_seed_is_valid_deterministic_uuid ... ok
+test tests::pack_file_download_item_rejects_non_http_urls ... ok
+test tests::pack_file_download_item_rejects_profile_escape_targets ... ok
+test tests::pack_install_version_can_fall_back_to_minecraft_versioned_pack ... ok
+test tests::pack_install_version_prefers_matching_profile_game_version ... ok
+test tests::pack_install_version_rejects_unknown_game_version ... ok
+test tests::pack_profile_rejects_invalid_packwiz_minecraft_version ... ok
+test tests::offline_launch_plan_rejects_unknown_profiles ... ok
+test tests::pack_profile_uses_catalog_and_packwiz_metadata ... ok
+test tests::pack_summaries_mark_mismatched_installed_pack_version_update_available ... ok
+test tests::pack_summaries_mark_missing_profiles_not_installed ... ok
+test tests::pack_summaries_treat_legacy_installed_profile_as_ready ... ok
+test tests::pack_summaries_mark_matching_installed_pack_version_ready ... ok
+test tests::packwiz_index_download_plan_marks_preserved_files ... ok
+test tests::packwiz_index_download_plan_preserves_murmur2_hashes ... ok
+test tests::packwiz_index_download_plan_preserves_sha1_hashes ... ok
+test tests::packwiz_index_download_plan_preserves_sha512_and_md5_hashes ... ok
+test tests::packwiz_index_download_plan_resolves_manifest_index_and_files ... ok
+test tests::packwiz_index_fetch_rejects_pack_manifest_hash_mismatch ... ok
+test tests::packwiz_index_toml_parses_file_entries ... ok
+test tests::packwiz_client_inventory_includes_disabled_options_but_never_server_mods ... ok
+test tests::packwiz_index_toml_rejects_escaping_file_paths ... ok
+test tests::packwiz_metafile_rejects_bad_curseforge_metadata ... ok
+test tests::packwiz_metafile_fetch_rejects_index_hash_mismatch ... ok
+test tests::packwiz_metafile_rejects_bad_modrinth_metadata_and_response_hashes ... ok
+test tests::packwiz_metafile_rejects_unsafe_filename_and_unsupported_hash ... ok
+test tests::packwiz_metafile_resolves_curseforge_provider_download_item ... ok
+test tests::packwiz_metafile_resolves_direct_url_murmur2_download_item ... ok
+test tests::packwiz_metafile_resolves_modrinth_provider_download_item ... ok
+test tests::packwiz_metafile_skips_server_only_and_disabled_optional_files ... ok
+test tests::packwiz_metafile_resolves_direct_url_download_item ... ok
+test tests::packwiz_modloader_plan_uses_pack_metadata_over_stale_profile_loader ... ok
+test tests::packwiz_pack_toml_parses_standard_manifest_versions ... ok
+test tests::packwiz_pack_toml_rejects_multiple_modloaders ... ok
+test tests::preserved_pack_file_executor_keeps_existing_destination ... ok
+test tests::process_arg_redaction_hides_access_tokens ... ok
+test tests::process_command_spec_allows_bare_java_executable_names_from_path ... ok
+test tests::process_command_spec_allows_existing_asset_index_and_natives_directory ... ok
+test tests::process_command_spec_allows_existing_classpath_entries_and_wildcards ... ok
+test tests::process_command_spec_allows_legacy_assets_dir_without_asset_index ... ok
+test tests::process_command_spec_is_built_from_launch_plan ... ok
+test tests::process_command_spec_redaction_hides_sensitive_summary_args ... ok
+test tests::process_command_spec_rejects_classpath_flag_without_value ... ok
+test tests::process_command_spec_rejects_malformed_classpath_wildcards ... ok
+test tests::process_command_spec_rejects_missing_asset_index ... ok
+test tests::process_command_spec_rejects_missing_classpath_wildcard_directory ... ok
+test tests::process_command_spec_rejects_missing_concrete_classpath_entries ... ok
+test tests::process_command_spec_rejects_missing_explicit_java_executable_path ... ok
+test tests::process_command_spec_rejects_missing_natives_directory ... ok
+test tests::process_command_spec_reports_all_missing_launch_artifacts ... ok
+test tests::process_command_spec_validates_module_path_entries ... ok
+test tests::process_command_spec_requires_executable_and_working_dir ... ok
+test tests::process_log_export_writes_summary_and_output_lines ... ok
+test tests::process_output_reader_preserves_non_running_lifecycle_state ... ok
+test tests::process_registry_can_stop_running_processes ... ok
+test tests::process_registry_can_clear_exited_processes ... ok
+test tests::process_registry_captures_output_after_process_exits ... ok
+test tests::process_registry_notifies_subscribers_on_spawn_and_stop ... ok
+test tests::process_registry_notifies_subscribers_with_live_output ... ok
+test tests::process_registry_captures_output_while_process_runs ... ok
+test tests::process_registry_records_exited_processes ... ok
+test tests::process_registry_reports_truncated_output_counts ... ok
+test tests::process_registry_startup_wait_reports_fast_exit ... ok
+test tests::metadata_http_client_times_out_slow_metadata_endpoints ... ok
+test tests::process_working_dir_is_created ... ok
+test tests::profile_default_server_rejects_url_like_addresses ... ok
+test tests::profile_repair_version_comes_from_profile_catalog ... ok
+test tests::profiles_seed_to_json_when_missing ... ok
+test tests::quilt_coordinate_metadata_uses_maven_artifacts_without_stale_metadata_hashes ... ok
+test tests::recommended_java_manifest_entries_build_download_requests ... ok
+test tests::recommended_java_manifest_entry_targets_managed_runtime_download ... ok
+test tests::repair_auxiliary_download_plan_for_manual_profile_falls_back_to_modloader_only ... ok
+test tests::repair_auxiliary_download_plan_skips_modloader_for_vanilla_profiles ... ok
+test tests::repair_operation_plan_has_ordered_progress_events ... ok
+test tests::repair_pack_file_planning_only_uses_catalog_for_installed_pack_profiles ... ok
+test tests::repair_plan_does_not_require_java_runtime_selection ... FAILED
+test tests::repair_profile_rejects_unknown_profiles ... ok
+test tests::process_registry_startup_wait_keeps_running_processes ... ok
+test tests::required_java_major_tracks_minecraft_generations ... ok
+test tests::scanner_ignores_unmarked_instance_folders ... ok
+test tests::server_quick_join_allows_common_host_forms ... ok
+test tests::server_quick_join_rejects_url_like_addresses ... ok
+test tests::settings_round_trip_to_json ... ok
+test tests::settings_validation_rejects_invalid_memory_ranges ... ok
+test tests::short_or_non_java_process_keeps_inline_arguments ... ok
+test tests::scanner_detects_supported_launcher_roots ... ok
+test tests::snapshot_contains_local_launcher_data_without_demo_friends ... FAILED
+test tests::snapshot_from_catalog_uses_supplied_pack_metadata ... ok
+test tests::stored_authenticated_launch_plan_rejects_expired_session ... ok
+test tests::stored_authenticated_launch_plan_uses_persisted_session_identity ... FAILED
+test tests::stored_minecraft_account_removal_preserves_or_switches_active_account ... ok
+test tests::stored_minecraft_accounts_can_save_list_and_switch_active_session ... ok
+test tests::stored_minecraft_accounts_fall_back_to_legacy_session_file ... ok
+test tests::stored_minecraft_session_builds_from_authenticated_profile ... ok
+test tests::stored_minecraft_session_file_is_private_on_unix ... ok
+test tests::stored_minecraft_accounts_list_falls_back_when_active_id_is_stale ... ok
+test tests::stored_minecraft_session_loads_legacy_plaintext_refresh_token ... ok
+test tests::stored_minecraft_session_rejects_invalid_minecraft_token ... ok
+test tests::stored_minecraft_session_rejects_missing_entitlement ... ok
+test tests::stored_minecraft_session_round_trips_to_json ... ok
+test tests::stored_minecraft_session_save_replaces_existing_file_without_temp_artifacts ... ok
+test tests::stored_minecraft_session_validation_rejects_bad_sessions ... ok
+test tests::stored_session_preserves_microsoft_refresh_metadata ... ok
+test tests::stored_session_refresh_metadata_merge_keeps_existing_optional_fields ... ok
+test tests::technic_archive_rejects_unsafe_paths ... ok
+test tests::technic_archive_builds_install_plan_and_extracts_files ... ok
+test tests::technic_search_results_parse_list_and_single_pack ... ok
+test tests::technic_legacy_modpack_jar_reads_forge_properties ... ok
+test tests::update_profile_can_clear_optional_launch_customizations ... ok
+test tests::technic_solder_modules_build_plan_and_extract ... ok
+test tests::update_profile_persists_selected_fields ... ok
+test tests::update_profile_rejects_invalid_or_empty_changes ... ok
+test tests::vanilla_download_plan_can_cache_version_metadata_json ... ok
+test tests::xbox_live_auth_payload_uses_rps_ticket ... ok
+test tests::xbox_live_token_response_parses_user_hash ... ok
+test tests::xbox_live_token_response_rejects_missing_user_hash ... ok
+test tests::xsts_authorize_payload_targets_minecraft_services ... ok
+test tests::process_registry_stop_refreshes_already_exited_process_once ... ok
+
+failures:
+
+---- tests::download_plan_includes_client_asset_index_and_libraries stdout ----
+
+thread 'tests::download_plan_includes_client_asset_index_and_libraries' (3483) panicked at crates/launcher-core/src/lib.rs:29435:9:
+assertion failed: plan.items.iter().any(|item|
+        item.kind == DownloadKind::NativeLibrary &&
+                item.id ==
+                    "native-library-com.example:native:1.0.0-natives-windows" &&
+            item.destination ==
+                "C:/cache/natives/1.21.8/native-1.0.0-natives-windows.jar")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::launch_plan_can_use_minecraft_version_json_arguments_and_main_class stdout ----
+
+thread 'tests::launch_plan_can_use_minecraft_version_json_arguments_and_main_class' (3543) panicked at crates/launcher-core/src/lib.rs:20837:9:
+assertion failed: plan.arguments.iter().any(|argument|
+        argument == "-Djava.library.path=C:/cache/natives/1.21.8")
+
+---- tests::launch_plan_honors_minecraft_argument_feature_rules stdout ----
+
+thread 'tests::launch_plan_honors_minecraft_argument_feature_rules' (3544) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::launch_plan_prepends_modern_jna_for_old_narrator_snapshots stdout ----
+
+thread 'tests::launch_plan_prepends_modern_jna_for_old_narrator_snapshots' (3545) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::launch_plan_substitutes_minecraft_version_type_from_metadata stdout ----
+
+thread 'tests::launch_plan_substitutes_minecraft_version_type_from_metadata' (3546) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::launch_plan_uses_cached_fabric_metadata_for_main_class_and_classpath stdout ----
+
+thread 'tests::launch_plan_uses_cached_fabric_metadata_for_main_class_and_classpath' (3547) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::launch_plan_uses_cached_minecraft_version_details_when_available stdout ----
+
+thread 'tests::launch_plan_uses_cached_minecraft_version_details_when_available' (3548) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::launch_plan_uses_legacy_minecraft_arguments_string stdout ----
+
+thread 'tests::launch_plan_uses_legacy_minecraft_arguments_string' (3549) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::launch_plan_uses_profile_jvm_args_resolution_and_default_server stdout ----
+
+thread 'tests::launch_plan_uses_profile_jvm_args_resolution_and_default_server' (3550) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::legacy_minecraft_arguments_do_not_get_modern_resolution_flags stdout ----
+
+thread 'tests::legacy_minecraft_arguments_do_not_get_modern_resolution_flags' (3560) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::modloader_classpath_deduplicates_vanilla_library_entries stdout ----
+
+thread 'tests::modloader_classpath_deduplicates_vanilla_library_entries' (3609) panicked at crates/launcher-core/src/lib.rs:21290:9:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+---- tests::offline_launch_plan_can_include_server_quick_join stdout ----
+
+thread 'tests::offline_launch_plan_can_include_server_quick_join' (3641) panicked at crates/launcher-core/src/lib.rs:17564:18:
+Java runtime test override lock should be available: PoisonError { .. }
+
+---- tests::offline_launch_plan_uses_profile_settings_and_directories stdout ----
+
+thread 'tests::offline_launch_plan_uses_profile_settings_and_directories' (3644) panicked at crates/launcher-core/src/lib.rs:17468:40:
+env lock should be available: PoisonError { .. }
+
+---- tests::repair_plan_does_not_require_java_runtime_selection stdout ----
+
+thread 'tests::repair_plan_does_not_require_java_runtime_selection' (3765) panicked at crates/launcher-core/src/lib.rs:17468:40:
+env lock should be available: PoisonError { .. }
+
+---- tests::snapshot_contains_local_launcher_data_without_demo_friends stdout ----
+
+thread 'tests::snapshot_contains_local_launcher_data_without_demo_friends' (3775) panicked at crates/launcher-core/src/lib.rs:17468:40:
+env lock should be available: PoisonError { .. }
+
+---- tests::stored_authenticated_launch_plan_uses_persisted_session_identity stdout ----
+
+thread 'tests::stored_authenticated_launch_plan_uses_persisted_session_identity' (3778) panicked at crates/launcher-core/src/lib.rs:17468:40:
+env lock should be available: PoisonError { .. }
+
+
+failures:
+    tests::download_plan_includes_client_asset_index_and_libraries
+    tests::launch_plan_can_use_minecraft_version_json_arguments_and_main_class
+    tests::launch_plan_honors_minecraft_argument_feature_rules
+    tests::launch_plan_prepends_modern_jna_for_old_narrator_snapshots
+    tests::launch_plan_substitutes_minecraft_version_type_from_metadata
+    tests::launch_plan_uses_cached_fabric_metadata_for_main_class_and_classpath
+    tests::launch_plan_uses_cached_minecraft_version_details_when_available
+    tests::launch_plan_uses_legacy_minecraft_arguments_string
+    tests::launch_plan_uses_profile_jvm_args_resolution_and_default_server
+    tests::legacy_minecraft_arguments_do_not_get_modern_resolution_flags
+    tests::modloader_classpath_deduplicates_vanilla_library_entries
+    tests::offline_launch_plan_can_include_server_quick_join
+    tests::offline_launch_plan_uses_profile_settings_and_directories
+    tests::repair_plan_does_not_require_java_runtime_selection
+    tests::snapshot_contains_local_launcher_data_without_demo_friends
+    tests::stored_authenticated_launch_plan_uses_persisted_session_identity
+
+test result: FAILED. 328 passed; 16 failed; 23 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+error: test failed, to rerun pass `-p launcher-core --lib`
