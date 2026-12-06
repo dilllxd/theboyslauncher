@@ -11,6 +11,9 @@ base64 = "0.22"
 directories.workspace = true
 md-5.workspace = true
 quick-xml = "0.39"
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
+tempfile = "3"
+shell-words = "1"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

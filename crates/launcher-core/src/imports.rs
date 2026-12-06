@@ -1,0 +1,1171 @@
+//! Read-only launcher discovery and transactional, copy-only instance import.
+//! Source launch hooks are never executed. Imported jars/worlds remain untrusted.
+use super::*;
+use rusqlite::{Connection, OpenFlags};
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportFormat {
+    Prism,
+    MultiMc,
+    Modrinth,
+    CurseForge,
+    AtLauncher,
+    GdLauncher,
+    Ftb,
+    Technic,
+    Official,
+    Mrpack,
+    CurseForgeZip,
+    PrismZip,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportMode {
+    #[default]
+    Copy,
+    Move,
+    Link,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSource {
+    pub id: String,
+    pub format: ImportFormat,
+    pub path: String,
+    pub game_dir: String,
+    pub name: String,
+    pub game_version: Option<String>,
+    pub loader: Option<ModLoader>,
+    pub loader_version: Option<String>,
+    pub memory_mb: Option<u32>,
+    pub java_path: Option<String>,
+    pub jvm_args: Vec<String>,
+    pub icon_path: Option<String>,
+    pub last_played: Option<String>,
+    pub playtime_seconds: Option<u64>,
+    pub warnings: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullImportRequest {
+    pub source: ImportSource,
+    pub name: String,
+    #[serde(default)]
+    pub mode: ImportMode,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFile {
+    pub source: String,
+    pub relative_path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullImportPlan {
+    pub source: ImportSource,
+    pub profile: ProfileSummary,
+    pub destination_path: String,
+    pub files: Vec<ImportFile>,
+    pub total_bytes: u64,
+    pub warnings: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub profile: ProfileSummary,
+    pub destination_path: String,
+    pub files_copied: usize,
+    pub bytes_copied: u64,
+    pub warnings: Vec<String>,
+}
+
+fn json(path: impl AsRef<Path>) -> Result<Value> {
+    let p = path.as_ref();
+    ensure!(
+        fs::metadata(p)?.len() <= 16 * 1024 * 1024,
+        "launcher metadata exceeds 16 MiB"
+    );
+    serde_json::from_slice(&fs::read(p)?)
+        .with_context(|| format!("invalid metadata {}", p.display()))
+}
+fn string(v: &Value, pointers: &[&str]) -> Option<String> {
+    pointers.iter().find_map(|p| {
+        v.pointer(p)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    })
+}
+fn number(v: &Value, pointers: &[&str]) -> Option<u64> {
+    pointers.iter().find_map(|p| {
+        v.pointer(p)
+            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+    })
+}
+fn base(path: &Path, format: ImportFormat) -> ImportSource {
+    let game = ["minecraft", ".minecraft", "instance"]
+        .iter()
+        .map(|s| path.join(s))
+        .find(|p| p.is_dir())
+        .unwrap_or_else(|| path.to_owned());
+    let id = format!(
+        "{:x}",
+        Sha256::digest(format!("{format:?}:{}", path.display()).as_bytes())
+    );
+    ImportSource {
+        id,
+        format,
+        path: display_path(path),
+        game_dir: display_path(&game),
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        game_version: None,
+        loader: None,
+        loader_version: None,
+        memory_mb: None,
+        java_path: None,
+        jvm_args: vec![],
+        icon_path: find_import_icon_path(path),
+        last_played: None,
+        playtime_seconds: None,
+        warnings: vec![],
+    }
+}
+fn args(source: &mut ImportSource, text: Option<String>) {
+    if let Some(text) = text {
+        match shell_words::split(&text) {
+            Ok(a) => source.jvm_args = a,
+            Err(_) => source
+                .warnings
+                .push("Invalid quoted JVM arguments were not imported.".into()),
+        }
+    }
+}
+fn loader(source: &mut ImportSource, name: Option<String>, version: Option<String>) {
+    if let Some(n) = name {
+        source.loader = parse_mod_loader(n.split('-').next().unwrap_or(&n));
+        source.loader_version = version.or_else(|| n.split_once('-').map(|(_, s)| s.to_owned()));
+    }
+}
+fn icon(source: &mut ImportSource, value: Option<String>) {
+    if let Some(i) = value {
+        let p = Path::new(&source.path).join(i);
+        // Never follow an icon reference outside its instance, including absolute paths.
+        if let (Ok(p), Ok(root)) = (p.canonicalize(), Path::new(&source.path).canonicalize()) {
+            if p.starts_with(root) && p.is_file() {
+                source.icon_path = Some(display_path(&p));
+            }
+        }
+    }
+}
+
+/// Inspect a manually chosen instance, launcher data folder, SQLite database, or archive.
+/// Official launcher returns one source per profile, even if game directories are shared.
+pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("source missing {}", path.display()))?;
+    if path.is_file() {
+        return if path.extension().is_some_and(|s| s == "db" || s == "sqlite") {
+            read_modrinth_db(&path)
+        } else {
+            inspect_archive(&path).map(|s| vec![s])
+        };
+    }
+    for db in ["app.db", "theseus.db"] {
+        if path.join(db).is_file() {
+            return read_modrinth_db(&path.join(db));
+        }
+    }
+    if path.join("launcher_profiles.json").is_file()
+        || path
+            .join("launcher_profiles_microsoft_store.json")
+            .is_file()
+    {
+        return official(&path);
+    }
+    if path.join("mmc-pack.json").is_file() || path.join("instance.cfg").is_file() {
+        let mut s = base(&path, ImportFormat::Prism);
+        if let Some(pack) = read_mmc_pack(&path) {
+            if let Some(cs) = pack.get("components").and_then(Value::as_array) {
+                for c in cs {
+                    let uid = c.get("uid").and_then(Value::as_str).unwrap_or_default();
+                    let v = c.get("version").and_then(Value::as_str).map(str::to_owned);
+                    if uid == "net.minecraft" {
+                        s.game_version = v;
+                    } else {
+                        let l = match uid {
+                            "net.fabricmc.fabric-loader" => Some(ModLoader::Fabric),
+                            "org.quiltmc.quilt-loader" => Some(ModLoader::Quilt),
+                            "net.minecraftforge" => Some(ModLoader::Forge),
+                            "net.neoforged" => Some(ModLoader::Neoforge),
+                            _ => None,
+                        };
+                        if l.is_some() {
+                            s.loader = l;
+                            s.loader_version = v;
+                        }
+                    }
+                }
+            }
+        }
+        let cfg = fs::read_to_string(path.join("instance.cfg")).unwrap_or_default();
+        let values: BTreeMap<_, _> = cfg
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .collect();
+        if let Some(name) = values.get("name") {
+            s.name = (*name).into();
+        }
+        if values.get("OverrideMemory") == Some(&"true") {
+            s.memory_mb = values.get("MaxMemAlloc").and_then(|v| v.parse().ok());
+        }
+        if values.get("OverrideJavaLocation") == Some(&"true") {
+            s.java_path = values.get("JavaPath").map(|v| (*v).into());
+        }
+        if values.get("OverrideJavaArgs") == Some(&"true") {
+            args(&mut s, values.get("JvmArgs").map(|v| (*v).into()));
+        }
+        s.playtime_seconds = values.get("totalTimePlayed").and_then(|v| v.parse().ok());
+        s.last_played = values.get("lastLaunchTime").map(|v| (*v).into());
+        icon(&mut s, values.get("iconKey").map(|v| format!("{v}.png")));
+        s.loader.get_or_insert(ModLoader::Vanilla);
+        return Ok(vec![s]);
+    }
+    if path.join("minecraftinstance.json").is_file() {
+        let v = json(path.join("minecraftinstance.json"))?;
+        let mut s = base(&path, ImportFormat::CurseForge);
+        s.name = string(&v, &["/name"]).unwrap_or(s.name);
+        s.game_version = string(&v, &["/gameVersion", "/baseModLoader/minecraftVersion"]);
+        loader(
+            &mut s,
+            string(&v, &["/baseModLoader/name"]),
+            string(
+                &v,
+                &["/baseModLoader/forgeVersion", "/baseModLoader/version"],
+            ),
+        );
+        s.memory_mb = number(&v, &["/allocatedMemory"]).and_then(|n| n.try_into().ok());
+        s.java_path = string(&v, &["/javaPath"]);
+        args(&mut s, string(&v, &["/javaArgsOverride"]));
+        s.last_played = string(&v, &["/lastPlayed"]);
+        icon(&mut s, string(&v, &["/profileImagePath"]));
+        return Ok(vec![s]);
+    }
+    if path.join("instance.json").is_file() {
+        let v = json(path.join("instance.json"))?;
+        let format = if v.get("game_configuration").is_some() {
+            ImportFormat::GdLauncher
+        } else if v.get("launcher").is_some() {
+            ImportFormat::AtLauncher
+        } else if v.get("mcVersion").is_some() {
+            ImportFormat::Ftb
+        } else {
+            bail!("Unrecognized instance.json schema; no import was attempted")
+        };
+        let mut s = base(&path, format.clone());
+        s.name = string(&v, &["/launcher/name", "/name"]).unwrap_or(s.name);
+        match format {
+            ImportFormat::GdLauncher => {
+                s.game_version = string(&v, &["/game_configuration/version/release"]);
+                if let Some(l) = v
+                    .pointer("/game_configuration/version/modloaders")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                {
+                    loader(&mut s, string(l, &["/type"]), string(l, &["/version"]));
+                }
+                s.memory_mb = number(&v, &["/game_configuration/memory/max_mb"])
+                    .and_then(|n| n.try_into().ok());
+                s.java_path = string(&v, &["/game_configuration/java_override/Path"]);
+                args(&mut s, string(&v, &["/game_configuration/extra_java_args"]));
+                s.playtime_seconds = number(&v, &["/seconds_played"]);
+                s.last_played = string(&v, &["/last_played"]);
+                icon(&mut s, string(&v, &["/icon"]));
+            }
+            ImportFormat::AtLauncher => {
+                s.game_version = string(&v, &["/inheritsFrom", "/id"]);
+                loader(
+                    &mut s,
+                    string(&v, &["/launcher/loaderVersion/type"]),
+                    string(&v, &["/launcher/loaderVersion/version"]),
+                );
+                s.memory_mb = number(&v, &["/launcher/maximumMemory", "/launcher/requiredMemory"])
+                    .and_then(|n| n.try_into().ok());
+                s.java_path = string(&v, &["/launcher/javaPath"]);
+                args(&mut s, string(&v, &["/launcher/javaArguments"]));
+                s.last_played = string(&v, &["/launcher/lastPlayed"]);
+            }
+            ImportFormat::Ftb => {
+                s.game_version = string(&v, &["/mcVersion"]);
+                loader(&mut s, string(&v, &["/modLoader"]), None);
+                s.memory_mb =
+                    number(&v, &["/memory", "/recMemory"]).and_then(|n| n.try_into().ok());
+                s.java_path = string(&v, &["/jrePath"]);
+                args(&mut s, string(&v, &["/jvmArgs"]));
+                s.playtime_seconds = number(&v, &["/totalPlayTime"]).map(|n| n / 1000);
+                s.last_played = v.get("lastPlayed").map(Value::to_string);
+            }
+            _ => unreachable!(),
+        }
+        s.loader.get_or_insert(ModLoader::Vanilla);
+        s.warnings.push("Source launch hooks, wrapper commands and account credentials are intentionally not imported.".into());
+        return Ok(vec![s]);
+    }
+    if path.join("config.json").is_file() {
+        let v = json(path.join("config.json"))?;
+        ensure!(
+            v.pointer("/loader/mcVersion").is_some(),
+            "Not a recognized GDLauncher legacy instance"
+        );
+        let mut s = base(&path, ImportFormat::GdLauncher);
+        s.name = string(&v, &["/name"]).unwrap_or(s.name);
+        s.game_version = string(&v, &["/loader/mcVersion"]);
+        loader(
+            &mut s,
+            string(&v, &["/loader/loaderType"]),
+            string(&v, &["/loader/loaderVersion"]),
+        );
+        s.playtime_seconds = number(&v, &["/timePlayed"]).map(|n| n * 60);
+        return Ok(vec![s]);
+    }
+    if path.join("bin/version.json").is_file() {
+        let v = json(path.join("bin/version.json"))?;
+        let mut s = base(&path, ImportFormat::Technic);
+        s.game_version = string(&v, &["/inheritsFrom", "/id"]);
+        s.warnings.push("Technic custom launch patches/legacy modpack.jar are not supported; this copies game data, not custom launcher code.".into());
+        return Ok(vec![s]);
+    }
+    bail!("No supported launcher metadata found in {}", path.display())
+}
+
+fn official(path: &Path) -> Result<Vec<ImportSource>> {
+    let metadata = [
+        "launcher_profiles.json",
+        "launcher_profiles_microsoft_store.json",
+    ]
+    .iter()
+    .map(|p| path.join(p))
+    .find(|p| p.is_file())
+    .context("missing official profiles")?;
+    let v = json(metadata)?;
+    let profiles = v
+        .get("profiles")
+        .and_then(Value::as_object)
+        .context("missing official profiles map")?;
+    let mut out = vec![];
+    for (id, p) in profiles {
+        let mut s = base(path, ImportFormat::Official);
+        s.id.push_str(&format!(":{id}"));
+        s.name = string(p, &["/name"]).unwrap_or_else(|| id.clone());
+        let version = string(p, &["/lastVersionId"]);
+        s.game_version = version.clone().filter(|v| looks_like_minecraft_version(v));
+        if let Some(version) = version {
+            ensure_safe_path_segment(&version, "official version id")?;
+            let version_path = path
+                .join("versions")
+                .join(&version)
+                .join(format!("{version}.json"));
+            if let Ok(v) = json(version_path) {
+                s.game_version = string(&v, &["/inheritsFrom"]).or(s.game_version);
+                if let Some(libs) = v.get("libraries").and_then(Value::as_array) {
+                    for l in libs {
+                        if let Some(n) = l.get("name").and_then(Value::as_str) {
+                            let parts: Vec<_> = n.split(':').collect();
+                            if parts.len() >= 3 {
+                                let kind = match parts[0] {
+                                    "net.fabricmc" if parts[1] == "fabric-loader" => Some("fabric"),
+                                    "org.quiltmc" if parts[1] == "quilt-loader" => Some("quilt"),
+                                    "net.minecraftforge" if parts[1] == "forge" => Some("forge"),
+                                    "net.neoforged" => Some("neoforge"),
+                                    _ => None,
+                                };
+                                if let Some(k) = kind {
+                                    let mc=s.game_version.clone();
+                                    loader(
+                                        &mut s,
+                                        Some(k.into()),
+                                        Some(if k == "forge" {
+                                            parts[2]
+                                                .strip_prefix(&format!(
+                                                    "{}-",
+                                                    mc.as_deref().unwrap_or_default()
+                                                ))
+                                                .unwrap_or(parts[2])
+                                                .into()
+                                        } else {
+                                            parts[2].into()
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        s.loader.get_or_insert(ModLoader::Vanilla);
+        if let Some(dir) = string(p, &["/gameDir"]) {
+            let dir = PathBuf::from(dir);
+            s.game_dir = display_path(&if dir.is_absolute() {
+                dir
+            } else {
+                path.join(dir)
+            });
+        }
+        s.java_path = string(p, &["/javaDir"]);
+        args(&mut s, string(p, &["/javaArgs"]));
+        s.last_played = string(p, &["/lastUsed"]);
+        out.push(s);
+    }
+    Ok(out)
+}
+
+fn read_modrinth_db(path: &Path) -> Result<Vec<ImportSource>> {
+    // Work on a private snapshot, including WAL. Never create SHM, checkpoint or migrate the source.
+    let tmp = tempfile::tempdir()?;
+    let dst = tmp.path().join("snapshot.db");
+    fs::copy(path, &dst)?;
+    for suffix in ["-wal", "-shm"] {
+        let original = PathBuf::from(format!("{}{suffix}", path.display()));
+        if original.is_file() {
+            fs::copy(
+                original,
+                PathBuf::from(format!("{}{suffix}", dst.display())),
+            )?;
+        }
+    }
+    let db = Connection::open_with_flags(&dst, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let current: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='instances')",
+        [],
+        |r| r.get(0),
+    )?;
+    let query = if current {
+        "SELECT i.path,i.name,c.game_version,c.loader,c.loader_version,i.icon_path,i.last_played,i.submitted_time_played+i.recent_time_played,i.id FROM instances i LEFT JOIN instance_content_sets c ON c.id=i.applied_content_set_id"
+    } else {
+        "SELECT path,name,game_version,mod_loader,mod_loader_version,icon_path,last_played,submitted_time_played+recent_time_played,path FROM profiles"
+    };
+    let mut stmt = db
+        .prepare(query)
+        .context("unsupported Modrinth database schema")?;
+    let mut rows = stmt.query([])?;
+    let mut out = vec![];
+    let root = path.parent().context("missing database parent")?;
+    while let Some(r) = rows.next()? {
+        let relative: String = r.get(0)?;
+        let p = PathBuf::from(&relative);
+        let game = if p.is_absolute() {
+            p
+        } else {
+            root.join("profiles").join(&p)
+        };
+        let mut s = base(&game, ImportFormat::Modrinth);
+        s.game_dir = display_path(&game);
+        s.path = display_path(&game);
+        s.name = r.get(1)?;
+        s.game_version = r.get(2)?;
+        loader(&mut s, r.get(3)?, r.get(4)?);
+        icon(&mut s, r.get(5)?);
+        s.last_played = r.get::<_, Option<i64>>(6)?.map(|n| n.to_string());
+        s.playtime_seconds = r.get(7)?;
+        let key: String = r.get(8)?;
+        if current {
+            if let Ok(text)=db.query_row("SELECT json(overrides) FROM instance_launch_overrides WHERE instance_id=?1",[&key],|r|r.get::<_,String>(0)) {
+                if let Ok(v)=serde_json::from_str::<Value>(&text) { s.memory_mb=number(&v,&["/memory/maximum"]).and_then(|n|n.try_into().ok()); s.java_path=string(&v,&["/java_path"]); s.jvm_args=v.get("extra_launch_args").and_then(Value::as_array).map(|a|a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(); }
+            }
+        } else if let Ok((memory,java,arguments))=db.query_row("SELECT override_mc_memory_max,override_java_path,json(override_extra_launch_args) FROM profiles WHERE path=?1",[&relative],|r|Ok((r.get::<_,Option<u32>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))) {
+            s.memory_mb=memory; s.java_path=java; s.jvm_args=arguments.and_then(|a|serde_json::from_str::<Vec<String>>(&a).ok()).unwrap_or_default();
+        }
+        s.warnings.push("Database copied with WAL for read-only inspection; close the source launcher before importing to avoid concurrent changes. Hooks/accounts are excluded.".into());
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// OS-specific data roots. A portable install can be selected explicitly.
+pub fn default_source_roots() -> Vec<PathBuf> {
+    let mut roots = default_import_roots();
+    for key in ["XDG_DATA_HOME", "THESEUS_CONFIG_DIR"] {
+        if let Some(v) = env::var_os(key) {
+            roots.push(v.into());
+        }
+    }
+    if let Some(home) = env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        roots.extend([
+            h.join(".local/share"),
+            h.join(".config"),
+            h.join("Library/Application Support"),
+            h.join("Documents"),
+            h.join(".var/app/org.prismlauncher.PrismLauncher/data"),
+            h.join(".var/app/com.modrinth.ModrinthApp/data"),
+        ]);
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+/// Discovery is best effort. Select a source manually to see precise schema errors.
+pub fn scan_sources_in_roots(
+    roots: impl IntoIterator<Item = PathBuf>,
+) -> Result<Vec<ImportSource>> {
+    let mut out = BTreeMap::new();
+    for root in roots {
+        let mut locations = vec![root.clone()];
+        for p in [
+            "PrismLauncher/instances",
+            "prismlauncher/instances",
+            "MultiMC/instances",
+            "multimc/instances",
+            "ModrinthApp",
+            "com.modrinth.theseus",
+            "modrinth-app",
+            ".minecraft",
+            "minecraft",
+            "CurseForge/minecraft/Instances",
+            "curseforge/minecraft/Instances",
+            "ATLauncher/instances",
+            "atlauncher/instances",
+            "GDLauncher/instances",
+            "gdlauncher_next/instances",
+            "GDLauncher_next/instances",
+            "gdlauncher_carbon/data/instances",
+            ".ftba/instances",
+            ".ftb/instances",
+            "FTBA/instances",
+            "ftb-app/instances",
+            ".technic/modpacks",
+            "technic/modpacks",
+        ] {
+            locations.push(root.join(p));
+        }
+        let override_file = root.join("gdlauncher_carbon/runtime_path_override");
+        if let Ok(path) = fs::read_to_string(override_file) {
+            let p = PathBuf::from(path.trim());
+            if p.is_absolute() {
+                locations.push(p.join("instances"));
+            }
+        }
+        for location in locations {
+            if let Ok(sources) = inspect_source(&location) {
+                for mut s in sources {
+                    if location
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .contains("multimc")
+                        && s.format == ImportFormat::Prism
+                    {
+                        s.format = ImportFormat::MultiMc;
+                    }
+                    out.insert(s.id.clone(), s);
+                }
+            }
+            if let Ok(entries) = fs::read_dir(&location) {
+                for entry in entries.flatten() {
+                    if !entry
+                        .file_type()
+                        .map(|t| t.is_dir() && !t.is_symlink())
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    if let Ok(sources) = inspect_source(&entry.path()) {
+                        for mut s in sources {
+                            if location
+                                .to_string_lossy()
+                                .to_ascii_lowercase()
+                                .contains("multimc")
+                                && s.format == ImportFormat::Prism
+                            {
+                                s.format = ImportFormat::MultiMc;
+                            }
+                            out.insert(s.id.clone(), s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out.into_values().collect())
+}
+
+fn is_archive(format: &ImportFormat) -> bool {
+    matches!(
+        format,
+        ImportFormat::Mrpack | ImportFormat::CurseForgeZip | ImportFormat::PrismZip
+    )
+}
+fn checked_relative(text: &str) -> Result<PathBuf> {
+    ensure!(
+        !text.is_empty() && !text.contains('\\') && !text.contains(':') && !text.contains('\0'),
+        "unsafe relative path {text}"
+    );
+    let p = PathBuf::from(text);
+    ensure!(
+        p.components().all(|c| matches!(c, Component::Normal(_))),
+        "unsafe relative path {text}"
+    );
+    Ok(p)
+}
+fn hash_file(path: &Path) -> Result<String> {
+    let mut f = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn blocked_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "accounts.json"
+            | "launcher_accounts.json"
+            | "launcher_msa_credentials.bin"
+            | "launcher_profiles.json"
+            | "launcher_profiles_microsoft_store.json"
+            | "usercache.json"
+            | "session.lock"
+            | "instance.cfg"
+            | "mmc-pack.json"
+            | "instance.json"
+            | "minecraftinstance.json"
+            | "config.json"
+            | "profile.json"
+            | ".lock"
+            | ".ds_store"
+    ) || n.contains("access_token")
+        || n.contains("accesstoken")
+        || n.contains("refresh_token")
+        || n.ends_with(".key")
+        || n.ends_with(".pem")
+}
+fn excluded_root(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "assets"
+            | "libraries"
+            | "versions"
+            | "runtime"
+            | "runtimes"
+            | "natives"
+            | "bin"
+            | "logs"
+            | "crash-reports"
+            | ".git"
+            | ".ftbapp"
+            | ".modrinth"
+            | ".technic"
+            | ".launcher"
+            | "launcher"
+            | "cache"
+            | "caches"
+            | ".cache"
+            | "installers"
+    )
+}
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    files: &mut Vec<ImportFile>,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let relative = dir.strip_prefix(root)?;
+    ensure!(
+        relative.components().count() < 128,
+        "source directory nesting exceeds 128"
+    );
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        let ty = entry.file_type()?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if blocked_name(&name) || (dir == root && excluded_root(&name)) {
+            continue;
+        }
+        if ty.is_symlink() {
+            warnings.push(format!(
+                "Skipped symbolic link {}. Copy its target into the instance first if needed.",
+                p.display()
+            ));
+            continue;
+        }
+        if ty.is_dir() {
+            collect_files(root, &p, files, warnings)?;
+        } else if ty.is_file() {
+            ensure!(
+                files.len() < 1_000_000,
+                "instance exceeds one million files"
+            );
+            let mut rel = display_path(p.strip_prefix(root)?).replace('\\', "/");
+            if rel.starts_with("disabledmods/") {
+                rel = format!("mods/{}.disabled", &rel[13..]);
+            }
+            checked_relative(&rel)?;
+            files.push(ImportFile {
+                source: display_path(&p),
+                relative_path: rel,
+                bytes: entry.metadata()?.len(),
+                sha256: hash_file(&p)?,
+            });
+        } else {
+            bail!("special files cannot be imported {}", p.display());
+        }
+    }
+    Ok(())
+}
+
+/// Dry run. No source or destination writes, network requests or account migration.
+/// Duplicate names allocate a new suffix, existing destination content is never merged.
+pub fn plan_import(
+    request: FullImportRequest,
+    directories: &LauncherDirectories,
+) -> Result<FullImportPlan> {
+    ensure!(request.mode==ImportMode::Copy,"Only Copy is supported. Move changes the source; links allow Minecraft to modify the source.");
+    let name = request.name.trim();
+    ensure!(!name.is_empty(), "Choose a name for the imported instance");
+    ensure!(name.len() <= 200, "instance name is too long");
+    let source = request.source;
+    let version=source.game_version.as_ref().filter(|v| !v.is_empty()).context("Minecraft version could not be resolved. This source is not supported for a launchable import.")?;
+    let kind=source.loader.clone().context("Modloader could not be resolved. Custom/legacy launcher patches cannot be imported safely.")?;
+    let mut id = profile_id_from_name(name);
+    let base_id = id.clone();
+    let existing =
+        load_profiles_from_path(&Path::new(&directories.config_dir).join("profiles.json"))?;
+    let mut suffix = 2;
+    while profile_data_dir(directories, &id)?.exists() || existing.iter().any(|p| p.id == id) {
+        id = format!("{base_id}-{suffix}");
+        suffix += 1;
+    }
+    let dest = profile_data_dir(directories, &id)?;
+    let source_root = Path::new(&source.game_dir).canonicalize()?;
+    // Resolve a not-yet-existing destination through its nearest existing ancestor.
+    let target = absolute_resolved(&dest)?;
+    ensure!(
+        !target.starts_with(&source_root) && !source_root.starts_with(&target),
+        "source and destination overlap"
+    );
+    let mut warnings = source.warnings.clone();
+    let mut files = vec![];
+    if is_archive(&source.format) {
+        validate_archive(Path::new(&source.path))?;
+        let p = Path::new(&source.path);
+        files.push(ImportFile {
+            source: source.path.clone(),
+            relative_path: "__archive__".into(),
+            bytes: fs::metadata(p)?.len(),
+            sha256: hash_file(p)?,
+        });
+        warnings.push("Archive imports may need network downloads. CurseForge may require an API key or manually downloaded files. Network/auth failures abort without publishing a partial instance.".into());
+    } else {
+        collect_files(&source_root, &source_root, &mut files, &mut warnings)?;
+    }
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let mut names = BTreeSet::new();
+    for f in &files {
+        ensure!(
+            names.insert(f.relative_path.to_ascii_lowercase()),
+            "case-insensitive destination conflict {}",
+            f.relative_path
+        );
+    }
+    let profile = ProfileSummary {
+        id,
+        name: name.into(),
+        loader: kind,
+        game_version: version.clone(),
+        installed_pack_version: None,
+        last_played: source.last_played.clone(),
+        memory_mb: source.memory_mb.unwrap_or(4096).max(512),
+        jvm_args: source.jvm_args.clone(),
+        resolution: None,
+        default_server: None,
+        java_runtime_override_path: source.java_path.clone(),
+    };
+    validate_profiles(std::slice::from_ref(&profile))?;
+    if !profile.jvm_args.is_empty() {
+        warnings.push("Imported JVM arguments can load local code. Review them and the Java override before launching untrusted packs.".into());
+    }
+    warnings.push("Game data is copied, not linked. Launcher binaries, accounts, caches and hooks are excluded. Imported mods are untrusted executable code. Hash inventory does not imply automatic updates.".into());
+    let total_bytes = files.iter().try_fold(0u64, |n, f| {
+        n.checked_add(f.bytes).context("instance size overflow")
+    })?;
+    Ok(FullImportPlan {
+        source,
+        profile,
+        destination_path: display_path(&dest),
+        files,
+        total_bytes,
+        warnings,
+    })
+}
+fn absolute_resolved(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        env::current_dir()?.join(path)
+    };
+    let mut missing = vec![];
+    let mut cursor = absolute.as_path();
+    while !cursor.exists() {
+        missing.push(
+            cursor
+                .file_name()
+                .context("invalid destination")?
+                .to_os_string(),
+        );
+        cursor = cursor.parent().context("invalid destination")?;
+    }
+    let mut out = cursor.canonicalize()?;
+    for part in missing.into_iter().rev() {
+        ensure!(part != ".." && part != ".", "unsafe destination");
+        out.push(part);
+    }
+    Ok(out)
+}
+
+fn validate_archive(path: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
+    ensure!(archive.len() <= 100_000, "archive has too many entries");
+    let mut total = 0u64;
+    let mut names = BTreeSet::new();
+    for i in 0..archive.len() {
+        let f = archive.by_index(i)?;
+        let name = f.name().trim_end_matches('/');
+        if name.is_empty() {
+            continue;
+        }
+        checked_relative(name)?;
+        ensure!(
+            names.insert(name.to_ascii_lowercase()),
+            "duplicate archive entry {name}"
+        );
+        if let Some(mode) = f.unix_mode() {
+            ensure!(
+                mode & 0o170000 == 0 || mode & 0o170000 == 0o100000 || mode & 0o170000 == 0o040000,
+                "archive symlink or special file {name}"
+            );
+        }
+        total = total
+            .checked_add(f.size())
+            .context("archive size overflow")?;
+        ensure!(
+            total <= 64 * 1024 * 1024 * 1024,
+            "archive exceeds 64 GiB extraction limit"
+        );
+    }
+    Ok(())
+}
+fn archive_json(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Result<Value> {
+    let f = archive.by_name(name)?;
+    ensure!(
+        f.size() <= 16 * 1024 * 1024,
+        "archive metadata exceeds 16 MiB"
+    );
+    serde_json::from_reader(f).context("invalid archive metadata")
+}
+fn inspect_archive(path: &Path) -> Result<ImportSource> {
+    validate_archive(path)?;
+    let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
+    let names: Vec<String> = zip.file_names().map(str::to_owned).collect();
+    if names.iter().any(|p| p == "modrinth.index.json") {
+        let v = archive_json(&mut zip, "modrinth.index.json")?;
+        let mut s = base(path, ImportFormat::Mrpack);
+        s.name = string(&v, &["/name"]).unwrap_or(s.name);
+        s.game_version = string(&v, &["/dependencies/minecraft"]);
+        for (key, l) in [
+            ("fabric-loader", ModLoader::Fabric),
+            ("quilt-loader", ModLoader::Quilt),
+            ("forge", ModLoader::Forge),
+            ("neoforge", ModLoader::Neoforge),
+        ] {
+            if let Some(v) = v
+                .pointer(&format!("/dependencies/{key}"))
+                .and_then(Value::as_str)
+            {
+                s.loader = Some(l);
+                s.loader_version = Some(v.into());
+            }
+        }
+        s.loader.get_or_insert(ModLoader::Vanilla);
+        return Ok(s);
+    }
+    if names.iter().any(|p| p == "manifest.json") {
+        let v = archive_json(&mut zip, "manifest.json")?;
+        ensure!(
+            v.get("manifestType").and_then(Value::as_str) == Some("minecraftModpack"),
+            "Not a CurseForge modpack archive"
+        );
+        let mut s = base(path, ImportFormat::CurseForgeZip);
+        s.name = string(&v, &["/name"]).unwrap_or(s.name);
+        s.game_version = string(&v, &["/minecraft/version"]);
+        if let Some(loaders) = v.pointer("/minecraft/modLoaders").and_then(Value::as_array) {
+            if let Some(l) = loaders
+                .iter()
+                .find(|l| l.get("primary").and_then(Value::as_bool) == Some(true))
+                .or_else(|| loaders.first())
+            {
+                loader(&mut s, string(l, &["/id"]), None);
+            }
+        }
+        s.loader.get_or_insert(ModLoader::Vanilla);
+        return Ok(s);
+    }
+    let configs: Vec<_> = names
+        .iter()
+        .filter(|p| p.as_str() == "instance.cfg" || p.ends_with("/instance.cfg"))
+        .collect();
+    ensure!(
+        configs.len() == 1,
+        "Archive must contain exactly one Prism/MultiMC instance or a modpack manifest"
+    );
+    // Metadata only extraction to a private temporary directory. No target/source changes.
+    let temp = tempfile::tempdir()?;
+    let prefix = configs[0].strip_suffix("instance.cfg").unwrap_or_default();
+    for name in ["instance.cfg", "mmc-pack.json"] {
+        let full = format!("{prefix}{name}");
+        if let Ok(mut f) = zip.by_name(&full) {
+            ensure!(f.size() <= 16 * 1024 * 1024, "archive metadata too large");
+            let mut out = fs::File::create(temp.path().join(name))?;
+            std::io::copy(&mut f, &mut out)?;
+        }
+    }
+    let mut s = inspect_source(temp.path())?.remove(0);
+    s.path = display_path(path);
+    s.game_dir = display_path(path);
+    s.format = ImportFormat::PrismZip;
+    s.icon_path = None;
+    Ok(s)
+}
+
+/// Copies into a private sibling staging area, verifies hashes, and exclusively
+/// reserves the final directory. Does not register the profile in profiles.json.
+/// The caller can persist report.profile after successful completion.
+pub async fn execute_import(
+    plan: &FullImportPlan,
+    directories: &LauncherDirectories,
+) -> Result<ImportReport> {
+    validate_profiles(std::slice::from_ref(&plan.profile))?;
+    let dest = profile_data_dir(directories, &plan.profile.id)?;
+    ensure!(
+        absolute_resolved(&dest)? == absolute_resolved(Path::new(&plan.destination_path))?,
+        "plan destination mismatch"
+    );
+    ensure!(
+        !dest.exists(),
+        "Destination already exists; preview the import again"
+    );
+    let src = Path::new(&plan.source.game_dir).canonicalize()?;
+    let resolved = absolute_resolved(&dest)?;
+    ensure!(
+        !resolved.starts_with(&src) && !src.starts_with(&resolved),
+        "source and destination overlap"
+    );
+    let root = profile_data_root(directories);
+    fs::create_dir_all(&root)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".import-")
+        .tempdir_in(&root)?;
+    let staged = temp.path().join("instance");
+    fs::create_dir(&staged)?;
+    if is_archive(&plan.source.format) {
+        ensure!(
+            plan.files.len() == 1 && plan.files[0].source == plan.source.path,
+            "invalid archive plan"
+        );
+        ensure!(
+            hash_file(Path::new(&plan.source.path))? == plan.files[0].sha256,
+            "Archive changed since preview; preview again"
+        );
+        // Freeze the archive before any downloads/extraction to close the source-change window.
+        let frozen = temp.path().join("source.zip");
+        fs::copy(&plan.source.path, &frozen)?;
+        ensure!(
+            hash_file(&frozen)? == plan.files[0].sha256,
+            "Archive changed while copying"
+        );
+        execute_archive(
+            &frozen,
+            &plan.source.format,
+            &plan.profile,
+            temp.path(),
+            directories,
+        )
+        .await?;
+        let archive_output = temp
+            .path()
+            .join("archive-data/profiles")
+            .join(&plan.profile.id);
+        let mut files = vec![];
+        let mut ignored = vec![];
+        collect_files(&archive_output, &archive_output, &mut files, &mut ignored)?;
+        for file in files {
+            copy_verified(&file, &archive_output, &staged)?;
+        }
+    } else {
+        for file in &plan.files {
+            copy_verified(file, &src, &staged)?;
+        }
+    }
+    // Keep non-native metadata without ever importing launcher hooks/accounts.
+    let meta = serde_json::json!({"schemaVersion":1,"sourceFormat":plan.source.format,"sourceId":plan.source.id,"loaderVersion":plan.source.loader_version,"playtimeSeconds":plan.source.playtime_seconds,"lastPlayed":plan.source.last_played,"files":plan.files,"warnings":plan.warnings});
+    fs::write(
+        staged.join("import-metadata.json"),
+        serde_json::to_vec_pretty(&meta)?,
+    )?;
+    if let Some(icon) = &plan.source.icon_path {
+        let p = Path::new(icon);
+        if let Ok(p) = p.canonicalize() {
+            let source = Path::new(&plan.source.path);
+            if source.is_dir()
+                && p.starts_with(source.canonicalize()?)
+                && p.is_file()
+                && fs::metadata(&p)?.len() <= 4 * 1024 * 1024
+            {
+                fs::copy(p, staged.join("icon.png"))?;
+            }
+        }
+    }
+    // create_dir is exclusive on every supported platform, unlike exists + rename.
+    fs::create_dir(&dest)
+        .context("Destination appeared during import; no existing files were changed")?;
+    let publish = (|| -> Result<()> {
+        for e in fs::read_dir(&staged)? {
+            let e = e?;
+            fs::rename(e.path(), dest.join(e.file_name()))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        let _ = fs::remove_dir_all(&dest);
+        return Err(error.context("Import rolled back before profile registration"));
+    }
+    Ok(ImportReport {
+        profile: plan.profile.clone(),
+        destination_path: display_path(&dest),
+        files_copied: plan.files.len(),
+        bytes_copied: plan.total_bytes,
+        warnings: plan.warnings.clone(),
+    })
+}
+fn copy_verified(file: &ImportFile, source_root: &Path, stage: &Path) -> Result<()> {
+    let rel = checked_relative(&file.relative_path)?;
+    let source = Path::new(&file.source);
+    ensure!(
+        !fs::symlink_metadata(source)?.file_type().is_symlink(),
+        "source became a symbolic link"
+    );
+    ensure!(
+        source.canonicalize()?.starts_with(source_root),
+        "source file escapes instance"
+    );
+    let target = stage.join(rel);
+    fs::create_dir_all(target.parent().context("missing target parent")?)?;
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)?;
+    let mut input = fs::File::open(source)?;
+    std::io::copy(&mut input, &mut out)?;
+    out.sync_all()?;
+    ensure!(
+        fs::metadata(&target)?.len() == file.bytes && hash_file(&target)? == file.sha256,
+        "Source changed since preview {}. Close the source launcher and preview again.",
+        source.display()
+    );
+    Ok(())
+}
+async fn execute_archive(
+    path: &Path,
+    format: &ImportFormat,
+    profile: &ProfileSummary,
+    temp: &Path,
+    directories: &LauncherDirectories,
+) -> Result<()> {
+    validate_archive(path)?;
+    let dirs = LauncherDirectories {
+        data_dir: display_path(&temp.join("archive-data")),
+        config_dir: display_path(&temp.join("config")),
+        cache_dir: display_path(&temp.join("cache")),
+        log_dir: directories.log_dir.clone(),
+    };
+    match format {
+        ImportFormat::Mrpack => {
+            let mut p =
+                build_modrinth_modpack_archive_install_plan(path, Some(&profile.name), &dirs)?;
+            p.profile.id = profile.id.clone();
+            // Rebuild paths for a duplicate-name suffix rather than using the builder's slug.
+            let index = read_modrinth_modpack_index_from_archive(path)?;
+            p.file_download_plan = build_modrinth_modpack_file_download_plan(
+                &index,
+                &profile.id,
+                &profile_data_dir(&dirs, &profile.id)?,
+            )?;
+            extract_modrinth_modpack_archive(path, &p, &dirs)?;
+            execute_download_plan(&p.file_download_plan).await?;
+        }
+        ImportFormat::CurseForgeZip => {
+            let mut p =
+                build_curseforge_modpack_archive_install_plan(path, Some(&profile.name), &dirs)?;
+            p.profile.id = profile.id.clone();
+            extract_curseforge_modpack_archive(path, &p, &dirs)?;
+            let download = resolve_curseforge_modpack_mod_download_plan(path, &p, &dirs).await?;
+            execute_download_plan(&download).await?;
+        }
+        ImportFormat::PrismZip => {
+            let output = profile_data_dir(&dirs, &profile.id)?;
+            fs::create_dir_all(&output)?;
+            let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
+            let config = zip
+                .file_names()
+                .find(|n| *n == "instance.cfg" || n.ends_with("/instance.cfg"))
+                .context("missing Prism instance")?
+                .to_owned();
+            let prefix = config.strip_suffix("instance.cfg").unwrap_or_default();
+            let game_prefix = ["minecraft/", ".minecraft/"]
+                .iter()
+                .map(|s| format!("{prefix}{s}"))
+                .find(|p| zip.file_names().any(|n| n.starts_with(p)))
+                .context("Prism archive is missing its minecraft directory")?;
+            for i in 0..zip.len() {
+                let mut f = zip.by_index(i)?;
+                let Some(rel) = f.name().strip_prefix(&game_prefix) else {
+                    continue;
+                };
+                if f.is_dir() || rel.is_empty() {
+                    continue;
+                }
+                let rel = checked_relative(rel)?;
+                if rel
+                    .components()
+                    .any(|c| blocked_name(&c.as_os_str().to_string_lossy()))
+                {
+                    continue;
+                }
+                let dest = output.join(rel);
+                fs::create_dir_all(dest.parent().context("archive entry missing parent")?)?;
+                let mut out = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dest)?;
+                std::io::copy(&mut f, &mut out)?;
+            }
+        }
+        _ => bail!("not an archive import"),
+    }
+    Ok(())
+}
