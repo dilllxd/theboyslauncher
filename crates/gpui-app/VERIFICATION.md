@@ -40,3 +40,18 @@ workspace header strip is removed. Linux minimize, maximize, double-click restor
 and close were exercised under Xvfb/Openbox; the same editor-save/running-game
 close guard is shared with native window close. macOS keeps inset native traffic
 lights; native macOS and Windows behavior remains unverified.
+
+## Temporary TBL pixel mark (2026-12-06)
+
+The corrected block-textured TBL reference was redrawn as rect-only SVG grids,
+not traced. A separately simplified 16px grid is used for tiny exports and the
+native titlebar. Transparent PNGs (16 through 1024), ICO, ICNS and Linux hicolor
+assets are generated reproducibly by tools/generate-tbl-icons.py. Platform
+packaging and Velopack icon flags are documented in assets/logo/README.md.
+
+Linux X11 smoke verified the exact app WM_CLASS and real _NET_WM_ICON entries
+at 16, 32, 64 and 128px. Home shots refreshed at 1280x800 and 1920x1080.
+Build and strict desktop all-target clippy pass; desktop tests are now
+28 passing with 2 explicit live-network/game tests ignored. Native Windows and
+macOS embedding/bundling are implemented but have not been built or tested on
+those platforms. No installer or release was published.
