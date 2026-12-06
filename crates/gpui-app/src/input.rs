@@ -448,7 +448,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(0x90a199).into())
+            (input.placeholder.clone(), rgb(0xb8b2ad).into())
         } else {
             (content, style.color)
         };
@@ -502,7 +502,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0xc3f26b),
+                    rgb(0xe7e5e4),
                 )),
             )
         } else {
@@ -518,7 +518,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0xc3f26b40),
+                    rgba(0xe7e5e440),
                 )),
                 None,
             )
@@ -591,11 +591,11 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0x0e1214))
+            .bg(rgb(0x1c1c1c))
             .w_full()
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(0x35413e))
+            .border_color(rgb(0x78716c))
             .line_height(px(24.))
             .text_size(px(14.))
             .child(
@@ -604,7 +604,7 @@ impl Render for TextInput {
                     .w_full()
                     .px(px(12.))
                     .py(px(10.))
-                    .bg(rgb(0x0e1214))
+                    .bg(rgb(0x1c1c1c))
                     .child(TextElement { input: cx.entity() }),
             )
     }

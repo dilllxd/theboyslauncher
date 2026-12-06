@@ -24,6 +24,10 @@ pub struct Pack {
     pub versions: Vec<PackVersion>,
     #[serde(default)]
     pub featured: bool,
+    #[serde(default)]
+    pub accent: Option<String>,
+    #[serde(default)]
+    pub effect: Option<crate::theme::Effect>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +52,10 @@ pub struct Preferences {
     pub catalog_url: String,
     pub modrinth: bool,
     pub curseforge: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub season: crate::theme::Season,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -55,6 +63,8 @@ impl Default for Preferences {
             catalog_url: DEFAULT_CATALOG.into(),
             modrinth: false,
             curseforge: false,
+            reduce_motion: false,
+            season: crate::theme::Season::Auto,
         }
     }
 }

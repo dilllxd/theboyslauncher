@@ -1,3 +1,5 @@
+mod editor;
+mod effects;
 mod input;
 mod library;
 mod model;
@@ -5,6 +7,7 @@ mod packwiz;
 mod ram;
 mod service;
 mod store;
+mod theme;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
@@ -13,14 +16,10 @@ use service::{Command, Message, Service};
 use shared::*;
 use std::sync::Arc;
 
-const BG: u32 = 0x111513;
-const PANEL: u32 = 0x1b211d;
-const EDGE: u32 = 0x343e35;
-const TEXT: u32 = 0xe1e9e3;
-const MUTED: u32 = 0x90a199;
-const LIME: u32 = 0xc3f26b;
-const SELECT: u32 = 0x27372b;
-const RED: u32 = 0xff8b7c;
+use theme::{BG, EDGE, MUTED, PANEL, TEXT};
+const LIME: u32 = theme::ACCENT;
+const RED: u32 = 0xffa3a3;
+const SELECT: u32 = 0x333333;
 
 #[derive(Clone)]
 enum Act {
@@ -28,7 +27,7 @@ enum Act {
     OpenProfile(usize),
     EditProfile,
     Back,
-    SaveProfile,
+    EditorDone,
     ToggleAuto,
     SetMemory(u32),
     PickMod,
@@ -48,6 +47,11 @@ enum Act {
     Version(usize),
     OpenData,
     MoreActions,
+    ToggleMotion,
+    ToggleSeason,
+    Advanced,
+    Danger,
+    ShowRequired,
 
     Select(usize),
     Provider(usize),
@@ -68,6 +72,7 @@ enum Act {
     Quit,
     ConfirmQuit,
 }
+
 #[derive(Clone, Copy, PartialEq)]
 enum Modal {
     New,
@@ -114,6 +119,18 @@ struct Desktop {
     icons: std::collections::HashMap<String, std::path::PathBuf>,
     store_pending: Option<(store::Pack, bool)>,
 
+    hovered_play: Option<String>,
+    burst_play: Option<(String, std::time::Instant, u64)>,
+    effect_nonce: u64,
+    art_accents: std::collections::HashMap<String, u32>,
+    editor_saved: String,
+    editor_saving: Option<String>,
+    editor_save_task: Option<Task<()>>,
+    editor_save_error: Option<String>,
+    editor_wants_done: bool,
+    show_required: bool,
+    advanced: bool,
+    danger: bool,
     more_actions: bool,
     library_search: Entity<TextInput>,
     search: Entity<TextInput>,
@@ -241,6 +258,22 @@ impl Desktop {
             icons: std::collections::HashMap::new(),
             store_pending: None,
 
+            hovered_play: None,
+            burst_play: None,
+            effect_nonce: 0,
+            art_accents: [
+                ("winterpack".into(), theme::accessible_accent(0xa6a6bb)),
+                ("dylans-modpack".into(), theme::accessible_accent(0xa6a6b0)),
+            ]
+            .into(),
+            editor_saved: String::new(),
+            editor_saving: None,
+            editor_save_task: None,
+            editor_save_error: None,
+            editor_wants_done: false,
+            show_required: false,
+            advanced: false,
+            danger: false,
             more_actions: false,
             library_search: cx.new(|cx| TextInput::new("", "Find a pack…", cx)),
             search: cx.new(|cx| TextInput::new("", "Search for a modpack", cx)),
@@ -254,6 +287,10 @@ impl Desktop {
         cx.observe(&app.search, |_, _, cx| cx.notify()).detach();
         cx.observe(&app.library_search, |_, _, cx| cx.notify())
             .detach();
+        for field in &app.edit_fields {
+            cx.observe(field, |app, _, cx| app.queue_autosave(cx))
+                .detach();
+        }
         if preview {
             app.profiles = model::sample_profiles();
             app.hits = model::sample_hits();
@@ -280,11 +317,16 @@ impl Desktop {
                 self.detail = self.detail.filter(|i| *i < self.packs.len());
             }
             Message::Snapshot(profiles, settings, account) => {
+                let selected_id = self.profiles.get(self.selected).map(|p| p.id.clone());
                 self.profiles = profiles;
                 self.profiles
                     .sort_by(|a, b| b.last_played.cmp(&a.last_played));
                 self.icons.clear();
                 for p in &self.profiles {
+                    if let Some(accent) = library::metadata(&p.id).accent {
+                        self.art_accents
+                            .insert(p.id.clone(), theme::accessible_accent(accent));
+                    }
                     if let (Ok(root), Some(icon)) =
                         (library::profile_root(&p.id), library::metadata(&p.id).icon)
                     {
@@ -293,7 +335,9 @@ impl Desktop {
                         }
                     }
                 }
-                self.selected = self.selected.min(self.profiles.len().saturating_sub(1));
+                self.selected = selected_id
+                    .and_then(|id| self.profiles.iter().position(|p| p.id == id))
+                    .unwrap_or(self.selected.min(self.profiles.len().saturating_sub(1)));
                 for (field, value) in self
                     .fields
                     .iter()
@@ -323,6 +367,10 @@ impl Desktop {
                 self.error = result.is_err();
                 self.status = model::clean(&result.unwrap_or_else(|e| e));
                 if let Some(p) = self.profiles.get(self.selected) {
+                    if let Some(accent) = library::metadata(&p.id).accent {
+                        self.art_accents
+                            .insert(p.id.clone(), theme::accessible_accent(accent));
+                    }
                     self.mod_files = if self.preview {
                         Self::preview_mods()
                     } else {
@@ -335,6 +383,22 @@ impl Desktop {
                             self.icons.insert(p.id.clone(), path);
                         }
                     }
+                }
+                if let Some(fingerprint) = self.editor_saving.take() {
+                    if self.error {
+                        self.editor_save_error = Some(self.status.clone());
+                        self.editor_wants_done = false;
+                    } else {
+                        self.editor_saved = fingerprint;
+                        if self.editor_dirty(cx) {
+                            self.queue_autosave(cx);
+                        } else if self.editor_wants_done {
+                            self.editing = false;
+                            self.editor_wants_done = false;
+                        }
+                    }
+                } else if self.editor_dirty(cx) && self.editor_save_error.is_none() {
+                    self.queue_autosave(cx);
                 }
                 // Fetch the store only once after initial snapshot, without delaying
                 // the first frame or making provider network requests before opt-in.
@@ -404,6 +468,19 @@ impl Desktop {
             return;
         }
 
+        if self.editor_dirty(cx)
+            && matches!(
+                action,
+                Act::Page(_) | Act::OpenProfile(_) | Act::Select(_) | Act::Back | Act::Quit
+            )
+        {
+            self.flush_editor(cx);
+            if self.editor_dirty(cx) {
+                self.status = "Your changes are being saved. Stay here until they're ready.".into();
+                cx.notify();
+                return;
+            }
+        }
         self.error = false;
         if !matches!(action, Act::MoreActions) {
             self.more_actions = false;
@@ -415,6 +492,22 @@ impl Desktop {
             self.page_scroll.set_offset(point(px(0.), px(0.)));
         }
         match action {
+            Act::ToggleMotion | Act::ToggleSeason => {
+                if matches!(action, Act::ToggleMotion) {
+                    self.preferences.reduce_motion = !self.preferences.reduce_motion;
+                } else {
+                    self.preferences.season = self.preferences.season.next();
+                }
+                if !self.preview {
+                    if let Err(e) = store::save_preferences(&self.preferences) {
+                        self.error = true;
+                        self.status = e.to_string();
+                    }
+                }
+            }
+            Act::Advanced => self.advanced = !self.advanced,
+            Act::ShowRequired => self.show_required = !self.show_required,
+            Act::Danger => self.danger = !self.danger,
             Act::MoreActions => self.more_actions = !self.more_actions,
             Act::Page(page) => {
                 self.page = page;
@@ -586,27 +679,7 @@ impl Desktop {
                 self.editing = false;
                 self.detail = None;
             }
-            Act::SaveProfile => {
-                if let Some(p) = self.profiles.get(self.selected) {
-                    let values = self
-                        .edit_fields
-                        .each_ref()
-                        .map(|f| f.read(cx).content.to_string());
-                    match library::edit_request(p, values) {
-                        Ok(request) => {
-                            let mut policy = self.memory_policy;
-                            if policy.manual_mb.is_some() {
-                                policy.manual_mb = request.memory_mb;
-                            }
-                            self.dispatch(Command::Edit(request, policy), cx);
-                        }
-                        Err(e) => {
-                            self.error = true;
-                            self.status = e.to_string();
-                        }
-                    }
-                }
-            }
+            Act::EditorDone => self.editor_done(cx),
             Act::ToggleAuto => {
                 self.machine = if self.preview {
                     self.machine
@@ -799,10 +872,14 @@ impl Desktop {
             .text_color(rgb(if primary { BG } else { TEXT }))
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
-            .when(!enabled, |d| d.opacity(0.4))
+            .when(!enabled, |d| {
+                d.text_color(rgb(MUTED))
+                    .bg(rgb(PANEL))
+                    .border_color(rgb(EDGE))
+            })
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .hover(|d| d.bg(rgb(if primary { 0xd5ff8e } else { SELECT })))
+                    .hover(|d| d.bg(rgb(if primary { 0xf5f5f4 } else { SELECT })))
             })
             .on_click(cx.listener(move |app, _, window, cx| {
                 if enabled {
@@ -821,9 +898,21 @@ impl Desktop {
             "Example-optional.jar.disabled",
         ]
         .into_iter()
-        .map(|n| library::ModFile {
+        .enumerate()
+        .map(|(i, n)| library::ModFile {
             name: n.into(),
             enabled: n.ends_with(".jar"),
+            title: [
+                "Embeddium",
+                "FerriteCore",
+                "Jade",
+                "JourneyMap",
+                "Snow! Real Magic!",
+                "Example optional mod",
+            ][i]
+                .into(),
+            optional: i >= 2,
+            icon: None,
         })
         .collect()
     }
@@ -869,6 +958,11 @@ impl Desktop {
                 library::mods(&p.id).unwrap_or_default()
             };
         }
+        self.editor_saved = self.editor_fingerprint(cx);
+        self.editor_save_error = None;
+        self.editor_wants_done = false;
+        self.advanced = false;
+        self.danger = false;
     }
     fn pick_file(&mut self, icon: bool, cx: &mut Context<Self>) {
         if self.preview {
@@ -1041,7 +1135,11 @@ fn main() {
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |app, cx| {
-                        if app.active() {
+                        if app.editor_dirty(cx) {
+                            app.flush_editor(cx);
+                            cx.notify();
+                            false
+                        } else if app.active() {
                             app.modal = Some(Modal::Quit);
                             window.focus(&app.root_focus);
                             cx.notify();

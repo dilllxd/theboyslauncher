@@ -42,6 +42,9 @@ pub fn profile_root(id: &str) -> Result<PathBuf> {
 pub struct ModFile {
     pub name: String,
     pub enabled: bool,
+    pub title: String,
+    pub optional: bool,
+    pub icon: Option<PathBuf>,
 }
 pub fn mods(id: &str) -> Result<Vec<ModFile>> {
     let root = profile_root(id)?;
@@ -58,6 +61,12 @@ pub fn mods(id: &str) -> Result<Vec<ModFile>> {
                     files.push(ModFile {
                         name: n.into(),
                         enabled: n.ends_with(".jar"),
+                        title: n
+                            .trim_end_matches(".disabled")
+                            .trim_end_matches(".jar")
+                            .replace(['_', '-'], " "),
+                        optional: true,
+                        icon: None,
                     });
                 }
             }
@@ -118,6 +127,8 @@ pub fn add(id: &str, path: &Path) -> Result<()> {
 #[derive(Default, Deserialize, Serialize)]
 pub struct Metadata {
     pub icon: Option<String>,
+    #[serde(default)]
+    pub accent: Option<u32>,
 }
 pub fn metadata(id: &str) -> Metadata {
     profile_root(id)
@@ -148,11 +159,14 @@ pub fn set_icon(id: &str, source: &Path) -> Result<()> {
         &child(&root, Path::new(".desktop.json"))?,
         &Metadata {
             icon: Some(filename),
+            accent: crate::theme::from_art(&std::fs::read(source)?),
         },
     )
 }
 pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdateProfileRequest> {
-    let [name, version, loader, ram, java, args, _] = values;
+    let [name, _, _, ram, java, args, _] = values;
+    let version = p.game_version.clone();
+    let loader = crate::model::loader(&p.loader).to_owned();
     ensure!(
         !name.trim().is_empty() && name.len() <= 128,
         "Enter a pack name"
@@ -220,7 +234,7 @@ mod tests {
         }
     }
     #[test]
-    fn editor_validates_loader_and_keeps_unrelated_fields() {
+    fn editor_locks_versions_and_keeps_unrelated_fields() {
         let p = crate::model::sample_profiles().remove(0);
         let r = edit_request(
             &p,
@@ -229,10 +243,12 @@ mod tests {
         .unwrap();
         assert_eq!(r.memory_mb, Some(6144));
         assert!(!r.clear_default_server);
-        assert!(edit_request(
+        let locked = edit_request(
             &p,
-            ["A", "../escape", "forge", "6144", "", "", ""].map(str::to_owned)
+            ["A", "../escape", "invalid", "6144", "", "", ""].map(str::to_owned),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(locked.game_version, Some(p.game_version.clone()));
+        assert_eq!(locked.loader, Some(p.loader));
     }
 }

@@ -1,0 +1,78 @@
+//! One debounced auto-save model. Invalid drafts never overwrite the last valid profile.
+use crate::*;
+impl Desktop {
+    pub(super) fn editor_fingerprint(&self, cx: &Context<Self>) -> String {
+        serde_json::to_string(&(
+            self.profiles.get(self.selected).map(|p| &p.id),
+            self.edit_fields
+                .each_ref()
+                .map(|f| f.read(cx).content.to_string()),
+            self.memory_policy,
+        ))
+        .unwrap_or_default()
+    }
+    pub(super) fn editor_dirty(&self, cx: &Context<Self>) -> bool {
+        self.editing && self.editor_saved != self.editor_fingerprint(cx)
+    }
+    pub(super) fn queue_autosave(&mut self, cx: &mut Context<Self>) {
+        if !self.editor_dirty(cx) {
+            return;
+        }
+        self.editor_save_error = None;
+        self.editor_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(650))
+                .await;
+            let _ = this.update(cx, |app, cx| app.flush_editor(cx));
+        }));
+        cx.notify();
+    }
+    pub(super) fn flush_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.editor_dirty(cx) || self.busy || self.editor_saving.is_some() {
+            return;
+        }
+        let Some(p) = self.profiles.get(self.selected).cloned() else {
+            return;
+        };
+        let values = self
+            .edit_fields
+            .each_ref()
+            .map(|f| f.read(cx).content.to_string());
+        match library::edit_request(&p, values) {
+            Ok(request) => {
+                self.editor_save_error = None;
+                let fingerprint = self.editor_fingerprint(cx);
+                if self.preview {
+                    if let Some(name) = request.name {
+                        self.profiles[self.selected].name = name;
+                    }
+                    if let Some(memory) = request.memory_mb {
+                        self.profiles[self.selected].memory_mb = memory;
+                    }
+                    self.editor_saved = fingerprint;
+                    if self.editor_wants_done {
+                        self.editing = false;
+                        self.editor_wants_done = false;
+                    }
+                } else {
+                    self.editor_saving = Some(fingerprint);
+                    self.dispatch(Command::Edit(request, self.memory_policy), cx);
+                }
+            }
+            Err(error) => {
+                self.editor_save_error = Some(error.to_string());
+                self.editor_wants_done = false;
+            }
+        }
+        cx.notify();
+    }
+    pub(super) fn editor_done(&mut self, cx: &mut Context<Self>) {
+        self.editor_wants_done = true;
+        if self.editor_dirty(cx) {
+            self.flush_editor(cx);
+        } else {
+            self.editing = false;
+            self.editor_wants_done = false;
+        }
+    }
+}

@@ -34,9 +34,9 @@ fn pill(text: impl Into<SharedString>) -> Div {
         .px_3()
         .py_1()
         .rounded_full()
-        .bg(rgb(0x30392f))
+        .bg(rgb(0x333333))
         .text_xs()
-        .text_color(rgb(0xb5c5b5))
+        .text_color(rgb(0xe7e5e4))
         .child(text.into())
 }
 fn field(label: &str, input: &Entity<TextInput>) -> Div {
@@ -77,14 +77,20 @@ impl Desktop {
                         .size_full()
                         .object_fit(ObjectFit::Cover),
                 )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba((self.pack_accent(id.unwrap_or("")) << 8) | 18)),
+                )
                 .into_any_element()
         } else {
             container
-                .bg(rgb(0x26382d))
+                .bg(rgb(0x292929))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_size(px(28.)).text_color(rgb(0xadc7a8)).child(
+                .child(div().text_size(px(28.)).text_color(rgb(0xe7e5e4)).child(
                     if id.is_some_and(|id| id.contains("creative")) {
                         "C"
                     } else {
@@ -94,7 +100,7 @@ impl Desktop {
                 .into_any_element()
         }
     }
-    fn page_heading(&self, _label: &str, heading: &str, description: &str) -> Div {
+    fn page_heading(&self, _label: &str, heading: &str, _description: &str) -> Div {
         div()
             .flex_1()
             .min_w_0()
@@ -103,7 +109,6 @@ impl Desktop {
             .flex_col()
             .gap_2()
             .child(title(heading.to_owned()))
-            .child(muted(description.to_owned()))
     }
     fn metric(&self, label: &str, value: impl Into<SharedString>) -> Div {
         div()
@@ -124,40 +129,118 @@ impl Desktop {
                     .child(value.into()),
             )
     }
+    fn pack_accent(&self, id: &str) -> u32 {
+        self.packs
+            .iter()
+            .find(|p| p.entry.id == id)
+            .and_then(|p| p.accent.as_deref())
+            .and_then(theme::parse_hex)
+            .map(theme::accessible_accent)
+            .or_else(|| self.art_accents.get(id).copied())
+            .unwrap_or(LIME)
+    }
+    fn pack_effect(&self, id: &str) -> theme::Effect {
+        self.packs
+            .iter()
+            .find(|p| p.entry.id == id)
+            .and_then(|p| p.effect)
+            .unwrap_or(if id == "winterpack" {
+                theme::Effect::Snow
+            } else {
+                theme::Effect::None
+            })
+    }
+    fn start_burst(&mut self, key: &str) {
+        self.effect_nonce = self.effect_nonce.wrapping_add(1);
+        self.burst_play = Some((key.into(), std::time::Instant::now(), self.effect_nonce));
+    }
     fn play_button(
         &self,
         id: impl Into<SharedString>,
         index: usize,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        // Set the selected pack before invoking Play. One click, no detail-page detour.
+    ) -> AnyElement {
+        let id = id.into();
+        let hover_id = id.to_string();
+        let click_id = hover_id.clone();
+        let keyboard_id = hover_id.clone();
+        let pack_id = self
+            .profiles
+            .get(index)
+            .map(|p| p.id.as_str())
+            .unwrap_or("");
+        let accent = self.pack_accent(pack_id);
+        let effect = self.pack_effect(pack_id);
         let enabled = !self.busy;
-        div()
-            .id(id.into())
-            .track_focus(&cx.focus_handle())
+        let motion = !self.preferences.reduce_motion && effect != theme::Effect::None;
+        let burst = self
+            .burst_play
+            .as_ref()
+            .filter(|(key, time, _)| key == &hover_id && time.elapsed().as_millis() < 650);
+        let particles =
+            motion && (self.hovered_play.as_ref() == Some(&hover_id) && enabled || burst.is_some());
+        let mut button = div()
+            .id(id)
+            .relative()
             .tab_index(0)
+            .tab_stop(enabled)
             .px_5()
-            .py_3()
+            .h(px(44.))
+            .flex()
+            .items_center()
+            .justify_center()
             .rounded_lg()
-            .bg(rgb(if enabled { LIME } else { EDGE }))
-            .text_color(rgb(BG))
+            .bg(rgb(if enabled { accent } else { PANEL }))
+            .text_color(rgb(if enabled { BG } else { MUTED }))
+            .border_1()
+            .border_color(rgb(if enabled { accent } else { EDGE }))
             .font_weight(FontWeight::BOLD)
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(0xd7ff8c)))
+            .focus(|s| s.border_color(rgb(TEXT)))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(rgb(theme::mix(accent, TEXT, 0.2))))
+            })
+            .on_hover(cx.listener(move |app, hovered, _, cx| {
+                app.hovered_play = if *hovered {
+                    Some(hover_id.clone())
+                } else {
+                    None
+                };
+                cx.notify();
+            }))
             .on_click(cx.listener(move |app, _, window, cx| {
                 if enabled {
+                    app.start_burst(&click_id);
                     app.selected = index;
                     app.act(Act::Play, window, cx);
                 }
             }))
             .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-                if enabled && (event.keystroke.key == "enter" || event.keystroke.key == "space") {
+                if enabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    app.start_burst(&keyboard_id);
                     app.selected = index;
                     app.act(Act::Play, window, cx);
                     cx.stop_propagation();
                 }
             }))
-            .child("Play")
+            .child("Play");
+        if particles {
+            let key = if let Some((_, _, nonce)) = burst {
+                format!("burst-{nonce}")
+            } else {
+                format!("hover-{}", self.effect_nonce)
+            };
+            button = button.child(
+                div()
+                    .absolute()
+                    .left(px(-24.))
+                    .right(px(-24.))
+                    .top(px(-22.))
+                    .bottom(px(-22.))
+                    .child(effects::layer(key, effect, accent, burst.is_some(), false)),
+            );
+        }
+        button.into_any_element()
     }
     fn home_v2(&self, cx: &mut Context<Self>) -> Div {
         let played: Vec<_> = self
@@ -179,11 +262,7 @@ impl Desktop {
                 .flex()
                 .items_start()
                 .justify_between()
-                .child(self.page_heading(
-                    "",
-                    "Pick up where you left off.",
-                    "Your worlds, ready when you are.",
-                ))
+                .child(self.page_heading("", "Home", "Your worlds, ready when you are."))
                 .child(self.button("home-new", "Create a pack", Act::New, false, !self.busy, cx)),
         );
         let mut recent = div().flex().gap_6();
@@ -352,35 +431,9 @@ impl Desktop {
                 )
                 .child(list);
         }
-        page.child(
-            div()
-                .mt_7()
-                .p_6()
-                .rounded_lg()
-                .bg(rgb(0x222d23))
-                .flex()
-                .items_center()
-                .gap_6()
-                .child(
-                    div()
-                        .flex_1()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("A good pack. A few friends. A new world."),
-                        )
-                        .child(muted("Find our latest packs in TheBoys Store.")),
-                )
-                .child(self.button(
-                    "quick-store",
-                    "Explore the store",
-                    Act::Page(Page::Discover),
-                    false,
-                    true,
-                    cx,
-                )),
-        )
+        page
     }
+
     fn library_v2(&self, cx: &mut Context<Self>) -> Div {
         if self.editing {
             return self.editor_v2(cx);
@@ -402,7 +455,7 @@ impl Desktop {
                     .p_3()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if i == self.selected { 0x607c48 } else { PANEL }))
+                    .border_color(rgb(if i == self.selected { 0xe7e5e4 } else { PANEL }))
                     .bg(rgb(if i == self.selected { SELECT } else { PANEL }))
                     .hover(|d| d.bg(rgb(SELECT)))
                     .cursor_pointer()
@@ -496,7 +549,7 @@ impl Desktop {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(title("Room for your first pack."))
+                    .child(title("No packs installed"))
                     .child(muted(
                         "Install a pack from TheBoys Store, or create your own.",
                     ))
@@ -529,7 +582,7 @@ impl Desktop {
                 .child(div().flex().items_center().gap_3()
                     .child(div().flex_1().min_w_0().child(title(p.name.clone())))
                     .child(pill("Installed")))
-                .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Change its version, loader and mods in Edit pack.".into())))
+                .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Adjust its memory and mods in Pack settings.".into())))
                 .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
                     .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
                     .child(self.metric("Mod loader",model::loader(&p.loader)).flex_1())
@@ -542,10 +595,8 @@ impl Desktop {
                     .when(self.more_actions,|d|d.child(panel().absolute().right_0().top(px(52.)).w(px(232.)).p_2().shadow_lg().occlude()
                         .flex().flex_col().gap_1()
                         .child(self.button("more-duplicate","Duplicate pack",Act::Duplicate,false,!self.busy,cx).justify_start())
-                        .child(self.button("more-repair","Repair game files",Act::Prepare,false,!self.busy,cx).justify_start())
                         .child(self.button("more-stop","Stop game",Act::Stop,false,!self.busy && self.is_running(&p.id),cx).justify_start())
-                        .child(div().h(px(1.)).bg(rgb(EDGE)).my_1())
-                        .child(self.button("more-delete","Delete pack…",Act::Delete,false,!self.busy,cx).justify_start().text_color(rgb(RED))))))
+)))
                 .child(div().text_xs().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref()))));
         detail = detail.child(
             div()
@@ -553,7 +604,7 @@ impl Desktop {
                 .py_5()
                 .border_t_1()
                 .border_color(rgb(EDGE))
-                .bg(rgb(0x202821))
+                .bg(rgb(0x292929))
                 .flex()
                 .items_center()
                 .gap_5()
@@ -707,139 +758,138 @@ impl Desktop {
             return div().child("Choose a pack first");
         };
         let choice = self.memory_choice();
+        let save_label = if self.editor_save_error.is_some() {
+            "Changes need attention"
+        } else if self.editor_dirty(cx) || self.editor_saving.is_some() {
+            "Saving changes…"
+        } else if self.preview {
+            "Preview · saved for this session"
+        } else {
+            "All changes saved"
+        };
         let heading = div()
+            .mb_7()
             .flex()
             .items_center()
-            .gap_6()
-            .mb_9()
-            .child(self.button(
-                "edit-back",
-                "Back to pack",
-                Act::Back,
-                false,
-                !self.busy,
-                cx,
-            ))
+            .gap_5()
             .child(
                 div()
                     .flex_1()
-                    .child(title("Edit pack"))
+                    .child(title("Pack settings"))
                     .child(muted(p.name.clone())),
             )
-            .child(self.button(
-                "edit-save",
-                "Save changes",
-                Act::SaveProfile,
-                true,
-                !self.busy,
-                cx,
-            ));
-        let mut settings = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_6()
             .child(
-                panel()
-                    .p_7()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Pack details"),
-                            )
-                            .child(self.button(
-                                "edit-art",
-                                "Change art",
-                                Act::PickIcon,
-                                false,
-                                !self.busy,
-                                cx,
-                            )),
-                    )
-                    .child(field("Pack name", &self.edit_fields[0]))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_6()
-                            .flex_col()
-                            .child(field("Minecraft version", &self.edit_fields[1]))
-                            .child(field("Mod loader", &self.edit_fields[2])),
-                    ),
+                div()
+                    .text_sm()
+                    .text_color(rgb(if self.editor_save_error.is_some() {
+                        RED
+                    } else {
+                        MUTED
+                    }))
+                    .child(save_label),
             )
-            .child(
-                panel()
-                    .p_7()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Memory"))
-                            .child(self.button(
-                                "ram-auto",
-                                if self.memory_policy.manual_mb.is_none() {
-                                    "Auto · on"
-                                } else {
-                                    "Auto · off"
-                                },
-                                Act::ToggleAuto,
-                                self.memory_policy.manual_mb.is_none(),
-                                !self.busy,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(LIME))
-                            .child(choice.explanation.clone()),
-                    )
-                    .child(muted(format!(
-                        "{} GB installed  ·  {} GB available now",
-                        ram::gb(self.machine.total),
-                        ram::gb(self.machine.available)
-                    )))
-                    .child(self.slider(cx)),
-            );
-        if let Some(w) = choice.warning {
-            settings = settings.child(div().text_sm().text_color(rgb(RED)).child(w));
+            .child(self.button("edit-done", "Done", Act::EditorDone, true, true, cx));
+        let mut basics=panel().p_6().flex().flex_col().gap_5()
+            .child(div().flex().items_center().gap_5()
+                .child(field("Pack name",&self.edit_fields[0]))
+                .child(self.button("edit-art","Change art",Act::PickIcon,false,!self.busy,cx)))
+            .child(div().flex().items_center().gap_3()
+                .child(pill(format!("Minecraft {}",p.game_version)))
+                .child(pill(model::loader(&p.loader)))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("Locked to this pack")))
+            .child(div().pt_5().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_3()
+                .child(div().flex().items_center().justify_between()
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Memory"))
+                    .child(self.button("ram-auto",if self.memory_policy.manual_mb.is_none(){"Auto · on"}else{"Auto · off"},Act::ToggleAuto,self.memory_policy.manual_mb.is_none(),!self.busy,cx)))
+                .child(div().text_size(px(24.)).font_weight(FontWeight::MEDIUM).child(format!("{} GB",ram::gb(choice.heap))))
+                .child(muted(choice.explanation))
+                .child(self.slider(cx))
+                .child(muted("Auto leaves room for Windows and your other apps. Moving the slider switches to manual.")));
+        if let Some(warning) = choice.warning {
+            basics = basics.child(div().text_color(rgb(RED)).child(warning));
         }
-        settings = settings.child(
-            panel()
-                .p_7()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(field(
-                    "Java path · leave blank for automatic",
-                    &self.edit_fields[4],
-                ))
-                .child(field(
-                    "Java arguments · separate with spaces",
-                    &self.edit_fields[5],
-                ))
-                .child(muted(
-                    "Automatic Java matches Minecraft. Safe GC defaults are added at launch.",
-                )),
+        if let Some(error) = &self.editor_save_error {
+            basics = basics.child(div().text_color(rgb(RED)).child(error.clone()));
+        }
+        let mut advanced = panel().p_5().flex().flex_col().gap_4().child(
+            self.button(
+                "edit-advanced",
+                if self.advanced {
+                    "Advanced · hide"
+                } else {
+                    "Advanced · Java and launch options"
+                },
+                Act::Advanced,
+                false,
+                true,
+                cx,
+            )
+            .w_full()
+            .justify_start(),
         );
-        let mut mods = div().flex().flex_col().gap_1();
-        if self.mod_files.is_empty() {
-            mods = mods.child(div().py_8().child(muted(
-                "No mod files found. Add trusted .jar files to get started.",
-            )));
+        if self.advanced {
+            advanced=advanced.child(field("Java path · blank means automatic",&self.edit_fields[4]))
+                .child(field("Java arguments · separate with spaces",&self.edit_fields[5]))
+                .child(muted("You usually won't need these. Java and safe garbage collection defaults are chosen for you."));
         }
-        for (i, m) in self.mod_files.iter().enumerate() {
+        let mut danger = panel().p_5().flex().flex_col().gap_4().child(
+            self.button(
+                "edit-danger",
+                if self.danger {
+                    "Danger zone · hide"
+                } else {
+                    "Danger zone"
+                },
+                Act::Danger,
+                false,
+                true,
+                cx,
+            )
+            .justify_start()
+            .text_color(rgb(RED)),
+        );
+        if self.danger {
+            danger=danger.child(muted("Repair checks Minecraft and loader files. Deleting removes this pack and its worlds after confirmation."))
+                .child(div().flex().flex_wrap().gap_3()
+                    .child(self.button("danger-repair","Repair game files",Act::Prepare,false,!self.busy,cx))
+                    .child(self.button("danger-delete","Delete pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
+        }
+        let mut mods = div().flex().flex_col();
+        for (i, m) in self
+            .mod_files
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.optional || self.show_required)
+        {
+            let icon = if let Some(path) = &m.icon {
+                div()
+                    .size(px(36.))
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+                    .into_any_element()
+            } else {
+                div()
+                    .size(px(36.))
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .bg(rgb(SELECT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(MUTED))
+                    .text_sm()
+                    .child(
+                        m.title
+                            .chars()
+                            .next()
+                            .unwrap_or('M')
+                            .to_uppercase()
+                            .to_string(),
+                    )
+                    .into_any_element()
+            };
             mods = mods.child(
                 div()
                     .py_3()
@@ -847,7 +897,8 @@ impl Desktop {
                     .border_color(rgb(EDGE))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .child(icon)
                     .child(
                         div()
                             .flex_1()
@@ -857,65 +908,142 @@ impl Desktop {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_sm()
                                     .truncate()
-                                    .child(m.name.trim_end_matches(".disabled").to_owned()),
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(m.title.clone()),
                             )
-                            .child(muted(if m.enabled { "Enabled" } else { "Disabled" })),
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(if m.optional {
+                                if m.enabled {
+                                    "Enabled"
+                                } else {
+                                    "Disabled"
+                                }
+                            } else {
+                                "Required by this pack"
+                            })),
                     )
-                    .child(self.button(
-                        SharedString::from(format!("mod-toggle-{i}")),
-                        if m.enabled { "On" } else { "Off" },
-                        Act::ToggleMod(m.name.clone()),
-                        m.enabled,
-                        !self.busy,
-                        cx,
-                    ))
-                    .child(self.button(
-                        SharedString::from(format!("mod-remove-{i}")),
-                        "Remove",
-                        Act::RemoveMod(m.name.clone()),
-                        false,
-                        !self.busy,
-                        cx,
-                    )),
-            );
-        }
-        div().flex().flex_col().child(heading).child(
-            div().flex().gap_8().items_start().child(settings).child(
-                panel()
-                    .w(px(400.))
-                    .flex_shrink_0()
-                    .p_7()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("Mods  ({})", self.mod_files.len())),
-                            )
-                            .child(self.button(
-                                "mods-add",
-                                "Add mod",
-                                Act::PickMod,
+                    .child(if m.optional {
+                        self.button(
+                            SharedString::from(format!("mod-toggle-{i}")),
+                            if m.enabled { "On" } else { "Off" },
+                            Act::ToggleMod(m.name.clone()),
+                            m.enabled,
+                            !self.busy,
+                            cx,
+                        )
+                        .w(px(56.))
+                        .px_2()
+                        .h(px(34.))
+                        .into_any_element()
+                    } else {
+                        div().w(px(56.)).into_any_element()
+                    })
+                    .when(self.advanced && m.optional, |d| {
+                        d.child(
+                            self.button(
+                                SharedString::from(format!("remove-mod-{i}")),
+                                "Remove",
+                                Act::RemoveMod(m.name.clone()),
                                 false,
                                 !self.busy,
                                 cx,
-                            )),
+                            )
+                            .h(px(34.))
+                            .px_2(),
+                        )
+                    }),
+            );
+        }
+        let optional_count = self.mod_files.iter().filter(|m| m.optional).count();
+        let mut mod_panel = panel()
+            .w(px(360.))
+            .flex_shrink_0()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Optional mods"),
                     )
-                    .child(muted("Changes apply immediately. Only add mods you trust."))
-                    .child(mods)
-                    .child(muted(
-                        "Removed mods are kept in .removed-mods, so you can recover them.",
-                    )),
-            ),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(optional_count.to_string()),
+                    ),
+            )
+            .child(muted(
+                "Make it yours. Changes apply when the game is closed.",
+            ))
+            .child(
+                div()
+                    .id("optional-mod-list")
+                    .max_h(px(430.))
+                    .overflow_y_scroll()
+                    .child(mods),
+            );
+        if optional_count == 0 && !self.show_required {
+            mod_panel = mod_panel.child(muted("This pack has no optional mods yet."));
+        }
+        mod_panel = mod_panel
+            .child(
+                self.button(
+                    "mods-required",
+                    if self.show_required {
+                        "Hide required mods".into()
+                    } else {
+                        format!("View all {} mods", self.mod_files.len())
+                    },
+                    Act::ShowRequired,
+                    false,
+                    true,
+                    cx,
+                )
+                .w_full()
+                .h(px(36.)),
+            )
+            .child(
+                self.button(
+                    "mods-add",
+                    "Add your own mod",
+                    Act::PickMod,
+                    false,
+                    !self.busy,
+                    cx,
+                )
+                .w_full(),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Only add mods you trust. Pack updates keep your choices."),
+            );
+        div().flex().flex_col().child(heading).child(
+            div()
+                .flex()
+                .items_start()
+                .gap_6()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_5()
+                        .child(basics)
+                        .child(advanced)
+                        .child(danger),
+                )
+                .child(mod_panel),
         )
     }
     fn discover_v2(&self, cx: &mut Context<Self>) -> Div {
@@ -1063,7 +1191,7 @@ impl Desktop {
                             )
                             .child(div().mt_2().child(self.button(
                                 "featured-details",
-                                "Explore WinterPack",
+                                "View pack",
                                 Act::StoreDetail(i),
                                 true,
                                 !self.busy,
@@ -1111,16 +1239,35 @@ impl Desktop {
             }
             page = page.child(grid);
         }
-        page.child(div().mt_7().flex().gap_8()
-            .child(div().flex_1().min_w_0().pt_5().border_t_1().border_color(rgb(EDGE))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Made for this launcher"))
-                .child(div().mt_2().w_full().child(muted("One-click setup, the right Java and mod loader, and memory that fits your PC.").w_full())))
-            .child(div().flex_1().min_w_0().pt_5().border_t_1().border_color(rgb(EDGE))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Your worlds stay yours"))
-                .child(div().mt_2().w_full().child(muted("Pack updates keep your saves and personal files. Edit any installed pack from your library.").w_full()))))
-            .child(div().mt_6().flex().items_center().gap_4()
-                .child(div().flex_1().text_xs().text_color(rgb(MUTED)).child(format!("{} · More stores are optional in Settings.",self.catalog_status)))
-                .child(self.button("catalog-reload","Reload catalog",Act::Refresh,false,!self.busy,cx).h(px(34.)).text_xs()))
+        page.child(
+            div()
+                .mt_6()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "{} · More stores are optional in Settings.",
+                            self.catalog_status
+                        )),
+                )
+                .child(
+                    self.button(
+                        "catalog-reload",
+                        "Reload catalog",
+                        Act::Refresh,
+                        false,
+                        !self.busy,
+                        cx,
+                    )
+                    .h(px(34.))
+                    .text_xs(),
+                ),
+        )
     }
     fn pack_v2(&self, p: &store::Pack, cx: &mut Context<Self>) -> Div {
         let i = self.detail.unwrap_or(0);
@@ -1203,7 +1350,9 @@ impl Desktop {
                 .child(names)
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Pack index snapshot · 6 Dec 2026. Latest files are checked at install.")));
         }
+        let accent = self.pack_accent(&p.entry.id);
         let mut aside = panel()
+            .border_color(rgb(accent))
             .w(px(300.))
             .flex_shrink_0()
             .p_6()
@@ -1219,6 +1368,8 @@ impl Desktop {
                     !self.busy,
                     cx,
                 )
+                .bg(rgb(accent))
+                .border_color(rgb(accent))
                 .into_any_element()
             } else {
                 self.button(
@@ -1229,6 +1380,8 @@ impl Desktop {
                     !self.busy,
                     cx,
                 )
+                .bg(rgb(accent))
+                .border_color(rgb(accent))
                 .into_any_element()
             })
             .child(muted("Java and the mod loader are set up for you."))
@@ -1483,6 +1636,15 @@ impl Desktop {
                 .child(self.page_heading("JUST THE ESSENTIALS","Settings","Set it once. Get back to playing."))
                 .child(self.button("settings-save","Save settings",Act::Save,true,!self.busy,cx)))
             .child(account)
+            .child(panel().mt_6().p_6().flex().flex_col().gap_4()
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Appearance and motion"))
+                .child(div().flex().items_center().gap_6()
+                    .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Reduce motion")).child(muted("Turns off every particle effect and seasonal background.")))
+                    .child(self.button("motion-toggle",if self.preferences.reduce_motion{"On"}else{"Off"},Act::ToggleMotion,self.preferences.reduce_motion,true,cx).w(px(110.))))
+                .child(div().pt_4().border_t_1().border_color(rgb(EDGE)).flex().items_center().gap_6()
+                    .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Seasonal background")).child(muted(if self.preferences.reduce_motion{"Paused while Reduce motion is on."}else{"A little snowfall in December. Quiet the rest of the year."})))
+                    .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"Automatic"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
+                .child(div().text_xs().text_color(rgb(MUTED)).child("These choices save immediately.")))
             .child(div().mt_8().flex().gap_8().items_start()
                 .child(panel().flex_1().min_w_0().p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game defaults"))
@@ -1561,7 +1723,7 @@ impl Desktop {
                 .h(px(46.))
                 .rounded_md()
                 .border_0()
-                .bg(rgb(if self.page == *p { SELECT } else { 0x101512 }))
+                .bg(rgb(if self.page == *p { SELECT } else { 0x191919 }))
                 .text_color(rgb(if self.page == *p { LIME } else { MUTED }))
                 .child(div().flex_1())
                 .when(*p == Page::Library, |d| {
@@ -1574,7 +1736,7 @@ impl Desktop {
                 .w(px(208.))
                 .flex_shrink_0()
                 .h_full()
-                .bg(rgb(0x101512))
+                .bg(rgb(0x191919))
                 .border_r_1()
                 .border_color(rgb(EDGE))
                 .flex()
@@ -1630,44 +1792,6 @@ impl Desktop {
                     div()
                         .px_5()
                         .py_5()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child("THIS COMPUTER"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .child(format!("{} GB memory", ram::gb(self.machine.total))),
-                        )
-                        .child(
-                            div().h(px(3.)).rounded_full().bg(rgb(EDGE)).child(
-                                div()
-                                    .h_full()
-                                    .w(relative(
-                                        (self.machine.available as f32
-                                            / self.machine.total.max(1) as f32)
-                                            .clamp(0., 1.),
-                                    ))
-                                    .rounded_full()
-                                    .bg(rgb(0x769563)),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(format!("{} GB available", ram::gb(self.machine.available))),
-                        ),
-                )
-                .child(
-                    div()
-                        .px_5()
-                        .py_5()
                         .border_t_1()
                         .border_color(rgb(EDGE))
                         .flex()
@@ -1715,7 +1839,24 @@ impl Desktop {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x191e1a))
+            .bg(rgb(0x171717))
+            .relative()
+            .when(
+                theme::seasonal_snow(
+                    self.preferences.season,
+                    chrono::Datelike::month(&chrono::Local::now()),
+                    self.preferences.reduce_motion,
+                ) && window.is_window_active(),
+                |d| {
+                    d.child(effects::layer(
+                        "december-snow",
+                        theme::Effect::Snow,
+                        TEXT,
+                        false,
+                        true,
+                    ))
+                },
+            )
             .child(
                 div()
                     .h(px(72.))
@@ -1727,7 +1868,7 @@ impl Desktop {
                     .items_center()
                     .gap_4()
                     .child(div().text_sm().text_color(rgb(MUTED)).child("Workspace"))
-                    .child(div().text_sm().text_color(rgb(0x526456)).child("/"))
+                    .child(div().text_sm().text_color(rgb(0xb8b2ad)).child("/"))
                     .child(
                         div()
                             .text_sm()
