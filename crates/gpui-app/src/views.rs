@@ -653,7 +653,7 @@ impl Desktop {
         let max = 16384u32
             .max(value)
             .max(self.memory_policy.recommended_mb.unwrap_or(0));
-        let proportion = ((value.saturating_sub(1024)) as f32 / (max - 1024) as f32).clamp(0., 1.);
+        let proportion = ((value.saturating_sub(1024)) as f32 / (max - 512) as f32).clamp(0., 1.);
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let record = bounds.clone();
         let click = bounds.clone();
@@ -686,7 +686,7 @@ impl Desktop {
                             let b = click.get();
                             if b.size.width > px(0.) {
                                 let f = ((e.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
-                                let mb = (1024. + f * (max - 1024) as f32) as u32 / 256 * 256;
+                                let mb = (512. + f * (max - 512) as f32) as u32 / 256 * 256;
                                 app.memory_policy.manual_mb = Some(mb);
                                 app.edit_fields[3].update(cx, |v, cx| {
                                     v.set(mb.to_string());
@@ -701,7 +701,7 @@ impl Desktop {
                             let b = drag.get();
                             if b.size.width > px(0.) {
                                 let f = ((e.position.x - b.origin.x) / b.size.width).clamp(0., 1.);
-                                let mb = (1024. + f * (max - 1024) as f32) as u32 / 256 * 256;
+                                let mb = (512. + f * (max - 512) as f32) as u32 / 256 * 256;
                                 app.memory_policy.manual_mb = Some(mb);
                                 app.edit_fields[3].update(cx, |v, cx| {
                                     v.set(mb.to_string());
@@ -714,11 +714,9 @@ impl Desktop {
                     .on_key_down(cx.listener(move |app, e: &KeyDownEvent, w, cx| {
                         let current = app.memory_choice().heap;
                         match e.keystroke.key.as_str() {
-                            "left" => app.act(
-                                Act::SetMemory(current.saturating_sub(256).max(1024)),
-                                w,
-                                cx,
-                            ),
+                            "left" => {
+                                app.act(Act::SetMemory(current.saturating_sub(256).max(512)), w, cx)
+                            }
                             "right" => app.act(Act::SetMemory((current + 256).min(max)), w, cx),
                             _ => {}
                         }
@@ -1947,7 +1945,28 @@ impl Desktop {
             .relative()
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
-                if e.keystroke.key == "escape" {
+                if e.keystroke.key == "tab" {
+                    if app.modal == Some(Modal::New) {
+                        let n = app
+                            .new_fields
+                            .iter()
+                            .position(|f| f.read(cx).focus_handle(cx).is_focused(w))
+                            .unwrap_or(0);
+                        let next = if e.keystroke.modifiers.shift {
+                            (n + 2) % 3
+                        } else {
+                            (n + 1) % 3
+                        };
+                        w.focus(&app.new_fields[next].read(cx).focus_handle(cx));
+                    } else if app.modal.is_none() {
+                        if e.keystroke.modifiers.shift {
+                            w.focus_prev();
+                        } else {
+                            w.focus_next();
+                        }
+                    }
+                    cx.stop_propagation();
+                } else if e.keystroke.key == "escape" {
                     if app.more_actions {
                         app.more_actions = false;
                         cx.notify();
