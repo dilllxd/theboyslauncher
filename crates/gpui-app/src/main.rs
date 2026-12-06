@@ -49,6 +49,7 @@ enum Modal {
 }
 
 struct Desktop {
+    root_focus: FocusHandle,
     started: std::time::Instant,
     startup_report: bool,
     first_frame_queued: bool,
@@ -119,6 +120,7 @@ impl Desktop {
             .map(|w| Page::from_name(&w[1]))
             .unwrap_or(Page::Home);
         let mut app = Self {
+            root_focus: cx.focus_handle(),
             started,
             startup_report: args.iter().any(|a| a == "--startup-report"),
             first_frame_queued: false,
@@ -234,7 +236,16 @@ impl Desktop {
     fn active(&self) -> bool {
         self.busy || self.profiles.iter().any(|p| self.is_running(&p.id))
     }
-    fn act(&mut self, action: Act, _: &mut Window, cx: &mut Context<Self>) {
+    fn act(&mut self, action: Act, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some()
+            && !matches!(
+                action,
+                Act::Close | Act::Create | Act::ConfirmInstall | Act::ConfirmQuit
+            )
+        {
+            return;
+        }
+
         self.error = false;
         match action {
             Act::Page(page) => {
@@ -306,6 +317,7 @@ impl Desktop {
             Act::New => {
                 if !self.busy {
                     self.modal = Some(Modal::New);
+                    window.focus(&self.new_fields[0].read(cx).focus_handle(cx));
                 }
             }
             Act::Create => {
@@ -333,6 +345,7 @@ impl Desktop {
                 {
                     self.install_pending = Some(hit);
                     self.modal = Some(Modal::Install);
+                    window.focus(&self.root_focus);
                 }
             }
             Act::ConfirmInstall => {
@@ -361,6 +374,7 @@ impl Desktop {
             Act::Quit => {
                 if self.active() {
                     self.modal = Some(Modal::Quit);
+                    window.focus(&self.root_focus);
                 } else {
                     cx.quit();
                 }
@@ -394,9 +408,17 @@ impl Desktop {
         enabled: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let key_action = action.clone();
         div()
             .id(id)
             .tab_index(0)
+            .tab_stop(enabled)
+            .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+                if enabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    app.act(key_action.clone(), window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .focus(|d| d.border_color(rgb(LIME)))
             .h(px(44.))
             .px_5()
@@ -842,6 +864,7 @@ impl Desktop {
             .absolute()
             .inset_0()
             .bg(rgba(0x000000bb))
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
@@ -893,6 +916,13 @@ impl Render for Desktop {
             nav = nav.child(
                 div()
                     .id(("nav", i))
+                    .tab_index(0)
+                    .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            app.act(Act::Page(page), window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .h(px(48.))
                     .px_5()
                     .flex()
@@ -917,12 +947,23 @@ impl Render for Desktop {
             Page::Discover => self.discover(cx),
             Page::Settings => self.settings_page(cx),
         };
-        div().relative().size_full()
+        div().relative().size_full().track_focus(&self.root_focus)
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "tab" => { if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); } cx.stop_propagation(); }
+                    "tab" => {
+                        if app.modal == Some(Modal::New) {
+                            let current = app.new_fields.iter().position(|f| f.read(cx).focus_handle(cx).is_focused(window)).unwrap_or(0);
+                            let next = (current + if event.keystroke.modifiers.shift { 2 } else { 1 }) % 3;
+                            window.focus(&app.new_fields[next].read(cx).focus_handle(cx));
+                        } else if app.modal.is_none() {
+                            if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); }
+                        }
+                        cx.stop_propagation();
+                    }
                     "escape" => { app.act(Act::Close, window, cx); }
                     "enter" if app.modal == Some(Modal::New) => app.act(Act::Create, window, cx),
+                    "enter" if app.modal == Some(Modal::Install) => app.act(Act::ConfirmInstall, window, cx),
+                    "enter" if app.modal == Some(Modal::Quit) => app.act(Act::ConfirmQuit, window, cx),
                     "enter" if app.page == Page::Discover && app.modal.is_none() => app.act(Act::Search, window, cx),
                     _ => {}
                 }
@@ -983,10 +1024,11 @@ fn main() {
             move |window, cx| {
                 let view = cx.new(|cx| Desktop::new(runtime, started, cx));
                 let weak = view.downgrade();
-                window.on_window_should_close(cx, move |_, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |app, cx| {
                         if app.active() {
                             app.modal = Some(Modal::Quit);
+                            window.focus(&app.root_focus);
                             cx.notify();
                             false
                         } else {
