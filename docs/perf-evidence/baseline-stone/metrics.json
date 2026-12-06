@@ -1,0 +1,207 @@
+{
+  "binary": "/home/kit/tbl-perf-results/baseline-stone/tbl-desktop",
+  "binary_bytes": 19811368,
+  "runs": [
+    {
+      "mode": "shader-cache-cold",
+      "run": 1,
+      "first_frame_ms": 139.0,
+      "idle": {
+        "cpu_percent": 0.39965437879249927,
+        "rss_kib": 186396.0,
+        "peak_rss_kib": 186396
+      },
+      "scroll": {
+        "cpu_percent": 179.55918576505923,
+        "rss_kib": 187222.0,
+        "peak_rss_kib": 187252
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.4993648450529719,
+        "rss_kib": 187236.0,
+        "peak_rss_kib": 187236
+      }
+    },
+    {
+      "mode": "shader-cache-cold",
+      "run": 2,
+      "first_frame_ms": 165.0,
+      "idle": {
+        "cpu_percent": 0.39956092718225805,
+        "rss_kib": 186288.0,
+        "peak_rss_kib": 186288
+      },
+      "scroll": {
+        "cpu_percent": 173.37954080004664,
+        "rss_kib": 186864.0,
+        "peak_rss_kib": 186880
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.49937376506645353,
+        "rss_kib": 186864.0,
+        "peak_rss_kib": 186864
+      }
+    },
+    {
+      "mode": "shader-cache-cold",
+      "run": 3,
+      "first_frame_ms": 171.0,
+      "idle": {
+        "cpu_percent": 0.3995703146829536,
+        "rss_kib": 184848.0,
+        "peak_rss_kib": 184848
+      },
+      "scroll": {
+        "cpu_percent": 193.94527553279914,
+        "rss_kib": 185328.0,
+        "peak_rss_kib": 185344
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.49935667627882846,
+        "rss_kib": 185328.0,
+        "peak_rss_kib": 185328
+      }
+    },
+    {
+      "mode": "shader-cache-cold",
+      "run": 4,
+      "first_frame_ms": 147.0,
+      "idle": {
+        "cpu_percent": 0.5993391290095097,
+        "rss_kib": 184928.0,
+        "peak_rss_kib": 184928
+      },
+      "scroll": {
+        "cpu_percent": 169.3802630541394,
+        "rss_kib": 185540.0,
+        "peak_rss_kib": 185556
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.4993622591958141,
+        "rss_kib": 185540.0,
+        "peak_rss_kib": 185540
+      }
+    },
+    {
+      "mode": "shader-cache-cold",
+      "run": 5,
+      "first_frame_ms": 144.0,
+      "idle": {
+        "cpu_percent": 0.3995605503785221,
+        "rss_kib": 185032.0,
+        "peak_rss_kib": 185032
+      },
+      "scroll": {
+        "cpu_percent": 173.96376153744282,
+        "rss_kib": 185604.0,
+        "peak_rss_kib": 185620
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.4993697626563786,
+        "rss_kib": 185604.0,
+        "peak_rss_kib": 185604
+      }
+    },
+    {
+      "mode": "warm",
+      "run": 1,
+      "first_frame_ms": 168.0,
+      "idle": {
+        "cpu_percent": 0.3995759642274761,
+        "rss_kib": 184892.0,
+        "peak_rss_kib": 184892
+      },
+      "scroll": {
+        "cpu_percent": 172.3738867024708,
+        "rss_kib": 185516.0,
+        "peak_rss_kib": 185656
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.4993620597042421,
+        "rss_kib": 185640.0,
+        "peak_rss_kib": 185640
+      }
+    },
+    {
+      "mode": "warm",
+      "run": 2,
+      "first_frame_ms": 145.0,
+      "idle": {
+        "cpu_percent": 0.5993609527184169,
+        "rss_kib": 178136.0,
+        "peak_rss_kib": 178136
+      },
+      "scroll": {
+        "cpu_percent": 185.7067409706098,
+        "rss_kib": 178908.0,
+        "peak_rss_kib": 179724
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.49936004238660775,
+        "rss_kib": 179724.0,
+        "peak_rss_kib": 179724
+      }
+    },
+    {
+      "mode": "warm",
+      "run": 3,
+      "first_frame_ms": 123.0,
+      "idle": {
+        "cpu_percent": 0.39955996694188134,
+        "rss_kib": 178260.0,
+        "peak_rss_kib": 178260
+      },
+      "scroll": {
+        "cpu_percent": 169.1662749436866,
+        "rss_kib": 179772.0,
+        "peak_rss_kib": 179788
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.4993592868111196,
+        "rss_kib": 179772.0,
+        "peak_rss_kib": 179772
+      }
+    },
+    {
+      "mode": "warm",
+      "run": 4,
+      "first_frame_ms": 99.0,
+      "idle": {
+        "cpu_percent": 0.39954600370310167,
+        "rss_kib": 178484.0,
+        "peak_rss_kib": 178484
+      },
+      "scroll": {
+        "cpu_percent": 173.76074775100145,
+        "rss_kib": 179816.0,
+        "peak_rss_kib": 179832
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.49935815966441444,
+        "rss_kib": 180100.0,
+        "peak_rss_kib": 180100
+      }
+    },
+    {
+      "mode": "warm",
+      "run": 5,
+      "first_frame_ms": 138.0,
+      "idle": {
+        "cpu_percent": 0.3995716248093192,
+        "rss_kib": 178960.0,
+        "peak_rss_kib": 178960
+      },
+      "scroll": {
+        "cpu_percent": 174.55701142195488,
+        "rss_kib": 179632.0,
+        "peak_rss_kib": 179916
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.4993628527944962,
+        "rss_kib": 179916.0,
+        "peak_rss_kib": 179916
+      }
+    }
+  ],
+  "method": "Fresh processes, five shader-cache-cold and five warm launches. Executable DONTNEED is advisory, no OS/global cache drop. 1280x800 native GPUI, own Xvfb :94, Openbox, lavapipe software Vulkan; preview pack-detail, seasonal snowfall off, no network. First-frame marker is GPUI next-frame callback, not external presentation latency. Idle measured 5s after 2s settling. Scrolling 5s scripted wheel events, CPU excludes Xvfb/compositor/xdotool. Recovered idle after 2s settling. Cold shader dirs separate per run, warm directory reused. Other agents may build concurrently."
+}

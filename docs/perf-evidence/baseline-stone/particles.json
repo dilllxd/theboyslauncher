@@ -1,0 +1,146 @@
+{
+  "binary": "baseline-stone/tbl-desktop",
+  "runs": [
+    {
+      "run": 1,
+      "button_xy": [
+        670,
+        550
+      ],
+      "first_frame_ms": 112,
+      "idle": {
+        "cpu_percent": 0.3995457961549333,
+        "rss_kib": 195576.0,
+        "peak_rss_kib": 195576
+      },
+      "hover": {
+        "cpu_percent": 186.40121611522704,
+        "rss_kib": 195818.0,
+        "peak_rss_kib": 195892
+      },
+      "burst": {
+        "cpu_percent": 193.17454957428518,
+        "rss_kib": 195924.0,
+        "peak_rss_kib": 195932
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.0,
+        "rss_kib": 195932.0,
+        "peak_rss_kib": 195932
+      }
+    },
+    {
+      "run": 2,
+      "button_xy": [
+        670,
+        550
+      ],
+      "first_frame_ms": 114,
+      "idle": {
+        "cpu_percent": 0.39956828717116555,
+        "rss_kib": 195052.0,
+        "peak_rss_kib": 195052
+      },
+      "hover": {
+        "cpu_percent": 134.04945600256028,
+        "rss_kib": 195510.0,
+        "peak_rss_kib": 195808
+      },
+      "burst": {
+        "cpu_percent": 128.74859786850683,
+        "rss_kib": 195836.0,
+        "peak_rss_kib": 195848
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.499470935424245,
+        "rss_kib": 195852.0,
+        "peak_rss_kib": 195852
+      }
+    },
+    {
+      "run": 3,
+      "button_xy": [
+        670,
+        550
+      ],
+      "first_frame_ms": 106,
+      "idle": {
+        "cpu_percent": 0.5998578046567832,
+        "rss_kib": 195544.0,
+        "peak_rss_kib": 195544
+      },
+      "hover": {
+        "cpu_percent": 170.85761406476195,
+        "rss_kib": 196012.0,
+        "peak_rss_kib": 196308
+      },
+      "burst": {
+        "cpu_percent": 167.95659591538194,
+        "rss_kib": 196402.0,
+        "peak_rss_kib": 196404
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.0,
+        "rss_kib": 196404.0,
+        "peak_rss_kib": 196404
+      }
+    },
+    {
+      "run": 4,
+      "button_xy": [
+        670,
+        550
+      ],
+      "first_frame_ms": 108,
+      "idle": {
+        "cpu_percent": 0.399562481426192,
+        "rss_kib": 200620.0,
+        "peak_rss_kib": 200620
+      },
+      "hover": {
+        "cpu_percent": 169.22161430146264,
+        "rss_kib": 201076.0,
+        "peak_rss_kib": 201352
+      },
+      "burst": {
+        "cpu_percent": 159.97326391736502,
+        "rss_kib": 201384.0,
+        "peak_rss_kib": 201400
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.49939216963961247,
+        "rss_kib": 201400.0,
+        "peak_rss_kib": 201400
+      }
+    },
+    {
+      "run": 5,
+      "button_xy": [
+        670,
+        550
+      ],
+      "first_frame_ms": 151,
+      "idle": {
+        "cpu_percent": 0.39956011610910197,
+        "rss_kib": 195488.0,
+        "peak_rss_kib": 195488
+      },
+      "hover": {
+        "cpu_percent": 160.04407671127422,
+        "rss_kib": 195656.0,
+        "peak_rss_kib": 195660
+      },
+      "burst": {
+        "cpu_percent": 161.1504439138422,
+        "rss_kib": 195740.0,
+        "peak_rss_kib": 195852
+      },
+      "recovered_idle": {
+        "cpu_percent": 0.49936770033764905,
+        "rss_kib": 195852.0,
+        "peak_rss_kib": 195852
+      }
+    }
+  ],
+  "method": "5 fresh preview Home processes, no season, forced snow effect on Play. Locate button by screenshot background rectangle. Idle5s, hover5s, ten press bursts at500ms intervals over5s, recovered idle2s after2s settling. /proc process CPU and RSS, Xvfb1280x800/lavapipe. Preview fixture intercepts Play without launching Minecraft or downloads."
+}

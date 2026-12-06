@@ -1,0 +1,20 @@
+Metric,Before,After,Unit,Method or limitation
+Executable bytes,19811368,19810472,bytes,Final Stone baseline; same features and assets
+shader-cache-cold first frame,147.0,145.0,ms,"Median5; GPUI callback, not external presentation"
+warm first frame,138.0,136.0,ms,"Median5; GPUI callback, not external presentation"
+idle process RAM,174.3,174.79,MiB,Median5 warm runs; includes lavapipe software Vulkan
+idle process CPU,0.4,0.4,% of one core,Median5 warm runs; can exceed100 with software rendering
+scroll process RAM,175.56,175.73,MiB,Median5 warm runs; includes lavapipe software Vulkan
+scroll process CPU,173.76,195.97,% of one core,Median5 warm runs; can exceed100 with software rendering
+recovered_idle process RAM,175.7,175.86,MiB,Median5 warm runs; includes lavapipe software Vulkan
+recovered_idle process CPU,0.5,0.5,% of one core,Median5 warm runs; can exceed100 with software rendering
+Play idle process RAM,190.96,190.39,MiB,"Median5 fresh Home processes; season off, snow Play effect"
+Play idle process CPU,0.4,0.4,% of one core,Hover5s; burst10 clicks over5s; preview never launches game
+Play hover process RAM,191.23,190.99,MiB,"Median5 fresh Home processes; season off, snow Play effect"
+Play hover process CPU,169.22,148.01,% of one core,Hover5s; burst10 clicks over5s; preview never launches game
+Play burst process RAM,191.33,191.18,MiB,"Median5 fresh Home processes; season off, snow Play effect"
+Play burst process CPU,161.15,147.17,% of one core,Hover5s; burst10 clicks over5s; preview never launches game
+Play recovered_idle process RAM,191.34,191.19,MiB,"Median5 fresh Home processes; season off, snow Play effect"
+Play recovered_idle process CPU,0.5,0.5,% of one core,Hover5s; burst10 clicks over5s; preview never launches game
+Normal Linux dependency packages,540,540,unique package/version,"cargo tree -e normal --no-dedupe --prefix none --format {p}, sort -u; includes root"
+Full clean build median,not measured,not measured,seconds,"Initial transfer failures, interrupted attempts and shared caches are not clean builds"

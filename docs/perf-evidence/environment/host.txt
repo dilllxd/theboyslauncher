@@ -1,0 +1,4 @@
+Linux katbox 7.3.1-hako #1 SMP PREEMPT Mon Nov  2 08:18:53 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+model name	: AMD Hako Processor
