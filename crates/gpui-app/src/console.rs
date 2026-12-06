@@ -69,6 +69,7 @@ pub struct State {
     pub follow: bool,
     pub share: Share,
     pub share_crash: bool,
+    pub work_dir: Option<String>,
     pub crash: Option<Crash>,
     pub copied: Option<Instant>,
     pub scroll: ScrollHandle,
@@ -86,6 +87,7 @@ impl State {
             follow: true,
             share: Share::Idle,
             share_crash: false,
+            work_dir: None,
             crash: None,
             copied: None,
             scroll: ScrollHandle::new(),
@@ -298,6 +300,29 @@ pub fn find_crash(pack_root: &Path, working_dir: &str, started_unix: u64) -> Opt
     best.map(|(_, p)| p)
 }
 
+pub fn latest_log_text(root: &Path, work_dir: &Path) -> Result<Option<String>, String> {
+    let root =
+        std::fs::canonicalize(root).map_err(|_| "Could not read the game log.".to_owned())?;
+    for base in [root.join("logs"), work_dir.join("logs")] {
+        let file = base.join("latest.log");
+        let meta = match std::fs::symlink_metadata(&file) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("Could not read the game log.".into()),
+        };
+        if !meta.is_file() {
+            return Err("The game log is not a regular file.".into());
+        }
+        let real =
+            std::fs::canonicalize(&file).map_err(|_| "Could not read the game log.".to_owned())?;
+        if !real.starts_with(&root) {
+            return Err("The game log is outside this pack. Nothing was shared.".into());
+        }
+        return read_bounded(&real).map(Some);
+    }
+    Ok(None)
+}
+
 pub fn read_bounded(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|_| "Could not read that file.".to_owned())?;
@@ -452,6 +477,7 @@ impl Desktop {
                 self.console.pack = Some((id.to_owned(), name));
             }
         }
+        self.console.work_dir = Some(process.command.working_dir.clone());
         let mut changed = self.console.ingest(process);
         if crashed(process) {
             let id = process.id.to_string();
@@ -493,6 +519,8 @@ impl Desktop {
         } else {
             Some(self.console.text())
         };
+        let pack = self.console.pack.as_ref().map(|(id, _)| id.clone());
+        let work = self.console.work_dir.clone();
         if self.preview {
             self.console.share = Share::Done("https://logs.dylan.lol/preview".into());
             return;
@@ -502,7 +530,23 @@ impl Desktop {
         let tx = self.result_tx.clone();
         self.runtime.spawn(async move {
             let result = match (text, path) {
-                (Some(text), _) => share(text).await,
+                (Some(history), _) => {
+                    let found = tokio::task::spawn_blocking(move || match pack {
+                        Some(id) => {
+                            let root = library::profile_root(&id)
+                                .map_err(|_| "Could not read the game log.".to_owned())?;
+                            latest_log_text(&root, Path::new(work.as_deref().unwrap_or("")))
+                        }
+                        None => Ok(None),
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("Could not read the game log.".to_owned()));
+                    match found {
+                        Ok(Some(full)) => share(full).await,
+                        Ok(None) => share(history).await,
+                        Err(e) => Err(e),
+                    }
+                }
                 (None, Some(path)) => {
                     match tokio::task::spawn_blocking(move || read_bounded(&path)).await {
                         Ok(Ok(text)) => share(text).await,
@@ -1133,5 +1177,40 @@ mod tests {
         )
         .await
         .is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn latest_log_prefers_file_falls_back_only_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pack");
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        assert_eq!(latest_log_text(&root, &root).unwrap(), None);
+        std::fs::write(root.join("logs/latest.log"), "full log").unwrap();
+        assert_eq!(
+            latest_log_text(&root, &root).unwrap().as_deref(),
+            Some("full log")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn latest_log_errors_do_not_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pack");
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        let f = root.join("logs/latest.log");
+        let big = std::fs::File::create(&f).unwrap();
+        big.set_len(MAX_SHARE_BYTES as u64 + 1).unwrap();
+        assert!(latest_log_text(&root, &root).is_err());
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        assert!(latest_log_text(&root, &root).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&f).unwrap();
+            let outside = dir.path().join("secret.log");
+            std::fs::write(&outside, "x").unwrap();
+            std::os::unix::fs::symlink(&outside, &f).unwrap();
+            assert!(latest_log_text(&root, &root).is_err());
+        }
     }
 }
