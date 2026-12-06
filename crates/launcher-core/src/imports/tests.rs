@@ -548,3 +548,28 @@ fn atlauncher_disabled_mods_stay_disabled() {
         .any(|f| f.relative_path == "mods/a.jar.disabled"));
     assert!(p.files.iter().any(|f| f.relative_path == "mods/b.jar"));
 }
+#[test]
+fn legacy_modrinth_profile_json_and_nested_discovery() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("ModrinthApp/profiles/winter");
+    write(
+        &root,
+        "profile.json",
+        r#"{"metadata":{"name":"Old Modrinth","game_version":"1.20.1","loader":"fabric","loader_version":{"id":"0.16.14"},"submitted_time_played":100,"recent_time_played":25,"last_played":"2026-12-01T00:00:00Z"},"java":{"override_version":{"path":"/java"},"extra_arguments":["-Dfoo=bar"],"custom_env_args":[["SECRET","nope"]]},"memory":{"maximum":6144},"hooks":{"pre_launch":"never"},"projects":{}}"#,
+    );
+    write(&root, "options.txt", "original");
+    let s = inspect_source(&root.join("profile.json"))
+        .unwrap()
+        .remove(0);
+    assert_eq!(s.loader_version.as_deref(), Some("0.16.14"));
+    assert_eq!(s.memory_mb, Some(6144));
+    assert_eq!(s.jvm_args, ["-Dfoo=bar"]);
+    assert_eq!(s.java_path.as_deref(), Some("/java"));
+    assert_eq!(s.playtime_seconds, Some(125));
+    let p = plan(s, &dirs(t.path()));
+    assert_eq!(p.files.len(), 1);
+    assert!(scan_sources_in_roots([t.path().to_owned()])
+        .unwrap()
+        .iter()
+        .any(|s| s.name == "Old Modrinth"));
+}

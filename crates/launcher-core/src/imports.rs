@@ -171,6 +171,25 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
     let path = path
         .canonicalize()
         .with_context(|| format!("source missing {}", path.display()))?;
+    if path.is_file()
+        && path.file_name().is_some_and(|n| {
+            matches!(
+                n.to_str(),
+                Some(
+                    "instance.cfg"
+                        | "mmc-pack.json"
+                        | "instance.json"
+                        | "minecraftinstance.json"
+                        | "profile.json"
+                        | "launcher_profiles.json"
+                        | "launcher_profiles_microsoft_store.json"
+                        | "config.json"
+                )
+            )
+        })
+    {
+        return inspect_source(path.parent().context("metadata has no parent")?);
+    }
     if path.is_file() && path.file_name().is_some_and(|n| n == "installedPacks") {
         return technic_registry(path.parent().context("missing Technic root")?);
     }
@@ -243,6 +262,44 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
         s.last_played = values.get("lastLaunchTime").map(|v| (*v).into());
         icon(&mut s, values.get("iconKey").map(|v| format!("{v}.png")));
         s.loader.get_or_insert(ModLoader::Vanilla);
+        return Ok(vec![s]);
+    }
+    if path.join("profile.json").is_file() {
+        let v = json(path.join("profile.json"))?;
+        ensure!(
+            v.pointer("/metadata/game_version").is_some(),
+            "Unrecognized Modrinth profile.json"
+        );
+        let mut s = base(&path, ImportFormat::Modrinth);
+        s.game_dir = display_path(&path);
+        s.name = string(&v, &["/metadata/name"]).unwrap_or(s.name);
+        s.game_version = string(&v, &["/metadata/game_version"]);
+        loader(
+            &mut s,
+            string(&v, &["/metadata/loader"]),
+            string(&v, &["/metadata/loader_version/id"]),
+        );
+        s.memory_mb = number(&v, &["/memory/maximum"]).and_then(|n| n.try_into().ok());
+        s.java_path = string(&v, &["/java/override_version/path"]);
+        s.jvm_args = v
+            .pointer("/java/extra_arguments")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        s.last_played = string(&v, &["/metadata/last_played"]);
+        s.playtime_seconds = number(&v, &["/metadata/submitted_time_played"])
+            .unwrap_or(0)
+            .checked_add(number(&v, &["/metadata/recent_time_played"]).unwrap_or(0));
+        icon(&mut s, string(&v, &["/metadata/icon"]));
+        s.warnings.push(
+            "Legacy JSON profile imported without custom environment variables or launch hooks."
+                .into(),
+        );
         return Ok(vec![s]);
     }
     if path.join("minecraftinstance.json").is_file() {
@@ -620,6 +677,11 @@ pub fn scan_sources_in_roots(
             "com.modrinth.ModrinthApp",
             "com.atlauncher.ATLauncher/instances",
             "modrinth-app",
+            "ModrinthApp/profiles",
+            "com.modrinth.theseus/profiles",
+            "modrinth-app/profiles",
+            "com.modrinth.ModrinthApp/profiles",
+            "profiles",
             ".minecraft",
             "minecraft",
             "CurseForge/minecraft/Instances",
@@ -883,7 +945,7 @@ pub fn plan_import(
             bytes: fs::metadata(p)?.len(),
             sha256: hash_file(p)?,
         });
-        warnings.push("Archive imports may need network downloads. CurseForge may require an API key or manually downloaded files. Network/auth failures abort without publishing a partial instance.".into());
+        warnings.push("Archive preview lists the container hash/size, not expanded file/download totals. Archive imports may need network downloads. CurseForge may require an API key or manually downloaded files. Network/auth failures abort without publishing a partial instance.".into());
     } else {
         collect_files(&source_root, &source_root, &mut files, &mut warnings)?;
     }
@@ -1095,6 +1157,8 @@ pub async fn execute_import(
         .tempdir_in(&root)?;
     let staged = temp.path().join("instance");
     fs::create_dir(&staged)?;
+    let mut copied_count = 0usize;
+    let mut copied_bytes = 0u64;
     if is_archive(&plan.source.format) {
         ensure!(
             plan.files.len() == 1 && plan.files[0].source == plan.source.path,
@@ -1128,10 +1192,18 @@ pub async fn execute_import(
         collect_files(&archive_output, &archive_output, &mut files, &mut ignored)?;
         for file in files {
             copy_verified(&file, &archive_output, &staged)?;
+            copied_count += 1;
+            copied_bytes = copied_bytes
+                .checked_add(file.bytes)
+                .context("copied size overflow")?;
         }
     } else {
         for file in &plan.files {
             copy_verified(file, &src, &staged)?;
+            copied_count += 1;
+            copied_bytes = copied_bytes
+                .checked_add(file.bytes)
+                .context("copied size overflow")?;
         }
     }
     let mut warnings = plan.warnings.clone();
@@ -1178,8 +1250,8 @@ pub async fn execute_import(
     Ok(ImportReport {
         profile: plan.profile.clone(),
         destination_path: display_path(&dest),
-        files_copied: plan.files.len(),
-        bytes_copied: plan.total_bytes,
+        files_copied: copied_count,
+        bytes_copied: copied_bytes,
         warnings,
     })
 }
@@ -1312,6 +1384,7 @@ pub fn imported_loader_version(
         return Ok(None);
     }
     let version = string(&v, &["/loaderVersion"]);
+    ensure!(profile.loader==ModLoader::Vanilla || version.is_some(),"Imported modded profile lost its exact loader pin; preview import again rather than substituting latest");
     if let Some(version) = &version {
         ensure_safe_path_segment(version, "imported loader version")?;
     }
