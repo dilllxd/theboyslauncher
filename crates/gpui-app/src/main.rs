@@ -561,6 +561,17 @@ impl Desktop {
                 }
                 // Fetch the store only once after initial snapshot, without delaying
                 // the first frame or making provider network requests before opt-in.
+                // Discovery follows refresh rather than racing the single-flight
+                // service. Persist even an empty scan so later launches stay quiet.
+                if self.auto_import && !self.preferences.importer_checked {
+                    self.preferences.importer_checked = true;
+                    if store::save_preferences(&self.preferences).is_ok() {
+                        self.dispatch(Command::ImportScan, cx);
+                        cx.notify();
+                        return;
+                    }
+                    self.auto_import = false;
+                }
                 if self.catalog_status == "Loading your store" {
                     self.catalog_status = "Refreshing catalog".into();
                     self.dispatch(Command::Catalog(self.preferences.clone()), cx);

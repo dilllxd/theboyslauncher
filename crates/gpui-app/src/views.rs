@@ -1711,14 +1711,6 @@ impl Desktop {
                     }
                     if !app.preview {
                         app.dispatch(Command::Refresh, cx);
-                        if app.auto_import {
-                            app.preferences.importer_checked = true;
-                            if store::save_preferences(&app.preferences).is_ok() {
-                                app.dispatch(Command::ImportScan, cx);
-                            } else {
-                                app.auto_import = false;
-                            }
-                        }
                     }
                 });
             });
