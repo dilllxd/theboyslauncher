@@ -1,0 +1,90 @@
+name: Launcher installers and updates
+# Deliberately manual. Merely merging this workflow does not publish anything.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer, e.g. 0.2.0 or 0.3.0-dev.1'
+        required: true
+        type: string
+      channel:
+        description: 'Update channel'
+        required: true
+        default: dev
+        type: choice
+        options: [stable, dev]
+permissions:
+  contents: read
+concurrency:
+  group: launcher-velopack-${{ inputs.channel }}
+  cancel-in-progress: false
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_GPUI_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2
+      - name: Install matching Velopack CLI
+        run: dotnet tool install --global vpk --version 1.2.161
+      - name: Build and package unsigned installers
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+        run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.os }}
+          path: dist/velopack/
+          if-no-files-found: error
+  # Single serialized publisher prevents competing matrix jobs mutating one release.
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/velopack
+          merge-multiple: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet tool install --global vpk --version 1.2.161
+      - name: Create channel release if necessary
+        run: |
+          tag="launcher-$RELEASE_CHANNEL"
+          if ! gh release view "$tag" --repo dilllxd/theboyslauncher >/dev/null 2>&1; then
+            flags=()
+            if [ "$RELEASE_CHANNEL" = dev ]; then flags+=(--prerelease); fi
+            gh release create "$tag" --repo dilllxd/theboyslauncher --title "Launcher $RELEASE_CHANNEL" --notes "Unsigned launcher installers and delta updates." "${flags[@]}"
+          fi
+      - name: Upload packages and platform-specific feeds
+        env:
+          VPK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for dir in dist/velopack/*; do
+            channel=$(basename "$dir")
+            flags=()
+            if [ "$RELEASE_CHANNEL" = dev ]; then flags+=(--pre); fi
+            vpk upload github --repoUrl https://github.com/dilllxd/theboyslauncher --channel "$channel" --outputDir "$dir" --tag "launcher-$RELEASE_CHANNEL" --releaseName "Launcher $RELEASE_CHANNEL" --publish --merge "${flags[@]}"
+          done
