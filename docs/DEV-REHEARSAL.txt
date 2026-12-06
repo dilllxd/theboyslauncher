@@ -1,0 +1,17 @@
+Dev release rehearsal
+
+5.0.0-dev.1 is the initial packaged Stone desktop release at source 7b08c8b.
+This small follow-up commit is the source marker for 5.0.0-dev.2.
+No behavior changes are needed to test a real package delta.
+Publish dev.2 only after Dylan saves and installs the dev.1 Setup.exe.
+
+Run gh workflow run v4-release-channels.yml --repo dilllxd/theboyslauncher --ref integrate -f version=5.0.0-dev.2 -f channel=dev
+
+The registered v4 workflow is the native Velopack pipeline on integrate.
+The launcher-velopack.yml alias is not registered on the untouched default branch.
+Both workflow definitions on integrate are manual only.
+The shared launcher-dev prerelease contains platform-specific feeds.
+The dev.2 run downloads dev.1 full packages before producing delta packages.
+First confirm a successful dev.2 run and actual delta assets/feed entries.
+Publishing replaces the channel Setup.exe, so preserve the dev.1 installer first.
+No stable Velopack release is required or authorized for this rehearsal.
