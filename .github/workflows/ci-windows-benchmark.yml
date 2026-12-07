@@ -1,0 +1,91 @@
+name: Windows CI benchmark
+# Deliberately manual. Merely merging this workflow does not publish anything.
+on:
+  push:
+    branches: [ci-windows]
+permissions:
+  contents: read
+concurrency:
+  group: windows-ci-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            variant: baseline
+          - os: windows-2025
+            variant: lld
+          - os: macos-15
+            variant: unchanged
+          - os: ubuntu-22.04
+            variant: unchanged
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_GPUI_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Use bundled LLD on Windows
+        if: runner.os == 'Windows' && matrix.variant == 'lld'
+        shell: pwsh
+        run: |
+          $sysroot = (rustc --print sysroot).Trim()
+          $lld = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
+          if (!(Test-Path $lld)) { throw "Bundled LLD missing at $lld" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
+      - name: Cache Windows Velopack CLI
+        if: runner.os == 'Windows'
+        id: windows-vpk
+        uses: actions/cache@v4
+        with:
+          path: ~/.dotnet/tools
+          key: windows-vpk-1.2.161-dotnet8-v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-benchmark-${{ matrix.variant }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2
+      - name: Install matching Velopack CLI
+        if: runner.os != 'Windows' || steps.windows-vpk.outputs.cache-hit != 'true'
+        run: dotnet tool install --global vpk --version 1.2.161
+      - name: Offline packaging and manifest contract tests
+        run: |
+          python -m unittest discover -s tools -p test_release_launcher.py
+          python -m unittest discover -s tools -p test_windows_manifest.py
+      - name: Parse guarded Windows upgrade helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/tools/Upgrade-Legacy.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
+      - name: Windows game process tree regression tests
+        if: runner.os == 'Windows'
+        env:
+          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
+        run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
+      - name: Updater recovery regression tests
+        run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
+      - name: Build and package unsigned installers
+        env:
+          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
+          RELEASE_VERSION: '5.0.0-ciwindows.1'
+          RELEASE_CHANNEL: dev
+        run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.os }}-${{ matrix.variant }}
+          path: dist/velopack/
+          if-no-files-found: error
