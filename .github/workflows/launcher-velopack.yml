@@ -12,7 +12,7 @@ on:
         required: false
         default: dependencies
         type: choice
-        options: [dependencies, workspace, sccache]
+        options: [dependencies, workspace, sccache, complete]
       verify_only:
         description: 'Run native regression tests only. Never package or publish a release.'
         required: false
@@ -44,7 +44,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: gpui-native-${{ inputs.compiler_cache == 'workspace' && 'workspace-v1' || 'release' }}
+          shared-key: gpui-native-${{ inputs.compiler_cache == 'workspace' && 'workspace-v1' || inputs.compiler_cache == 'complete' && 'complete-v1' || 'release' }}
           cache-workspace-crates: ${{ inputs.compiler_cache == 'workspace' }}
       - name: Install compiler cache
         if: inputs.compiler_cache == 'sccache'
@@ -100,6 +100,13 @@ jobs:
       - name: Minecraft year version regression tests
         if: inputs.verify_only
         run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
+      - name: Verify production binary without packaging or publishing
+        if: inputs.verify_only
+        env:
+          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
+          TBL_RELEASE_VERSION: ${{ inputs.version }}
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+        run: cargo build --locked --profile gpui-release -p theboyslauncher-gpui
       - name: Build and package unsigned installers
         if: ${{ !inputs.verify_only }}
         env:
