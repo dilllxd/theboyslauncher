@@ -111,11 +111,26 @@ pub fn new_profile(values: [String; 3]) -> Result<CreateProfileRequest, String> 
 }
 pub fn loader(l: &ModLoader) -> &'static str {
     match l {
-        ModLoader::Vanilla => "Standard Minecraft",
+        ModLoader::Vanilla => "Vanilla",
         ModLoader::Fabric => "Fabric",
         ModLoader::Forge => "Forge",
         ModLoader::Quilt => "Quilt",
         ModLoader::Neoforge => "NeoForge",
+    }
+}
+pub fn initial(name: Option<&str>) -> String {
+    name.and_then(|n| n.chars().find(|c| c.is_alphanumeric()))
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".into())
+}
+pub type Preparation = (String, Option<u8>, bool);
+pub fn install_line((text, percent, active): &Preparation) -> Option<String> {
+    if *active {
+        Some(format!("Installing {}%. {text}", percent.unwrap_or(0)))
+    } else if text.is_empty() || text == "Ready to play" {
+        None
+    } else {
+        Some("Installation incomplete".into())
     }
 }
 pub fn downloads(n: u64) -> String {
@@ -254,6 +269,31 @@ mod tests {
     fn external_text_removes_controls_and_bidi() {
         assert_eq!(clean("abc\n\u{202e}def"), "abcdef");
         assert_eq!(clean(&"x".repeat(3000)).len(), 2048);
+    }
+    #[test]
+    fn install_line_omits_ready_and_empty_but_keeps_active_and_error() {
+        assert_eq!(install_line(&("Ready to play".into(), Some(100), false)), None);
+        assert_eq!(install_line(&(String::new(), None, false)), None);
+        assert_eq!(
+            install_line(&("Downloading".into(), Some(42), true)).as_deref(),
+            Some("Installing 42%. Downloading")
+        );
+        assert_eq!(
+            install_line(&("Failed".into(), Some(10), false)).as_deref(),
+            Some("Installation incomplete")
+        );
+    }
+    #[test]
+    fn vanilla_is_named_vanilla() {
+        assert_eq!(loader(&ModLoader::Vanilla), "Vanilla");
+    }
+    #[test]
+    fn initials_use_real_names() {
+        assert_eq!(initial(Some("  winter pack")), "W");
+        assert_eq!(initial(Some("\u{201c}\u{00e9}clair\u{201d}")), "\u{c9}");
+        assert_eq!(initial(Some("\u{9f8d}\u{4e16}\u{754c}")), "\u{9f8d}");
+        assert_eq!(initial(Some(" -- ")), "?");
+        assert_eq!(initial(None), "?");
     }
     #[test]
     fn page_routing_has_no_friends_feature() {

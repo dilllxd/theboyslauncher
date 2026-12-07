@@ -75,6 +75,18 @@ pub fn accessible_accent(mut color: u32) -> u32 {
     }
     ACCENT
 }
+const FALLBACKS: [u32; 8] = [
+    0x93c5fd, 0x86efac, 0xfcd34d, 0xf9a8d4, 0xc4b5fd, 0x5eead4, 0xfdba74, 0xfca5a5,
+];
+pub fn fallback_accent(id: &str) -> u32 {
+    let hash = id.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    });
+    accessible_accent(FALLBACKS[(hash % FALLBACKS.len() as u64) as usize])
+}
+pub fn tile_bg(accent: u32) -> u32 {
+    mix(0x292929, accent, 0.16)
+}
 pub fn from_art(bytes: &[u8]) -> Option<u32> {
     use image::ImageReader;
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
@@ -116,6 +128,17 @@ mod tests {
         assert!(contrast(EDGE, PANEL) >= 3.);
         for c in [0, 0xff0000, 0x00ff00, 0x0000ff, 0x192843, 0xffffff] {
             assert!(contrast(accessible_accent(c), BG) >= 7.);
+        }
+    }
+    #[test]
+    fn fallback_palette_is_stable_distinct_and_readable() {
+        assert_eq!(fallback_accent("abc"), fallback_accent("abc"));
+        let ids = ["a-fresh-start", "creative-sandbox", "survival", "skyblock", "modded", "pack-six"];
+        let set: std::collections::BTreeSet<u32> = ids.iter().map(|i| fallback_accent(i)).collect();
+        assert!(set.len() >= 4, "{set:?}");
+        for c in FALLBACKS {
+            let a = accessible_accent(c);
+            assert!(contrast(a, tile_bg(a)) >= 4.5);
         }
     }
     #[test]

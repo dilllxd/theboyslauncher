@@ -447,6 +447,31 @@ impl Desktop {
                     app.install_foreground = Some(id);
                 }
             }
+            if requested == "library-dev7" {
+                app.page = Page::Library;
+                let mut template = app.profiles[0].clone();
+                template.last_played = None;
+                app.profiles.clear();
+                for (id, name, loader) in [
+                    ("winterpack", "WinterPack", shared::ModLoader::Forge),
+                    ("dylans-modpack", "Dylans-Modpack", shared::ModLoader::Fabric),
+                    ("ready-pack", "Ready Pack", shared::ModLoader::Fabric),
+                    ("active-pack", "Active Pack", shared::ModLoader::Fabric),
+                    ("error-pack", "Error Pack", shared::ModLoader::Fabric),
+                    ("fresh-start", "Fresh start", shared::ModLoader::Vanilla),
+                    ("no-prep", "No preparation", shared::ModLoader::Vanilla),
+                    ("eclair", "\u{e9}clair world", shared::ModLoader::Fabric),
+                ] {
+                    let mut p = template.clone();
+                    p.id = id.into();
+                    p.name = name.into();
+                    p.loader = loader;
+                    app.profiles.push(p);
+                }
+                app.preparations.insert("ready-pack".into(), ("Ready to play".into(), Some(100), false));
+                app.preparations.insert("active-pack".into(), ("Downloading mods".into(), Some(42), true));
+                app.preparations.insert("error-pack".into(), ("Failed".into(), Some(10), false));
+            }
             app.hits = model::sample_hits();
             if requested == "discover-modrinth" {
                 app.page = Page::Discover;

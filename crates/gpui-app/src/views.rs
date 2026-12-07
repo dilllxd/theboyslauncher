@@ -110,19 +110,45 @@ impl Desktop {
                 .into_any_element()
         } else {
             container
-                .bg(rgb(0x292929))
+                .bg(rgb(match id {
+                    Some(id) => theme::tile_bg(self.pack_accent(id)),
+                    None => 0x292929,
+                }))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_size(px(28.)).text_color(rgb(0xe7e5e4)).child(
-                    if id.is_some_and(|id| id.contains("creative")) {
-                        "C"
-                    } else {
-                        "M"
-                    },
-                ))
+                .child(
+                    div()
+                        .text_size(px(28.))
+                        .line_height(px(32.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(id.map_or(0xe7e5e4, |id| self.pack_accent(id))))
+                        .child(model::initial(id.and_then(|id| self.pack_title(id)).as_deref())),
+                )
                 .into_any_element()
         }
+    }
+    fn pack_title(&self, id: &str) -> Option<String> {
+        let name = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .or_else(|| {
+                self.packs.iter().find(|p| p.entry.id == id).map(|p| {
+                    p.entry
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| p.entry.instance_name.clone())
+                })
+            })
+            .or_else(|| {
+                self.hits
+                    .iter()
+                    .find(|h| h.slug == id || h.project_id == id)
+                    .map(|h| h.title.clone())
+            })?;
+        Some(name)
     }
     fn page_heading(&self, heading: &str) -> Div {
         div()
@@ -161,7 +187,13 @@ impl Desktop {
             .and_then(theme::parse_hex)
             .map(theme::accessible_accent)
             .or_else(|| self.art_accents.get(id).copied())
-            .unwrap_or(LIME)
+            .unwrap_or_else(|| {
+                if id.is_empty() {
+                    LIME
+                } else {
+                    theme::fallback_accent(id)
+                }
+            })
     }
     fn pack_effect(&self, id: &str) -> theme::Effect {
         self.packs
@@ -564,7 +596,7 @@ impl Desktop {
             return self.import_v2(cx);
         }
         let query = self.library_search.read(cx).content.to_lowercase();
-        let mut list = div().flex().flex_col().gap_2();
+        let mut list = div().flex().flex_col().gap_1();
         let mut matched = 0;
         for (i, p) in self
             .profiles
@@ -577,7 +609,9 @@ impl Desktop {
                 div()
                     .id(SharedString::from(format!("library-row-{i}")))
                     .tab_index(0)
-                    .p_3()
+                    .px_2()
+                    .py_2()
+                    .min_h(px(68.))
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(if i == self.selected { 0xe7e5e4 } else { PANEL }))
@@ -609,38 +643,36 @@ impl Desktop {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .justify_center()
+                            .gap(px(2.))
                             .child(
                                 div()
+                                    .text_sm()
+                                    .line_height(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(p.name.clone()),
                             )
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                            .child(div().text_xs().line_height(px(16.)).text_color(rgb(MUTED)).child(format!(
                                 "{} · {}",
                                 p.game_version,
                                 model::loader(&p.loader)
                             )))
                             .when_some(
-                                self.preparations.get(&p.id),
-                                |d, (text, percent, active)| {
+                                self.preparations.get(&p.id).and_then(|s| model::install_line(s).map(|l| (l, s))),
+                                |d, (line, (_, percent, active))| {
                                     let d = d.child(
-                                        div().text_xs().text_color(rgb(MUTED)).truncate().child(
-                                            if *active {
-                                                format!(
-                                                    "Installing {}%. {text}",
-                                                    percent.unwrap_or(0)
-                                                )
-                                            } else if text == "Ready to play" {
-                                                String::new()
-                                            } else {
-                                                "Installation incomplete".into()
-                                            },
-                                        ),
+                                        div()
+                                            .text_xs()
+                                            .line_height(px(16.))
+                                            .text_color(rgb(MUTED))
+                                            .truncate()
+                                            .child(line),
                                     );
                                     if *active {
                                         d.child(
                                             div()
+                                                .mt_1()
                                                 .h(px(3.))
                                                 .w_full()
                                                 .rounded_full()
