@@ -150,6 +150,13 @@ pub struct Service {
     progress_state: Arc<std::sync::Mutex<PreparationProgress>>,
     cancelled: Arc<AtomicBool>,
 }
+fn install_error_text(prefix: &str, error: &str) -> String {
+    if error == crate::packwiz::CHANGED_WHILE_DOWNLOADING {
+        error.to_owned()
+    } else {
+        format!("{prefix}. {error}")
+    }
+}
 impl Service {
     pub fn new(tx: SyncSender<Message>) -> Self {
         Self {
@@ -583,7 +590,7 @@ impl Service {
     pub fn report_install_error(&self, id: &str, error: anyhow::Error) -> Result<()> {
         self.send(Message::Preparation(
             id.into(),
-            format!("Installation failed. {error:#}"),
+            install_error_text("Installation failed", &format!("{error:#}")),
             None,
             false,
         ))
@@ -778,7 +785,7 @@ impl Service {
             }
             let text = match &result {
                 Ok(()) => "Ready to play".to_owned(),
-                Err(e) => format!("Preparation failed. {e}"),
+                Err(e) => install_error_text("Preparation failed", e),
             };
             let percent = result.as_ref().ok().map(|_| 100);
             let _ = service.send(Message::Preparation(id, text, percent, false));
@@ -1422,6 +1429,20 @@ fn compatible_platform(platform: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pack_conflicts_keep_plain_actionable_copy() {
+        for prefix in ["Preparation failed", "Installation failed"] {
+            assert_eq!(
+                install_error_text(prefix, crate::packwiz::CHANGED_WHILE_DOWNLOADING),
+                "Something changed while downloading, try again"
+            );
+        }
+        assert_eq!(
+            install_error_text("Preparation failed", "network unavailable"),
+            "Preparation failed. network unavailable"
+        );
+    }
+
     fn origin_recipe(origin: Option<(&str, &str)>) -> PreparationRecipe {
         PreparationRecipe {
             loader: None,

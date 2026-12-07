@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use shared::*;
 use std::{
     collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ pub async fn resolve(pack: &Pack, dirs: &LauncherDirectories) -> Result<Resolved
             .context("Pack file escapes profile")?;
         child(&root, relative)?;
         ensure!(
-            destinations.insert(relative.to_path_buf()),
+            destinations.insert(relative_key(relative)?),
             "Duplicate pack destination"
         );
     }
@@ -75,6 +75,40 @@ pub async fn resolve(pack: &Pack, dirs: &LauncherDirectories) -> Result<Resolved
         mods,
     })
 }
+// Filesystem components, not the spelling supplied by a download, define ownership.
+// On Windows this accepts historical backslash ledgers as well as portable keys.
+// On Unix a backslash remains part of the filename, never a separator.
+fn relative_key(relative: &Path) -> Result<String> {
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            anyhow::bail!("Unsafe relative path");
+        };
+        parts.push(part.to_str().context("Non UTF-8 pack file")?);
+    }
+    ensure!(!parts.is_empty(), "Unsafe relative path");
+    let name = parts.join("/");
+    ensure!(
+        !name.starts_with(".packwiz-") && name != ".desktop.json" && name != ".memory.json",
+        "Reserved launcher filename"
+    );
+    Ok(name)
+}
+fn normalized_ledger(root: &Path, ledger: &Ledger) -> Result<Ledger> {
+    let mut normalized = ledger.clone();
+    normalized.files.clear();
+    for (name, hash) in &ledger.files {
+        let relative = Path::new(name);
+        let key = relative_key(relative)?;
+        child(root, relative)?;
+        ensure!(
+            normalized.files.insert(key, hash.clone()).is_none(),
+            "Ambiguous pack ownership record; not safe to update"
+        );
+    }
+    Ok(normalized)
+}
+pub const CHANGED_WHILE_DOWNLOADING: &str = "Something changed while downloading, try again";
 pub fn digest(path: &Path) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(std::fs::read(path)?)))
 }
@@ -86,8 +120,9 @@ pub fn load(root: &Path) -> Result<Ledger> {
     if !path.exists() {
         return Ok(Ledger::default());
     }
-    serde_json::from_slice(&std::fs::read(path)?)
-        .context("Pack ownership record is damaged; not safe to update")
+    let ledger = serde_json::from_slice(&std::fs::read(path)?)
+        .context("Pack ownership record is damaged; not safe to update")?;
+    normalized_ledger(root, &ledger)
 }
 #[derive(Default, Debug)]
 pub struct Delta {
@@ -95,8 +130,10 @@ pub struct Delta {
     pub remove: Vec<PathBuf>,
     pub kept: Vec<String>,
     pub owned: BTreeMap<String, String>,
+    expected: BTreeMap<String, Option<String>>,
 }
 pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delta> {
+    let previous = normalized_ledger(root, previous)?;
     let mut d = Delta::default();
     let mut seen = HashSet::new();
     for item in &files.items {
@@ -105,11 +142,7 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
             .strip_prefix(root)
             .context("File is outside pack folder")?;
         let target = child(root, relative)?;
-        let name = relative.to_str().context("Non UTF-8 pack file")?.to_owned();
-        ensure!(
-            !name.starts_with(".packwiz-") && name != ".desktop.json" && name != ".memory.json",
-            "Reserved launcher filename"
-        );
+        let name = relative_key(relative)?;
         ensure!(seen.insert(name.clone()), "Duplicate pack file");
         let disabled = if name.ends_with(".jar") {
             Some(child(root, &PathBuf::from(format!("{name}.disabled")))?)
@@ -120,11 +153,15 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
             d.kept.push(format!("{name} (disabled by you)"));
             continue;
         }
-        if target.exists() {
-            let hash = digest(&target)?;
+        let expected = if target.exists() {
+            Some(digest(&target)?)
+        } else {
+            None
+        };
+        if let Some(hash) = &expected {
             // Previously unmanaged files are never silently taken over.
             if !previous.files.contains_key(&name)
-                || previous.files.get(&name) != Some(&hash)
+                || previous.files.get(&name) != Some(hash)
                 || item.kind == DownloadKind::PreservedPackFile
             {
                 d.kept.push(name.clone());
@@ -135,10 +172,11 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
                 continue;
             }
             if core::download_item_matches(&target, item)? && has_hash(item) {
-                d.owned.insert(name, hash);
+                d.owned.insert(name, hash.clone());
                 continue;
             }
         }
+        d.expected.insert(name, expected);
         d.download.push(item.clone());
     }
     for (name, hash) in &previous.files {
@@ -202,13 +240,17 @@ pub async fn apply(
             let target = PathBuf::from(&item.destination);
             let relative = target.strip_prefix(root)?;
             child(root, relative)?;
-            let prior = if target.exists() {
-                // Refuse a file edited while downloading.
-                ensure!(
-                    old.files.get(relative.to_str().context("Invalid path")?)
-                        == Some(&digest(&target)?),
-                    "A pack file changed while downloading; retry"
-                );
+            let name = relative_key(relative)?;
+            let current = if target.exists() {
+                Some(digest(&target)?)
+            } else {
+                None
+            };
+            ensure!(
+                delta.expected.get(&name) == Some(&current),
+                CHANGED_WHILE_DOWNLOADING
+            );
+            let prior = if current.is_some() {
                 let b = backup.join(index.to_string());
                 std::fs::rename(&target, &b)?;
                 Some(b)
@@ -218,17 +260,15 @@ pub async fn apply(
             changes.push((target.clone(), prior));
             std::fs::create_dir_all(target.parent().context("Missing parent")?)?;
             std::fs::rename(child(&stage, relative)?, &target)?;
-            delta.owned.insert(
-                relative.to_str().context("Invalid path")?.into(),
-                digest(&target)?,
-            );
+            delta.owned.insert(name, digest(&target)?);
         }
         for (index, target) in delta.remove.iter().enumerate() {
             let relative = target.strip_prefix(root)?;
             child(root, relative)?;
             ensure!(
-                old.files.get(relative.to_str().context("Invalid path")?) == Some(&digest(target)?),
-                "A removed pack file changed while downloading; retry"
+                target.is_file()
+                    && old.files.get(&relative_key(relative)?) == Some(&digest(target)?),
+                CHANGED_WHILE_DOWNLOADING
             );
             let b = backup.join(format!("removed-{index}"));
             std::fs::rename(target, &b)?;
@@ -282,15 +322,15 @@ pub async fn apply_optional_download_with_progress(
         |event| note(event.message, event.progress_percent),
     )
     .await?;
-    ensure!(!destination.exists(), "Mod changed while downloading");
+    child(root, relative)?;
+    ensure!(!destination.exists(), CHANGED_WHILE_DOWNLOADING);
     std::fs::create_dir_all(destination.parent().context("Missing mod folder")?)?;
     std::fs::rename(&copy.destination, destination)?;
     let result = (|| -> Result<()> {
         let mut ledger = load(root)?;
-        ledger.files.insert(
-            relative.to_str().context("Invalid path")?.into(),
-            digest(destination)?,
-        );
+        ledger
+            .files
+            .insert(relative_key(relative)?, digest(destination)?);
         crate::store::atomic_json(&ledger_path(root)?, &ledger)
     })();
     if result.is_err() {
@@ -379,6 +419,263 @@ mod tests {
         };
         assert!(plan(r, &files, &Ledger::default()).is_err());
     }
+    // A real bounded HTTP response exercises staging, hash validation and commit.
+    fn serve(
+        bytes: &'static [u8],
+        change: impl FnOnce() + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            time::{Duration, Instant},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/payload.jar", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let thread = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "HTTP fixture was not requested");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                assert!(request.len() < 8192);
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            change();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            stream.write_all(bytes).unwrap();
+        });
+        (url, thread)
+    }
+    fn owned(root: &Path, names: &[&str]) -> Ledger {
+        let mut ledger = Ledger {
+            source: "fixture".into(),
+            version: "old".into(),
+            ..Default::default()
+        };
+        for name in names {
+            let target = root.join(name);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"old").unwrap();
+            ledger
+                .files
+                .insert(name.to_string(), digest(&target).unwrap());
+        }
+        crate::store::atomic_json(&ledger_path(root).unwrap(), &ledger).unwrap();
+        ledger
+    }
+    async fn nested_update(legacy: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let mut ledger = owned(
+            r,
+            &["mods/voicevanish-0.1.jar", "config/nested/options.txt"],
+        );
+        if legacy {
+            ledger.files = ledger
+                .files
+                .into_iter()
+                .map(|(k, v)| (k.replace('/', "\\"), v))
+                .collect();
+            crate::store::atomic_json(&ledger_path(r).unwrap(), &ledger).unwrap();
+        }
+        // One changed nested file and one removed nested jar, exactly the Windows failure.
+        let (url, server) = serve(b"new", || {});
+        let mut replacement = item(r, "config/nested/options.txt", b"new");
+        replacement.url = url;
+        // Force a portable destination spelling even when root.join uses backslashes.
+        replacement.destination = format!("{}/config/nested/options.txt", r.display());
+        let files = DownloadPlan {
+            version_id: "new".into(),
+            items: vec![replacement],
+        };
+        assert_eq!(
+            apply(r, &files, "fixture", "new", |_, _| Ok(()))
+                .await
+                .unwrap(),
+            0
+        );
+        server.join().unwrap();
+        assert!(!r.join("mods/voicevanish-0.1.jar").exists());
+        assert_eq!(
+            std::fs::read(r.join("config/nested/options.txt")).unwrap(),
+            b"new"
+        );
+        let updated = load(r).unwrap();
+        assert_eq!(updated.version, "new");
+        assert_eq!(updated.files.len(), 1);
+        assert_eq!(
+            updated.files.get("config/nested/options.txt"),
+            Some(&digest(&r.join("config/nested/options.txt")).unwrap())
+        );
+        assert!(std::fs::read_dir(r).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".packwiz-stage-")));
+    }
+    #[tokio::test]
+    async fn forward_slash_ledger_nested_replace_and_remove() {
+        nested_update(false).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn historical_windows_backslash_ledger_nested_replace_and_remove() {
+        nested_update(true).await;
+    }
+
+    #[test]
+    fn ownership_aliases_and_unsafe_names_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::default();
+        ledger.files.insert("mods/a.jar".into(), "hash".into());
+        ledger.files.insert("mods//a.jar".into(), "hash".into());
+        assert!(plan(
+            root.path(),
+            &DownloadPlan {
+                version_id: "1".into(),
+                items: vec![]
+            },
+            &ledger
+        )
+        .is_err());
+        for name in [
+            "../outside",
+            "/outside",
+            ".packwiz-ledger.json",
+            "mods/../../outside",
+        ] {
+            ledger.files.clear();
+            ledger.files.insert(name.into(), "hash".into());
+            assert!(normalized_ledger(root.path(), &ledger).is_err(), "{name}");
+        }
+        #[cfg(windows)]
+        {
+            ledger.files.clear();
+            ledger.files.insert("mods/a.jar".into(), "hash".into());
+            ledger.files.insert(r"mods\a.jar".into(), "hash".into());
+            assert!(normalized_ledger(root.path(), &ledger).is_err());
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unix_literal_backslash_does_not_alias_nested_path() {
+        let root = tempfile::tempdir().unwrap();
+        let ledger = owned(root.path(), &["mods/a.jar", r"mods\a.jar"]);
+        let normalized = load(root.path()).unwrap();
+        assert_eq!(normalized.files, ledger.files);
+        assert_eq!(normalized.files.len(), 2);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_owned_paths_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("mods")).unwrap();
+        let mut ledger = Ledger::default();
+        ledger.files.insert("mods/a.jar".into(), "hash".into());
+        assert!(normalized_ledger(root.path(), &ledger).is_err());
+    }
+    async fn concurrent_change(kind: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        owned(r, &["config/nested/options.txt", "mods/removed.jar"]);
+        let original_ledger = std::fs::read(ledger_path(r).unwrap()).unwrap();
+        let target = if kind == "removal" {
+            r.join("mods/removed.jar")
+        } else if kind == "arrival" {
+            r.join("mods/added.jar")
+        } else {
+            r.join("config/nested/options.txt")
+        };
+        let deleting = kind == "deletion";
+        let (url, server) = serve(b"new", move || {
+            if deleting {
+                std::fs::remove_file(target).unwrap();
+            } else {
+                std::fs::write(target, b"concurrent edit").unwrap();
+            }
+        });
+        let name = if kind == "arrival" {
+            "mods/added.jar"
+        } else {
+            "config/nested/options.txt"
+        };
+        let mut download = item(r, name, b"new");
+        download.url = url;
+        let files = DownloadPlan {
+            version_id: "new".into(),
+            items: vec![download],
+        };
+        let error = apply(r, &files, "fixture", "new", |_, _| Ok(()))
+            .await
+            .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.to_string(), CHANGED_WHILE_DOWNLOADING);
+        assert_eq!(
+            std::fs::read(ledger_path(r).unwrap()).unwrap(),
+            original_ledger
+        );
+        if kind == "removal" {
+            // Replacement committed first and must have been rolled back.
+            assert_eq!(
+                std::fs::read(r.join("config/nested/options.txt")).unwrap(),
+                b"old"
+            );
+            assert_eq!(
+                std::fs::read(r.join("mods/removed.jar")).unwrap(),
+                b"concurrent edit"
+            );
+        } else if deleting {
+            assert!(!r.join("config/nested/options.txt").exists());
+        } else {
+            assert_eq!(std::fs::read(r.join(name)).unwrap(), b"concurrent edit");
+        }
+        assert!(std::fs::read_dir(r).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".packwiz-stage-")));
+    }
+    #[tokio::test]
+    async fn concurrent_removal_edit_rolls_back_replacement() {
+        concurrent_change("removal").await;
+    }
+    #[tokio::test]
+    async fn concurrent_replacement_edit_is_preserved() {
+        concurrent_change("replacement").await;
+    }
+    #[tokio::test]
+    async fn concurrent_replacement_deletion_is_preserved() {
+        concurrent_change("deletion").await;
+    }
+    #[tokio::test]
+    async fn concurrent_unmanaged_arrival_is_preserved() {
+        concurrent_change("arrival").await;
+    }
+
     #[tokio::test]
     #[ignore = "Live metadata and provider requests, run explicitly with --ignored"]
     async fn live_winterpack_native_metadata() -> Result<()> {
