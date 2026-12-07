@@ -38,7 +38,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: gpui-native-release
+          shared-key: gpui-native-complete-v1
+          save-if: ${{ !inputs.verify_only }}
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
