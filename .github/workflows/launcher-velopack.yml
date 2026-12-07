@@ -12,8 +12,8 @@ on:
         required: false
         default: false
         type: boolean
-      verify_only:
-        description: Build and test without publishing
+      package_verify:
+        description: Build and package without publishing
         type: boolean
         default: false
       channel:
@@ -25,7 +25,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: launcher-velopack-${{ inputs.verify_only && github.ref_name || inputs.channel }}
+  group: launcher-velopack-${{ (inputs.verify_only || inputs.package_verify) && github.ref_name || inputs.channel }}
   cancel-in-progress: false
 jobs:
   package:
@@ -94,7 +94,7 @@ jobs:
         if: inputs.verify_only
         run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
       - name: Build and package unsigned installers
-        if: ${{ !inputs.verify_only }}
+        if: ${{ !inputs.verify_only || inputs.package_verify }}
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -102,7 +102,7 @@ jobs:
         run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
         shell: bash
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.verify_only }}
+        if: ${{ !inputs.verify_only || inputs.package_verify }}
         with:
           name: launcher-${{ matrix.os }}
           path: dist/velopack/
@@ -110,7 +110,7 @@ jobs:
           compression-level: 0
   # Single serialized publisher prevents competing matrix jobs mutating one release.
   publish:
-    if: ${{ !inputs.verify_only }}
+    if: ${{ !inputs.verify_only && !inputs.package_verify }}
     needs: package
     runs-on: ubuntu-latest
     permissions:
