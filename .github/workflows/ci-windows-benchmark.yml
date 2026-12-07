@@ -38,7 +38,7 @@ jobs:
           if (!(Test-Path $lld)) { throw "Bundled LLD missing at $lld" }
           "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
       - name: Cache Windows Velopack CLI
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.variant == 'lld'
         id: windows-vpk
         uses: actions/cache@v4
         with:
@@ -77,6 +77,13 @@ jobs:
         run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
       - name: Updater recovery regression tests
         run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
+      - name: Launcher UI and owned download regression tests
+        run: cargo test --locked --profile gpui-release -p theboyslauncher-gpui --bin tbl-desktop -- --test-threads=1
+      - name: Official launcher import regression tests
+        run: |
+          cargo test --locked --profile gpui-release -p launcher-core --lib imports:: -- --test-threads=1
+      - name: Minecraft year version regression tests
+        run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
       - name: Build and package unsigned installers
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
