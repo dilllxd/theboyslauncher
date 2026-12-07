@@ -1,0 +1,128 @@
+[
+  {
+    "run": 47716931640,
+    "job": "package (ubuntu-22.04)",
+    "native_test_seconds": 161.0,
+    "native_test_minutes": 2.683,
+    "steps": [
+      [
+        "Updater recovery regression tests",
+        13.0
+      ],
+      [
+        "Launcher UI and owned download regression tests",
+        85.0
+      ],
+      [
+        "Official launcher import regression tests",
+        63.0
+      ]
+    ]
+  },
+  {
+    "run": 47716931640,
+    "job": "package (windows-latest)",
+    "native_test_seconds": 847.0,
+    "native_test_minutes": 14.117,
+    "steps": [
+      [
+        "Windows game process tree regression tests",
+        188.0
+      ],
+      [
+        "Updater recovery regression tests",
+        124.0
+      ],
+      [
+        "Launcher UI and owned download regression tests",
+        428.0
+      ],
+      [
+        "Official launcher import regression tests",
+        106.0
+      ],
+      [
+        "Minecraft year version regression tests",
+        1.0
+      ]
+    ]
+  },
+  {
+    "run": 47716931640,
+    "job": "package (macos-15)",
+    "native_test_seconds": 237.0,
+    "native_test_minutes": 3.95,
+    "steps": [
+      [
+        "Updater recovery regression tests",
+        16.0
+      ],
+      [
+        "Launcher UI and owned download regression tests",
+        133.0
+      ],
+      [
+        "Official launcher import regression tests",
+        87.0
+      ],
+      [
+        "Minecraft year version regression tests",
+        1.0
+      ]
+    ]
+  },
+  {
+    "run": 47716931640,
+    "job": "publish",
+    "native_test_seconds": 0,
+    "native_test_minutes": 0.0,
+    "steps": []
+  },
+  {
+    "run": 47719477387,
+    "job": "package (macos-15)",
+    "native_test_seconds": 11.0,
+    "native_test_minutes": 0.183,
+    "steps": [
+      [
+        "Updater recovery regression tests",
+        11.0
+      ]
+    ]
+  },
+  {
+    "run": 47719477387,
+    "job": "package (ubuntu-22.04)",
+    "native_test_seconds": 6.0,
+    "native_test_minutes": 0.1,
+    "steps": [
+      [
+        "Updater recovery regression tests",
+        6.0
+      ]
+    ]
+  },
+  {
+    "run": 47719477387,
+    "job": "package (windows-latest)",
+    "native_test_seconds": 139.0,
+    "native_test_minutes": 2.317,
+    "steps": [
+      [
+        "Windows game process tree regression tests",
+        125.0
+      ],
+      [
+        "Updater recovery regression tests",
+        14.0
+      ]
+    ]
+  },
+  {
+    "run": 47719477387,
+    "job": "publish",
+    "native_test_seconds": 0,
+    "native_test_minutes": 0.0,
+    "steps": []
+  }
+]
