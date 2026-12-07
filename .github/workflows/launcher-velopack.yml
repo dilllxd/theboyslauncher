@@ -12,6 +12,10 @@ on:
         required: false
         default: false
         type: boolean
+      verify_only:
+        description: Build and test without publishing
+        type: boolean
+        default: false
       channel:
         description: 'Update channel'
         required: true
@@ -21,7 +25,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: launcher-velopack-${{ inputs.channel }}
+  group: launcher-velopack-${{ inputs.verify_only && github.ref_name || inputs.channel }}
   cancel-in-progress: false
 jobs:
   package:
@@ -35,6 +39,8 @@ jobs:
       CARGO_PROFILE_GPUI_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -47,8 +53,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2
+      - uses: actions/cache@v4
+        id: vpk-cache
+        with:
+          path: .tools/vpk
+          key: vpk-${{ runner.os }}-${{ runner.arch }}-dotnet8-1.2.161
+      - name: Add cached Velopack to PATH
+        shell: bash
+        run: echo "$GITHUB_WORKSPACE/.tools/vpk" >> "$GITHUB_PATH"
       - name: Install matching Velopack CLI
-        run: dotnet tool install --global vpk --version 1.2.161
+        if: steps.vpk-cache.outputs.cache-hit != 'true'
+        run: dotnet tool install vpk --tool-path .tools/vpk --version 1.2.161
       - name: Offline packaging and manifest contract tests
         run: |
           python -m unittest discover -s tools -p test_release_launcher.py
@@ -92,6 +107,7 @@ jobs:
           name: launcher-${{ matrix.os }}
           path: dist/velopack/
           if-no-files-found: error
+          compression-level: 0
   # Single serialized publisher prevents competing matrix jobs mutating one release.
   publish:
     if: ${{ !inputs.verify_only }}
@@ -104,14 +120,12 @@ jobs:
       RELEASE_CHANNEL: ${{ inputs.channel }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
       - uses: actions/download-artifact@v4
         with:
           path: dist/velopack
           merge-multiple: true
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      - run: dotnet tool install --global vpk --version 1.2.161
       - name: Create channel release if necessary
         run: |
           tag="launcher-$RELEASE_CHANNEL"

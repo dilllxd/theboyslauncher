@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Replace rolling GitHub assets safely: packages first, merged feeds last."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -47,8 +48,13 @@ def publish(root, repo, channel):
         # Never publish an index before every newly referenced package exists.
         files = [f for f in feed.parent.iterdir() if f.is_file() and
                  (f.suffix.lower() in {".nupkg", ".exe", ".zip", ".pkg", ".appimage", ".ps1"})]
-        for f in files:
-            gh("release", "upload", tag, f, "--repo", repo, "--clobber")
+        # Bounded uploads overlap network waits. Every future must succeed before
+        # this platform's feed is made visible; failed uploads leave it untouched.
+        with ThreadPoolExecutor(max_workers=4) as uploads:
+            pending = [uploads.submit(gh, "release", "upload", tag, f,
+                                      "--repo", repo, "--clobber") for f in files]
+            for result in pending:
+                result.result()
         feed.write_text(json.dumps(combined, indent=2) + "\n")
         gh("release", "upload", tag, feed, "--repo", repo, "--clobber")
         print("Published", feed.name, "with", len(combined["Assets"]), "entries")
