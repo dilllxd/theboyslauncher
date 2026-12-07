@@ -21,8 +21,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: launcher-velopack-${{ inputs.channel }}
-  cancel-in-progress: false
+  group: launcher-velopack-${{ inputs.channel }}-${{ inputs.verify_only && github.ref || 'publish' }}
+  cancel-in-progress: ${{ inputs.verify_only }}
 jobs:
   package:
     strategy:
@@ -53,6 +53,7 @@ jobs:
         run: |
           python -m unittest discover -s tools -p test_release_launcher.py
           python -m unittest discover -s tools -p test_windows_manifest.py
+          python -m unittest discover -s tools -p test_ci_native_tests.py
       - name: Parse guarded Windows upgrade helper
         if: runner.os == 'Windows'
         shell: pwsh
@@ -61,23 +62,16 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("$pwd/tools/Upgrade-Legacy.ps1", [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
-      - name: Windows game process tree regression tests
-        if: runner.os == 'Windows'
+      - name: Native regression tests (one unified build per platform)
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
-        run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
-      - name: Updater recovery regression tests
-        run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
-      - name: Launcher UI and owned download regression tests
-        if: inputs.verify_only
-        run: cargo test --locked --profile gpui-release -p theboyslauncher-gpui --bin tbl-desktop -- --test-threads=1
-      - name: Official launcher import regression tests
-        if: inputs.verify_only
+          TBL_RELEASE_VERSION: ${{ inputs.version }}
+          FULL_NATIVE_TESTS: ${{ inputs.verify_only }}
+        shell: bash
         run: |
-          cargo test --locked --profile gpui-release -p launcher-core --lib imports:: -- --test-threads=1
-      - name: Minecraft year version regression tests
-        if: inputs.verify_only
-        run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
+          args=()
+          if [ "$FULL_NATIVE_TESTS" = true ]; then args+=(--full); fi
+          python tools/ci-native-tests.py "${args[@]}"
       - name: Build and package unsigned installers
         if: ${{ !inputs.verify_only }}
         env:

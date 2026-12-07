@@ -27,8 +27,13 @@ class ManifestTests(unittest.TestCase):
     def test_release_runs_updater_recovery_tests_before_packaging(self):
         for name in ("launcher-velopack.yml", "v4-release-channels.yml"):
             workflow = (ROOT / ".github/workflows" / name).read_text()
-            recovery = workflow.index("cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1")
+            recovery = workflow.index("python tools/ci-native-tests.py")
             self.assertLess(recovery, workflow.index("- name: Build and package unsigned installers"))
+
+    def test_unified_runner_always_tests_updater(self):
+        runner = (ROOT / "tools/ci-native-tests.py").read_text()
+        self.assertIn('packages = ["launcher-update"]', runner)
+        self.assertIn('filters["launcher_update"] = []', runner)
 
     def test_manifest_contract(self):
         module.validate((ROOT / "crates/gpui-app/app.manifest").read_bytes())
