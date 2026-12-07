@@ -7,6 +7,12 @@ on:
         description: 'SemVer, e.g. 0.2.0 or 0.3.0-dev.1'
         required: true
         type: string
+      compiler_cache:
+        description: 'Compiler cache benchmark mode'
+        required: false
+        default: dependencies
+        type: choice
+        options: [dependencies, workspace, sccache]
       verify_only:
         description: 'Run native regression tests only. Never package or publish a release.'
         required: false
@@ -21,7 +27,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: launcher-velopack-${{ inputs.channel }}
+  group: launcher-velopack-${{ github.ref }}-${{ inputs.channel }}
   cancel-in-progress: false
 jobs:
   package:
@@ -38,7 +44,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: gpui-native-release
+          shared-key: gpui-native-${{ inputs.compiler_cache == 'workspace' && 'workspace-v1' || 'release' }}
+          cache-workspace-crates: ${{ inputs.compiler_cache == 'workspace' }}
+      - name: Install compiler cache
+        if: inputs.compiler_cache == 'sccache'
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.16.0
+      - name: Enable compiler cache
+        if: inputs.compiler_cache == 'sccache'
+        shell: bash
+        run: |
+          echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+          echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
+      - name: Cache benchmark safety guard
+        if: github.ref == 'refs/heads/ci-cache'
+        shell: bash
+        run: test '${{ inputs.verify_only }}' = 'true'
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
