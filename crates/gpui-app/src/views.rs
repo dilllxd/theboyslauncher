@@ -196,7 +196,7 @@ impl Desktop {
         let accent = self.pack_accent(pack_id);
         let effect = self.pack_effect(pack_id);
         let running = self.is_running(pack_id);
-        let signed_in = self.preview || self.account.is_some();
+        let signed_in = self.account.is_some();
         let hover_accent = if running { 0xc96a6a } else { accent };
         let accent = if running { theme::PANEL } else { accent };
         let installation = self.preparations.get(pack_id);
@@ -315,7 +315,7 @@ impl Desktop {
             );
         }
         let mut control = div().flex().flex_col().gap_2().child(button);
-        if let Some((text, percent, active)) = self.preparations.get(pack_id) {
+        if let Some((text, percent, active)) = self.preparations.get(pack_id).filter(|(text, _, active)| *active || text != "Ready to play") {
             let label = match percent.filter(|_| *active) {
                 Some(percent) => format!("{text} ({percent}%)"),
                 None => text.clone(),
@@ -632,7 +632,7 @@ impl Desktop {
                                                     percent.unwrap_or(0)
                                                 )
                                             } else if text == "Ready to play" {
-                                                "Ready to play".into()
+                                                String::new()
                                             } else {
                                                 "Installation incomplete".into()
                                             },
@@ -743,13 +743,14 @@ impl Desktop {
             .child(div().p_6().flex().flex_col().gap_5()
                 .child(div().flex().items_center().gap_3()
                     .child(div().flex_1().min_w_0().child(title(p.name.clone())))
+                    .child(div().text_sm().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref())))
                     .child(pill(if unfinished { "Installing" } else { "Installed" })))
                 .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Adjust its memory and mods in Pack settings.".into())))
                 .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
                     .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
                     .child(self.metric("Mod loader",model::loader(&p.loader)).flex_1())
                     .child(self.metric("Memory",format!("{} GB · Auto",ram::gb(choice.heap))).flex_1()))
-                .child(div().flex().items_center().gap_3().relative()
+                .child(div().flex().items_start().gap_3().relative()
                     .child(self.play_button("library-play",self.selected,cx))
                     .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy && !unfinished,cx))
                     .child(self.button("library-folder","Open folder",Act::OpenFolder,false,!self.busy && !pending,cx))
@@ -762,7 +763,7 @@ impl Desktop {
                                 .child(self.button("more-duplicate","Duplicate pack",Act::Duplicate,false,!self.busy,cx).justify_start())
                                 .child(self.button("more-delete","Delete pack…",Act::Delete,false,!self.busy,cx).justify_start().text_color(rgb(RED)))))
                             .with_priority(10)))))
-                .child(div().text_xs().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref()))));
+                );
         detail = detail.child(
             div()
                 .px_6()
@@ -1825,7 +1826,7 @@ impl Desktop {
                 .child(div().pt_4().border_t_1().border_color(rgb(EDGE)).flex().items_center().gap_6()
                     .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Seasonal background")).child(muted("Little touches for every season and holiday.")))
                     .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"On"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
-                .child(div().text_xs().text_color(rgb(MUTED)).child("These choices save immediately.")))
+                )
             .child(settings_cards_row()
                 .child(panel().flex_1().min_w(px(SETTINGS_CARD_MIN)).p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game"))
@@ -1840,7 +1841,6 @@ impl Desktop {
                     .child(muted("TheBoysStore is always first. Add other stores only if you want them."))
                     .child(div().flex().items_center().justify_between().child(div().child("Modrinth")).child(self.button("toggle-modrinth",if self.preferences.modrinth{"On"}else{"Off"},Act::ToggleSource(true),self.preferences.modrinth,!self.busy,cx)))
                     .child(div().flex().items_center().justify_between().child(div().child("CurseForge")).child(self.button("toggle-cf",if self.preferences.curseforge{"On"}else{"Off"},Act::ToggleSource(false),self.preferences.curseforge,!self.busy,cx)))
-                    .child(muted("Provider toggles save immediately.").w_full())
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
 

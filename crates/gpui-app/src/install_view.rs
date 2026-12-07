@@ -1,6 +1,6 @@
 //! Foreground by default, with a background escape hatch and profile-owned cancellation.
 use crate::theme::{BG, EDGE, MUTED, PANEL};
-use crate::{model::Page, Desktop};
+use crate::{model::Page, Act, Desktop};
 use gpui::{prelude::*, *};
 use shared::ProfileSummary;
 
@@ -65,6 +65,27 @@ impl Desktop {
                         cx.notify();
                     })),
             );
+            if ready && self.account.is_some() {
+                let play_id = id.clone();
+                buttons = buttons.child(
+                    div()
+                        .id("install-play")
+                        .px_4()
+                        .py_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(EDGE))
+                        .cursor_pointer()
+                        .child("Play")
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if let Some(i) = completed_target(&app.profiles, &play_id) {
+                                app.selected = i;
+                                app.install_foreground = None;
+                                app.act(Act::Play, window, cx);
+                            }
+                        })),
+                );
+            }
             if active {
                 buttons = buttons.child(
                     div()
@@ -109,17 +130,44 @@ impl Desktop {
                     .flex().flex_col().gap_5()
                     .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD)
                         .child(if active { format!("Preparing {name}") } else if ready { format!("{name} is ready") } else { "Installation paused".into() }))
-                    .child(div().text_color(rgb(MUTED)).child(text))
+                    .when(!ready, |d| d.child(div().text_color(rgb(MUTED)).child(text.clone())))
                     .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).child(format!("{}%", percent.unwrap_or(0))))
                     .child(div().h(px(6.)).w_full().rounded_full().bg(rgb(EDGE))
                         .child(div().h_full().rounded_full().bg(rgb(accent)).w(relative(percent.unwrap_or(0) as f32 / 100.))))
                     .child(div().text_sm().text_color(rgb(MUTED)).child(if active {
                         "Minecraft, Java, the mod loader and pack files are being prepared. You can keep using the launcher while this finishes."
-                    } else if ready { "Everything is downloaded. Sign in with Microsoft to play." }
+                    } else if ready { install_ready_hint(self.account.is_some()) }
                     else { "Your pack and downloaded files are kept. Retry to finish safely. Play stays unavailable until installation completes." }))
                     .child(buttons)
             );
         }
         layer
+    }
+}
+
+fn completed_target(profiles: &[ProfileSummary], id: &str) -> Option<usize> {
+    profiles.iter().position(|p| p.id == id)
+}
+
+fn install_ready_hint(signed_in: bool) -> &'static str {
+    if signed_in { "" } else { "Sign in with Microsoft to play." }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{completed_target, install_ready_hint};
+    #[test]
+    fn play_targets_completed_profile_not_selection() {
+        let mut a = crate::model::sample_profiles();
+        assert!(a.len() >= 2);
+        a[1].id = "done".into();
+        assert_eq!(completed_target(&a, "done"), Some(1));
+        assert_eq!(completed_target(&a, "missing"), None);
+    }
+
+    #[test]
+    fn ready_hint_only_when_signed_out() {
+        assert_eq!(install_ready_hint(false), "Sign in with Microsoft to play.");
+        assert_eq!(install_ready_hint(true), "");
     }
 }

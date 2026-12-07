@@ -436,6 +436,17 @@ impl Desktop {
                 }
             }
             app.profiles = model::sample_profiles();
+            if !args.iter().any(|a| a == "--preview-signed-out") {
+                app.account = Some("Preview".into());
+            }
+            if requested == "install-complete" {
+                app.page = Page::Library;
+                if let Some(p) = app.profiles.get(1) {
+                    let id = p.id.clone();
+                    app.preparations.insert(id.clone(), ("Ready to play".into(), Some(100), false));
+                    app.install_foreground = Some(id);
+                }
+            }
             app.hits = model::sample_hits();
             if requested == "discover-modrinth" {
                 app.page = Page::Discover;
@@ -778,7 +789,10 @@ impl Desktop {
     }
     fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.preview {
-            self.status = "Preview only. Open without --preview to use your real library.".into();
+            self.status = match &command {
+                Command::Play(p) => format!("Preview: Play {}", p.name),
+                _ => "Preview only. Open without --preview to use your real library.".into(),
+            };
         } else if self.busy {
             self.status = "Please wait for the current task to finish.".into();
         } else {
