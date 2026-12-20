@@ -1,0 +1,19 @@
+{
+  "source": "source.png",
+  "small_source": "small-source.png, alpha bbox cropped and square padded through 48px",
+  "method": "Pillow LANCZOS, no shape or color edits",
+  "exact_resize_match": [
+    16,
+    20,
+    24,
+    32,
+    40,
+    48,
+    64,
+    96,
+    128,
+    256,
+    512,
+    1024
+  ]
+}

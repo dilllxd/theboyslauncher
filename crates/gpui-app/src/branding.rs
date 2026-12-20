@@ -126,21 +126,20 @@ mod tests {
         assert_eq!(&pixels[..2], &[32, 32]);
         assert_eq!(pixels.len(), 32 * 32 + 2);
         assert_eq!(pixels[2], 0);
-        assert!(pixels[2..].contains(&0xfff5f5f4));
-        assert!(pixels[2..].iter().all(|v| v >> 24 == 0 || v >> 24 == 255));
+        assert!(pixels[2..].iter().any(|v| v >> 24 > 0));
+        assert!(pixels[2..].iter().any(|v| v >> 24 > 0 && v >> 24 < 255));
     }
 
     #[::core::prelude::v1::test]
-    fn master_is_only_hand_drawn_grid_geometry() {
-        for svg in [
-            include_str!("../assets/logo/tbl.svg"),
-            include_str!("../assets/logo/tbl-small.svg"),
+    fn embedded_icons_have_expected_dimensions() {
+        for (bytes, size) in [
+            (include_bytes!("../assets/logo/tbl-16.png").as_slice(), 16),
+            (include_bytes!("../assets/logo/tbl-48.png").as_slice(), 48),
+            (include_bytes!("../assets/logo/tbl-64.png").as_slice(), 64),
+            (include_bytes!("../assets/logo/tbl-1024.png").as_slice(), 1024),
         ] {
-            assert!(svg.contains("shape-rendering=\"crispEdges\""));
-            assert!(svg.contains("<rect "));
-            for forbidden in ["<image", "<text", "<filter", "data:"] {
-                assert!(!svg.contains(forbidden));
-            }
+            let image = image::load_from_memory(bytes).unwrap();
+            assert_eq!((image.width(), image.height()), (size, size));
         }
     }
 }

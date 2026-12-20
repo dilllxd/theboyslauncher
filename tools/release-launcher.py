@@ -62,6 +62,12 @@ def main():
         stage = app
     else:
         shutil.copy2(binary, stage / exe)
+        if os_name == "linux":
+            branding = ROOT / "crates/gpui-app/assets/logo/linux"
+            shutil.copytree(branding / "hicolor", stage / "share/icons/hicolor", dirs_exist_ok=True)
+            applications = stage / "share/applications"
+            applications.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(branding / "dev.dylan.TheBoysLauncher.desktop", applications)
     # Only this channel/platform's previous full package is fetched, for delta generation.
     # A missing feed is the first release. Other errors fail rather than silently disabling deltas.
     request = urllib.request.Request(f"{url}/releases.{channel}.json", headers={"User-Agent": "TheBoysLauncher-release"})
