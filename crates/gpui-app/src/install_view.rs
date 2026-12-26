@@ -150,7 +150,11 @@ fn completed_target(profiles: &[ProfileSummary], id: &str) -> Option<usize> {
 }
 
 fn install_ready_hint(signed_in: bool) -> &'static str {
-    if signed_in { "" } else { "Sign in with Microsoft to play." }
+    if signed_in {
+        ""
+    } else {
+        "Sign in with Microsoft to play."
+    }
 }
 
 #[cfg(test)]

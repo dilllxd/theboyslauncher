@@ -133,7 +133,14 @@ mod tests {
     #[test]
     fn fallback_palette_is_stable_distinct_and_readable() {
         assert_eq!(fallback_accent("abc"), fallback_accent("abc"));
-        let ids = ["a-fresh-start", "creative-sandbox", "survival", "skyblock", "modded", "pack-six"];
+        let ids = [
+            "a-fresh-start",
+            "creative-sandbox",
+            "survival",
+            "skyblock",
+            "modded",
+            "pack-six",
+        ];
         let set: std::collections::BTreeSet<u32> = ids.iter().map(|i| fallback_accent(i)).collect();
         assert!(set.len() >= 4, "{set:?}");
         for c in FALLBACKS {

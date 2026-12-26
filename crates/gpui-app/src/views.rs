@@ -123,7 +123,9 @@ impl Desktop {
                         .line_height(px(32.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(id.map_or(0xe7e5e4, |id| self.pack_accent(id))))
-                        .child(model::initial(id.and_then(|id| self.pack_title(id)).as_deref())),
+                        .child(model::initial(
+                            id.and_then(|id| self.pack_title(id)).as_deref(),
+                        )),
                 )
                 .into_any_element()
         }
@@ -347,7 +349,11 @@ impl Desktop {
             );
         }
         let mut control = div().flex().flex_col().gap_2().child(button);
-        if let Some((text, percent, active)) = self.preparations.get(pack_id).filter(|(text, _, active)| *active || text != "Ready to play") {
+        if let Some((text, percent, active)) = self
+            .preparations
+            .get(pack_id)
+            .filter(|(text, _, active)| *active || text != "Ready to play")
+        {
             let label = match percent.filter(|_| *active) {
                 Some(percent) => format!("{text} ({percent}%)"),
                 None => text.clone(),
@@ -653,13 +659,21 @@ impl Desktop {
                                     .truncate()
                                     .child(p.name.clone()),
                             )
-                            .child(div().text_xs().line_height(px(16.)).text_color(rgb(MUTED)).child(format!(
-                                "{} · {}",
-                                p.game_version,
-                                model::loader(&p.loader)
-                            )))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!(
+                                        "{} · {}",
+                                        p.game_version,
+                                        model::loader(&p.loader)
+                                    )),
+                            )
                             .when_some(
-                                self.preparations.get(&p.id).and_then(|s| model::install_line(s).map(|l| (l, s))),
+                                self.preparations
+                                    .get(&p.id)
+                                    .and_then(|s| model::install_line(s).map(|l| (l, s))),
                                 |d, (line, (_, percent, active))| {
                                     let d = d.child(
                                         div()

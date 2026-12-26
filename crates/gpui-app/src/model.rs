@@ -272,7 +272,10 @@ mod tests {
     }
     #[test]
     fn install_line_omits_ready_and_empty_but_keeps_active_and_error() {
-        assert_eq!(install_line(&("Ready to play".into(), Some(100), false)), None);
+        assert_eq!(
+            install_line(&("Ready to play".into(), Some(100), false)),
+            None
+        );
         assert_eq!(install_line(&(String::new(), None, false)), None);
         assert_eq!(
             install_line(&("Downloading".into(), Some(42), true)).as_deref(),
