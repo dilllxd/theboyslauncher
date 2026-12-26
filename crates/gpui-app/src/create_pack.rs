@@ -217,7 +217,7 @@ fn loader_pin<'a>(
 
 pub fn manual_max(total_mb: u32) -> u32 {
     // The launcher core accepts at most 32 GiB for a new profile.
-    (total_mb / 256 * 256).clamp(4096, 32768)
+    (total_mb / 256 * 256).clamp(4096, launcher_core::MAX_MEMORY_MB)
 }
 
 // ---- network ----------------------------------------------------------------

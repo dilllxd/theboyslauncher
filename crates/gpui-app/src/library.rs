@@ -250,8 +250,10 @@ pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdatePro
         .parse::<u32>()
         .context("Memory must be a number in MB")?;
     ensure!(
-        (512..=131072).contains(&memory),
-        "Memory must be 512 to 131072 MB"
+        (launcher_core::MIN_MEMORY_MB..=launcher_core::MAX_MEMORY_MB).contains(&memory),
+        "Choose between {} and {} MB of memory.",
+        launcher_core::MIN_MEMORY_MB,
+        launcher_core::MAX_MEMORY_MB
     );
     // One JVM argument per line/field token. No shell is ever invoked.
     let jvm_args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
@@ -300,6 +302,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.memory_mb, Some(6144));
+        for (ram, valid) in [
+            ("511", false),
+            ("512", true),
+            ("32768", true),
+            ("32769", false),
+        ] {
+            assert_eq!(
+                edit_request(
+                    &p,
+                    ["Renamed", "1.20.1", "forge", ram, "", "", ""].map(str::to_owned)
+                )
+                .is_ok(),
+                valid,
+                "{ram}"
+            );
+        }
         assert!(!r.clear_default_server);
         let locked = edit_request(
             &p,

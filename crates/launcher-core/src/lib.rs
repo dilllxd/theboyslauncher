@@ -11797,6 +11797,21 @@ fn imported_profile_from_plan(plan: &ImportPlan) -> ProfileSummary {
     }
 }
 
+pub const MIN_MEMORY_MB: u32 = 512;
+pub const MAX_MEMORY_MB: u32 = 32 * 1024;
+
+fn validate_profile_memory(memory_mb: u32) -> Result<()> {
+    ensure!(
+        memory_mb >= MIN_MEMORY_MB,
+        "profile memory must be at least {MIN_MEMORY_MB} MB"
+    );
+    ensure!(
+        memory_mb <= MAX_MEMORY_MB,
+        "profile memory must be {MAX_MEMORY_MB} MB or lower"
+    );
+    Ok(())
+}
+
 fn validate_profiles(profiles: &[ProfileSummary]) -> Result<()> {
     let mut ids = BTreeMap::new();
     for profile in profiles {
@@ -11807,14 +11822,7 @@ fn validate_profiles(profiles: &[ProfileSummary]) -> Result<()> {
             !profile.game_version.trim().is_empty(),
             "profile game version is required"
         );
-        ensure!(
-            profile.memory_mb >= 512,
-            "profile memory must be at least 512 MB"
-        );
-        ensure!(
-            profile.memory_mb <= 32768,
-            "profile memory must be 32768 MB or lower"
-        );
+        validate_profile_memory(profile.memory_mb)?;
         validate_jvm_args(&profile.jvm_args)?;
         if let Some(resolution) = profile.resolution.as_ref() {
             validate_profile_resolution(resolution)?;
@@ -11843,14 +11851,7 @@ fn validate_create_profile_request(request: &CreateProfileRequest) -> Result<()>
         !request.game_version.trim().is_empty(),
         "profile game version is required"
     );
-    ensure!(
-        request.memory_mb >= 512,
-        "profile memory must be at least 512 MB"
-    );
-    ensure!(
-        request.memory_mb <= 32768,
-        "profile memory must be 32768 MB or lower"
-    );
+    validate_profile_memory(request.memory_mb)?;
     Ok(())
 }
 
@@ -11880,11 +11881,7 @@ fn validate_update_profile_request(request: &UpdateProfileRequest) -> Result<()>
         );
     }
     if let Some(memory_mb) = request.memory_mb {
-        ensure!(memory_mb >= 512, "profile memory must be at least 512 MB");
-        ensure!(
-            memory_mb <= 32768,
-            "profile memory must be 32768 MB or lower"
-        );
+        validate_profile_memory(memory_mb)?;
     }
     if let Some(jvm_args) = request.jvm_args.as_ref() {
         validate_jvm_args(jvm_args)?;
@@ -12001,7 +11998,7 @@ fn save_settings_to_path(path: &Path, settings: &LauncherSettings) -> Result<Lau
 
 fn validate_settings(settings: &LauncherSettings) -> Result<()> {
     ensure!(
-        settings.min_memory_mb >= 512,
+        settings.min_memory_mb >= MIN_MEMORY_MB,
         "minimum memory must be at least 512 MB"
     );
     ensure!(
@@ -12009,7 +12006,7 @@ fn validate_settings(settings: &LauncherSettings) -> Result<()> {
         "maximum memory must be greater than or equal to minimum memory"
     );
     ensure!(
-        settings.max_memory_mb <= 32768,
+        settings.max_memory_mb <= MAX_MEMORY_MB,
         "maximum memory must be 32768 MB or lower"
     );
     ensure!(

@@ -37,9 +37,12 @@ pub fn pick(m: Machine, p: Policy) -> Choice {
     // Available already excludes active applications. Leave room for the OS, native
     // Minecraft allocations and the launcher, even when the recommendation cannot fit.
     let safe = m.available.min(m.total).saturating_sub(reserve);
-    let cap = 12288.max(recommended.min(131072));
-    let auto = (safe.min(recommended).min(cap) / 256 * 256).max(512);
-    let heap = p.manual_mb.map(|n| n.clamp(512, 131072)).unwrap_or(auto);
+    use launcher_core::{MAX_MEMORY_MB, MIN_MEMORY_MB};
+    let auto = (safe.min(recommended).min(MAX_MEMORY_MB) / 256 * 256).max(MIN_MEMORY_MB);
+    let heap = p
+        .manual_mb
+        .map(|n| n.clamp(MIN_MEMORY_MB, MAX_MEMORY_MB))
+        .unwrap_or(auto);
     let warning = if m.total == 0 {
         Some("Could not read system memory. Check your memory setting before playing.".into())
     } else if m.total < minimum || safe < minimum {
@@ -63,7 +66,7 @@ pub fn pick(m: Machine, p: Policy) -> Choice {
     };
     Choice {
         heap,
-        initial: 512.min(heap).max(heap.min(1024)),
+        initial: heap.min(1024),
         explanation: format!("Using {} GB, {reason}", gb(heap)),
         warning,
     }
@@ -162,6 +165,24 @@ mod tests {
         assert!(with_manifest(root.path(), Policy::default())
             .min_mb
             .is_none());
+    }
+    #[test]
+    fn large_memory_requests_stay_within_profile_limits() {
+        for manual_mb in [None, Some(65536)] {
+            let c = pick(
+                Machine {
+                    total: 131072,
+                    available: 120000,
+                },
+                Policy {
+                    manual_mb,
+                    min_mb: Some(65536),
+                    ..Policy::default()
+                },
+            );
+            assert_eq!(c.heap, 32768);
+            assert!(c.warning.is_some());
+        }
     }
     #[test]
     fn machine_sizes_and_busy_pcs() {
