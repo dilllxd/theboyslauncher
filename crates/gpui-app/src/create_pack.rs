@@ -6,7 +6,7 @@ use crate::service::Message;
 use crate::theme::{BG, EDGE, MUTED, PANEL, TEXT};
 use crate::{ram, Desktop, LIME, RED, SELECT};
 use gpui::{prelude::*, *};
-use shared::{CreateProfileRequest, DeleteProfileRequest, ModLoader, ProfileSummary};
+use shared::{CreateProfileRequest, ModLoader, ProfileSummary};
 use std::{cell::Cell, rc::Rc};
 
 pub const LOADERS: [(&str, ModLoader); 5] = [
@@ -275,30 +275,12 @@ pub fn create_blocking(
     request: CreateProfileRequest,
     loader_version: Option<String>,
 ) -> Result<(ProfileSummary, Message), String> {
-    let p = launcher_core::create_profile(request).map_err(|e| e.to_string())?;
-    if let Some(version) = loader_version {
-        let pin = (|| -> anyhow::Result<()> {
-            let dirs = launcher_core::prepare_launcher_directories()?;
-            let dir = std::path::PathBuf::from(&dirs.data_dir)
-                .join("profiles")
-                .join(&p.id);
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(
-                dir.join("import-metadata.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "loader": p.loader, "gameVersion": p.game_version, "loaderVersion": version
-                }))?,
-            )?;
-            Ok(())
-        })();
-        if let Err(e) = pin {
-            let _ = launcher_core::delete_profile(DeleteProfileRequest { id: p.id.clone() });
-            return Err(format!("Could not save the loader version: {e}"));
-        }
-    }
+    let settings = launcher_core::load_settings().map_err(|e| e.to_string())?;
+    let p = launcher_core::create_profile_with_loader_version(request, loader_version.as_deref())
+        .map_err(|e| e.to_string())?;
     let snapshot = Message::Snapshot(
         launcher_core::load_profiles().map_err(|e| e.to_string())?,
-        launcher_core::load_settings().map_err(|e| e.to_string())?,
+        settings,
         launcher_core::load_minecraft_session()
             .ok()
             .flatten()

@@ -273,7 +273,57 @@ pub fn repair_profile(profile_id: &str) -> Result<ActionReceipt> {
 }
 
 pub fn create_profile(request: CreateProfileRequest) -> Result<ProfileSummary> {
-    create_profile_at_path(&profiles_path()?, request)
+    create_profile_with_loader_version(request, None)
+}
+
+/// Reserve a new folder and save its loader pin before advertising the pack in the library.
+pub fn create_profile_with_loader_version(
+    request: CreateProfileRequest,
+    loader_version: Option<&str>,
+) -> Result<ProfileSummary> {
+    let catalog = profiles_path()?;
+    let directories = prepare_launcher_directories()?;
+    let id = profile_id_from_name(&request.name);
+    let dir = profile_data_dir(&directories, &id)?;
+    if let Some(version) = loader_version {
+        ensure_safe_path_segment(version, "loader version")?;
+    }
+    fs::create_dir_all(profile_data_root(&directories))?;
+    // A previous installation may still have worlds here, even without a catalog entry.
+    fs::create_dir(&dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            anyhow!("A folder for this pack already exists. Choose a different pack name.")
+        }
+        _ => anyhow!(e).context("Could not create the pack folder"),
+    })?;
+
+    let metadata = dir.join("import-metadata.json");
+    let mut wrote_pin = false;
+    let result = (|| {
+        if let Some(version) = loader_version {
+            let mut pin = tempfile::NamedTempFile::new_in(&dir)?;
+            serde_json::to_writer_pretty(
+                &mut pin,
+                &serde_json::json!({
+                    "loader": request.loader,
+                    "gameVersion": request.game_version.trim(),
+                    "loaderVersion": version,
+                }),
+            )?;
+            pin.persist_noclobber(&metadata)
+                .context("Could not save the loader version")?;
+            wrote_pin = true;
+        }
+        create_profile_at_path(&catalog, request)
+    })();
+    if result.is_err() {
+        if wrote_pin {
+            let _ = fs::remove_file(metadata);
+        }
+        // Never recursively delete a folder that another process could have populated.
+        let _ = fs::remove_dir(dir);
+    }
+    result
 }
 
 pub fn update_profile(request: UpdateProfileRequest) -> Result<ProfileSummary> {
@@ -22244,6 +22294,54 @@ version = "safeVersion"
         assert_eq!(profiles[0].resolution, None);
         assert_eq!(profiles[0].default_server, None);
         assert_eq!(profiles[0].java_runtime_override_path, None);
+    }
+
+    #[test]
+    fn create_profile_preserves_unregistered_world_folder() {
+        let _env = LauncherDirEnvGuard::isolated();
+        let root = tempfile::tempdir().unwrap();
+        env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", root.path());
+        let existing = root.path().join("data/profiles/creative-night");
+        fs::create_dir_all(existing.join("saves")).unwrap();
+        let world = existing.join("saves/world.dat");
+        fs::write(&world, b"existing world").unwrap();
+        let before = load_profiles().unwrap();
+        let request = CreateProfileRequest {
+            name: "Creative Night".into(),
+            loader: ModLoader::Fabric,
+            game_version: "1.21.8".into(),
+            memory_mb: 4096,
+        };
+        assert!(create_profile(request).is_err());
+        assert_eq!(load_profiles().unwrap(), before);
+        assert_eq!(fs::read(world).unwrap(), b"existing world");
+    }
+
+    #[test]
+    fn create_profile_pins_loader_and_discards_only_failed_reservations() {
+        let _env = LauncherDirEnvGuard::isolated();
+        let root = tempfile::tempdir().unwrap();
+        env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", root.path());
+        let dirs = prepare_launcher_directories().unwrap();
+        let request = CreateProfileRequest {
+            name: "Fresh Pack".into(),
+            loader: ModLoader::Fabric,
+            game_version: "1.21.8".into(),
+            memory_mb: 4096,
+        };
+        let catalog = profiles_path().unwrap();
+        fs::write(&catalog, b"damaged").unwrap();
+        assert!(create_profile_with_loader_version(request.clone(), Some("0.16.10")).is_err());
+        assert!(!root.path().join("data/profiles/fresh-pack").exists());
+        assert_eq!(fs::read(&catalog).unwrap(), b"damaged");
+        fs::write(&catalog, b"[]").unwrap();
+        let pack = create_profile_with_loader_version(request, Some("0.16.10")).unwrap();
+        assert_eq!(
+            imports::imported_loader_version(&pack, &dirs)
+                .unwrap()
+                .as_deref(),
+            Some("0.16.10")
+        );
     }
 
     #[test]
