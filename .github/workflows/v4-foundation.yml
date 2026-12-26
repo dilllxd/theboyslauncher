@@ -32,7 +32,13 @@ on:
       - ".github/workflows/v4-foundation.yml"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "config/modpacks.json"
       - "crates/**"
+      # Native-only crates have their own PR checks. Shared and mixed changes
+      # still exercise the Tauri workspace, frontend and social backend.
+      - "!crates/gpui-app/**"
+      - "!crates/launcher-update/**"
+      - "!crates/tbl-log-redact/**"
       - "src-tauri/**"
       - "frontend/**"
       - "package.json"
