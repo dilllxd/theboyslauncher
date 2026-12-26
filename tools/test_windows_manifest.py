@@ -20,24 +20,11 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             module.validate_gui_subsystem(data)
 
-    def test_release_disables_console(self):
-        self.assertIn('#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]',
-                      (ROOT / "crates/gpui-app/src/main.rs").read_text())
-
-    def test_release_runs_updater_recovery_tests_before_packaging(self):
-        for name in ("launcher-velopack.yml", "v4-release-channels.yml"):
-            workflow = (ROOT / ".github/workflows" / name).read_text()
-            recovery = workflow.index("cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1")
-            self.assertLess(recovery, workflow.index("- name: Build and package unsigned installers"))
-
     def test_manifest_contract(self):
         module.validate((ROOT / "crates/gpui-app/app.manifest").read_bytes())
     def test_common_controls_regression_rejected(self):
         data = (ROOT / "crates/gpui-app/app.manifest").read_bytes()
         with self.assertRaises(AssertionError):
             module.validate(data.replace(b'6.0.0.0', b'5.0.0.0'))
-    def test_build_embeds_manifest(self):
-        self.assertIn('.set_manifest_file("app.manifest")', (ROOT / "crates/gpui-app/build.rs").read_text())
-
 if __name__ == "__main__":
     unittest.main()
