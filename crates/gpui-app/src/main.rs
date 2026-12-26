@@ -72,7 +72,6 @@ enum Act {
     ConfirmStable,
     CancelStable,
     Uninstall,
-    ToggleRemoveSettings,
     ConfirmUninstall,
     RestartUpdate,
 
@@ -123,7 +122,6 @@ enum Modal {
 
 struct Desktop {
     auto_import: bool,
-    remove_settings: bool,
     updater: Option<launcher_update::Updater>,
     update_state: launcher_update::State,
     confirm_stable: bool,
@@ -306,7 +304,6 @@ impl Desktop {
         let auto_import = !preview && !preferences.importer_checked;
         let mut app = Self {
             auto_import,
-            remove_settings: false,
             updater,
             update_state,
             confirm_stable: false,
@@ -899,7 +896,6 @@ impl Desktop {
                     | Act::ConfirmQuit
                     | Act::ConfirmDelete
                     | Act::ConfirmStore
-                    | Act::ToggleRemoveSettings
                     | Act::ConfirmUninstall
             )
         {
@@ -951,10 +947,8 @@ impl Desktop {
                     return;
                 }
                 window.focus(&self.root_focus);
-                self.remove_settings = false;
                 self.modal = Some(Modal::Uninstall);
             }
-            Act::ToggleRemoveSettings => self.remove_settings = !self.remove_settings,
             Act::ConfirmUninstall => {
                 if self.update_state.working {
                     self.error = true;
@@ -969,7 +963,7 @@ impl Desktop {
                     let result = launcher_core::prepare_launcher_directories().and_then(|d| {
                         launcher_update::uninstall(
                             std::path::Path::new(&d.config_dir),
-                            self.remove_settings,
+                            std::path::Path::new(&d.data_dir),
                         )
                     });
                     match result {
@@ -1695,7 +1689,7 @@ impl Desktop {
                 "Stop Minecraft", Act::StopForUpdate),
             Modal::StopGame => ("Stop Minecraft?".into(), "Unsaved progress may be lost.", "Stop Minecraft", Act::ConfirmStop),
             Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
-            Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds and Minecraft files will stay. Keep launcher settings too, unless you choose to remove them below.","Uninstall",Act::ConfirmUninstall),
+            Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds, settings and sign-in data will stay on this computer.","Uninstall",Act::ConfirmUninstall),
             Modal::Quit => ("Close the launcher?".into(), "Downloads will be cancelled. Games started by this launcher will be stopped.", "Close launcher", Act::ConfirmQuit),
         };
         let mut card = div()
@@ -1724,20 +1718,6 @@ impl Desktop {
                     .overflow_y_scroll()
                     .child(self.pack_form(cx)),
             );
-        }
-        if modal == Modal::Uninstall {
-            card = card.child(self.button(
-                "remove-user-settings",
-                if self.remove_settings {
-                    "Remove launcher settings and sign-in data · On"
-                } else {
-                    "Remove launcher settings and sign-in data · Off"
-                },
-                Act::ToggleRemoveSettings,
-                false,
-                true,
-                cx,
-            ));
         }
         if self.error {
             card = card.child(div().text_color(rgb(RED)).child(self.status.clone()));
