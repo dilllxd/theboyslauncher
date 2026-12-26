@@ -4,6 +4,8 @@ mod events;
 pub mod imports;
 mod java;
 mod processes;
+mod storage;
+use storage::{write_file_atomic, write_private_file_atomic};
 
 pub use accounts::{
     clear_minecraft_session, list_minecraft_accounts, load_minecraft_session,
@@ -10708,29 +10710,8 @@ pub fn write_download_item_bytes(item: &DownloadItem, bytes: &[u8]) -> Result<Do
 
     validate_download_bytes(item, bytes)?;
 
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "failed to create download destination directory {}",
-                display_path(parent)
-            )
-        })?;
-    }
-
-    let temp_path = destination.with_extension("download");
-    fs::write(&temp_path, bytes).with_context(|| {
-        format!(
-            "failed to write temporary download file {}",
-            display_path(&temp_path)
-        )
-    })?;
-    replace_file_with_temporary(&temp_path, &destination).with_context(|| {
-        format!(
-            "failed to replace download destination {} with {}",
-            display_path(&destination),
-            display_path(&temp_path)
-        )
-    })?;
+    write_file_atomic(&destination, bytes)
+        .with_context(|| format!("failed to save download to {}", display_path(&destination)))?;
     Ok(DownloadOutcome::Downloaded)
 }
 
@@ -11432,123 +11413,9 @@ fn load_profiles_from_path(path: &Path) -> Result<Vec<ProfileSummary>> {
     Ok(profiles)
 }
 
-fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("secure file path must include a parent directory"))?;
-    fs::create_dir_all(parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| anyhow!("secure file path must include a valid file name"))?;
-    let temporary_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
-    fs::write(&temporary_path, bytes)?;
-    set_private_file_permissions(&temporary_path)?;
-    replace_file_with_temporary(&temporary_path, path).map_err(|error| {
-        let _ = fs::remove_file(&temporary_path);
-        error
-    })?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn set_private_file_permissions(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn set_private_file_permissions(path: &Path) -> Result<()> {
-    set_windows_owner_only_file_dacl(path)
-}
-
-#[cfg(all(not(unix), not(windows)))]
-fn set_private_file_permissions(path: &Path) -> Result<()> {
-    let _ = fs::metadata(path)?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn set_windows_owner_only_file_dacl(path: &Path) -> Result<()> {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{
-        Foundation::{GetLastError, LocalFree},
-        Security::{
-            Authorization::{
-                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-            },
-            SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR,
-        },
-    };
-
-    let mut path_wide = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let mut sddl_wide = OsStr::new("D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let mut security_descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    let converted = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl_wide.as_mut_ptr(),
-            SDDL_REVISION_1,
-            &mut security_descriptor,
-            ptr::null_mut(),
-        )
-    };
-    if converted == 0 {
-        return Err(anyhow!(
-            "failed to build private Windows file security descriptor: {}",
-            unsafe { GetLastError() }
-        ));
-    }
-
-    let result = unsafe {
-        SetFileSecurityW(
-            path_wide.as_mut_ptr(),
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            security_descriptor,
-        )
-    };
-    let last_error = unsafe { GetLastError() };
-    unsafe {
-        LocalFree(security_descriptor);
-    }
-    ensure!(
-        result != 0,
-        "failed to apply private Windows file permissions to {}: {}",
-        display_path(path),
-        last_error
-    );
-    Ok(())
-}
-
-#[cfg(windows)]
-fn replace_file_with_temporary(temporary_path: &Path, destination: &Path) -> Result<()> {
-    if destination.exists() {
-        fs::remove_file(destination)?;
-    }
-    fs::rename(temporary_path, destination)?;
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn replace_file_with_temporary(temporary_path: &Path, destination: &Path) -> Result<()> {
-    fs::rename(temporary_path, destination)?;
-    Ok(())
-}
-
 fn save_profiles_to_path(path: &Path, profiles: &[ProfileSummary]) -> Result<Vec<ProfileSummary>> {
     validate_profiles(profiles)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_vec_pretty(profiles)?)?;
+    write_private_file_atomic(path, &serde_json::to_vec_pretty(profiles)?)?;
     Ok(profiles.to_vec())
 }
 
@@ -12128,10 +11995,7 @@ fn validate_profile_resolution(resolution: &ProfileResolution) -> Result<()> {
 
 fn save_settings_to_path(path: &Path, settings: &LauncherSettings) -> Result<LauncherSettings> {
     validate_settings(settings)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_vec_pretty(settings)?)?;
+    write_private_file_atomic(path, &serde_json::to_vec_pretty(settings)?)?;
     Ok(settings.clone())
 }
 
@@ -24698,8 +24562,11 @@ version = "safeVersion"
             destination: display_path(&destination),
         };
 
+        let neighbor = destination.with_extension("download");
+        fs::write(&neighbor, b"unrelated").unwrap();
         let outcome = write_download_item_bytes(&item, bytes).expect("stale file should replace");
 
+        assert_eq!(fs::read(neighbor).unwrap(), b"unrelated");
         assert_eq!(outcome, DownloadOutcome::Downloaded);
         assert_eq!(
             fs::read(&destination).expect("destination should read"),
