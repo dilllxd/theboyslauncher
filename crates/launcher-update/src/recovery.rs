@@ -54,15 +54,89 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn replace(from: &Path, to: &Path) -> Result<()> {
-    // Recovery happens only after both old and failed new process have stopped.
-    if to.is_dir() {
-        fs::remove_dir_all(to)?;
-    } else if to.exists() {
-        fs::remove_file(to)?;
+fn restore_application(tx: &Transaction) -> Result<()> {
+    let source = tx.backup.join("app");
+    let meta = fs::symlink_metadata(&source)?;
+    ensure!(
+        if tx.directory {
+            meta.is_dir()
+        } else {
+            meta.is_file()
+        },
+        "Invalid launcher backup"
+    );
+
+    // Prepare a complete copy on the destination volume before touching the
+    // installed launcher. A full disk or unreadable backup leaves it intact.
+    let parent = tx.install.parent().context("Install has no parent")?;
+    let stage = tempfile::Builder::new()
+        .prefix(".launcher-restore-")
+        .tempdir_in(parent)?;
+    let ready = stage.path().join("ready");
+    copy_tree(&source, &ready)?;
+    if !tx.directory || !tx.install.try_exists()? {
+        fs::rename(ready, &tx.install)?;
+        return Ok(());
     }
-    copy_tree(from, to)
+
+    // A populated directory cannot be replaced by a single rename.
+    let previous = stage.path().join("previous");
+    fs::rename(&tx.install, &previous)?;
+    if let Err(error) = fs::rename(ready, &tx.install) {
+        if fs::rename(&previous, &tx.install).is_err() {
+            let retained = stage.keep();
+            return Err(error)
+                .with_context(|| format!("Recovery files kept at {}", retained.display()));
+        }
+        return Err(error.into());
+    }
+    Ok(())
 }
+
+// On macOS the configuration directory also contains worlds and downloaded
+// game files. Never snapshot or replace it as a tree. In particular, a rollback
+// must not resurrect old sign-in credentials after a refresh or sign-out.
+const CONFIG_FILES: &[&str] = &[
+    "settings.json",
+    "desktop.json",
+    "profiles.json",
+    "update-channel.json",
+];
+
+fn copy_config(from: &Path, to: &Path) -> Result<()> {
+    ensure!(
+        fs::symlink_metadata(from)?.is_dir(),
+        "Missing recovery source directory"
+    );
+    fs::create_dir_all(to)?;
+    for name in CONFIG_FILES {
+        let path = from.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+            Ok(meta) => ensure!(meta.is_file(), "Expected a regular file for {name}"),
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(to)?;
+        std::io::copy(&mut fs::File::open(path)?, &mut tmp)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(to.join(name)).map_err(|err| err.error)?;
+    }
+    Ok(())
+}
+
+fn restore_config(tx: &Transaction) -> Result<()> {
+    copy_config(&tx.backup.join("config"), &tx.config)?;
+    // A rejected package must not be retried automatically on the next start.
+    for name in ["previous-channel.json", "staged-update.json"] {
+        if let Err(error) = fs::remove_file(tx.config.join(name)) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare(config: &Path, root: &Path, target_version: &str) -> Result<PathBuf> {
     use velopack::locator::{auto_locate_app_manifest, LocationContext};
     let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
@@ -103,10 +177,9 @@ pub(crate) fn prepare(config: &Path, root: &Path, target_version: &str) -> Resul
         "Recovery must be outside installation"
     );
     copy_tree(&install, &backup.join("app"))?;
-    copy_tree(config, &backup.join("config"))?;
+    copy_config(config, &backup.join("config"))?;
     if let Ok(channel) = fs::read(config.join("previous-channel.json")) {
         fs::write(backup.join("config/update-channel.json"), channel)?;
-        let _ = fs::remove_file(backup.join("config/previous-channel.json"));
     }
     let guardian = if install.is_dir() {
         backup.join("app").join(
@@ -175,9 +248,8 @@ pub(crate) fn start_guardian(path: &Path) -> Result<()> {
 }
 pub(crate) fn cancel(path: &Path) -> Result<()> {
     let tx: Transaction = serde_json::from_slice(&fs::read(path)?)?;
-    replace(&tx.backup.join("config"), &tx.config)?;
     fs::write(tx.backup.join("cancelled"), b"")?;
-    Ok(())
+    restore_config(&tx)
 }
 pub(crate) fn alive(pid: u32) -> bool {
     // Zero/negative Unix PIDs refer to process GROUPS, never one launcher.
@@ -221,8 +293,8 @@ fn stop(pid: u32) -> Result<()> {
     Ok(())
 }
 fn restore(tx: &Transaction) -> Result<()> {
-    replace(&tx.backup.join("app"), &tx.install)?;
-    replace(&tx.backup.join("config"), &tx.config)?;
+    restore_application(tx)?;
+    restore_config(&tx)?;
     fs::write(tx.config.join("update-notice.txt"),"That update didn't start properly, so we restored your previous launcher. Your packs and worlds are untouched.")?;
     // Pause retries after rollback. No repeated crash/update loop.
     fs::write(tx.config.join("update-paused"), b"")?;
@@ -617,10 +689,36 @@ mod tests {
         assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"old");
     }
     #[test]
+    fn file_install_restores_in_place_and_keeps_the_backup() {
+        let (_d, mut tx) = fixture();
+        tx.directory = false;
+        tx.install.set_file_name("Launcher.AppImage");
+        let source = tx.backup.join("app");
+        fs::remove_dir_all(&source).unwrap();
+        fs::write(&source, b"working").unwrap();
+        fs::write(&tx.install, b"broken").unwrap();
+        restore_application(&tx).unwrap();
+        assert_eq!(fs::read(&tx.install).unwrap(), b"working");
+        assert_eq!(fs::read(source).unwrap(), b"working");
+    }
+
+    #[test]
+    fn missing_backup_never_erases_the_installed_application() {
+        let (_d, tx) = fixture();
+        fs::remove_dir_all(tx.backup.join("app")).unwrap();
+        assert!(restore(&tx).is_err());
+        assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"broken");
+    }
+
+    #[test]
     fn crash_recovery_restores_version_and_config_not_instances() {
-        let (d, tx) = fixture();
-        let world = d.path().join("instances");
-        fs::create_dir(&world).unwrap();
+        let (_d, tx) = fixture();
+        // macOS stores launcher configuration and game data under the same root.
+        let world = tx.config.join("profiles/friends/saves");
+        fs::create_dir_all(&world).unwrap();
+        let account = tx.config.join("minecraft-accounts.json");
+        fs::write(&account, b"refreshed").unwrap();
+        fs::write(tx.backup.join("config/minecraft-accounts.json"), b"stale").unwrap();
         fs::write(world.join("world"), b"precious").unwrap();
         restore(&tx).unwrap();
         assert_eq!(fs::read(tx.install.join("version")).unwrap(), b"old");
@@ -629,8 +727,44 @@ mod tests {
             b"old settings"
         );
         assert_eq!(fs::read(world.join("world")).unwrap(), b"precious");
+        assert_eq!(fs::read(account).unwrap(), b"refreshed");
         assert!(tx.config.join("update-paused").exists());
     }
+    #[test]
+    fn snapshot_excludes_packs_and_accounts_and_cancel_preserves_later_changes() {
+        let (_d, tx) = fixture();
+        let path = tx.backup.join("transaction.json");
+        fs::write(&path, serde_json::to_vec(&tx).unwrap()).unwrap();
+        fs::create_dir(tx.config.join("profiles")).unwrap();
+        fs::write(tx.config.join("minecraft-session.json"), b"original").unwrap();
+        for name in CONFIG_FILES {
+            fs::write(tx.config.join(name), b"original").unwrap();
+        }
+        let snapshot = tx.backup.join("config");
+        copy_config(&tx.config, &snapshot).unwrap();
+        assert!(!snapshot.join("profiles").exists());
+        assert!(!snapshot.join("minecraft-session.json").exists());
+        fs::write(tx.config.join("profiles/world"), b"latest").unwrap();
+        fs::write(tx.config.join("minecraft-session.json"), b"rotated").unwrap();
+        fs::write(tx.config.join("staged-update.json"), b"rejected").unwrap();
+        for name in CONFIG_FILES {
+            fs::write(tx.config.join(name), b"changed").unwrap();
+        }
+        cancel(&path).unwrap();
+        for name in CONFIG_FILES {
+            assert_eq!(fs::read(tx.config.join(name)).unwrap(), b"original");
+        }
+        assert_eq!(
+            fs::read(tx.config.join("profiles/world")).unwrap(),
+            b"latest"
+        );
+        assert_eq!(
+            fs::read(tx.config.join("minecraft-session.json")).unwrap(),
+            b"rotated"
+        );
+        assert!(!tx.config.join("staged-update.json").exists());
+    }
+
     #[test]
     fn failed_apply_restores_config_and_disarms_guardian() {
         let (_d, tx) = fixture();
