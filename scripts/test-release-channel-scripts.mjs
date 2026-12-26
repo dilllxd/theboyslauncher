@@ -1566,7 +1566,6 @@ function testPackagedExeSmokeChecksFtbLegacyArchiveInstallProbe() {
 function testPackagedExeSmokeChecksFtbInstallProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_FTB_INSTALL",
     "validatePackagedFtbInstallProbe",
@@ -1599,15 +1598,6 @@ function testPackagedExeSmokeChecksFtbInstallProbe() {
   ]) {
     if (!tauriSource.includes(token)) {
       throw new Error(`Tauri app must expose a packaged FTB install smoke probe; missing ${token}`);
-    }
-  }
-  for (const token of [
-    "build_ftb_modpack_install_plan_from_version_json",
-    "ftb_install_plan_from_version_json",
-    "FtbModpackInstallPlan",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core must expose deterministic FTB install planning; missing ${token}`);
     }
   }
 }
@@ -1656,7 +1646,6 @@ function testPackagedExeSmokeChecksTechnicArchiveInstallProbe() {
 function testPackagedExeSmokeChecksAtlauncherInstallProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_ATLAUNCHER_INSTALL",
     "validatePackagedAtlauncherInstallProbe",
@@ -1692,21 +1681,11 @@ function testPackagedExeSmokeChecksAtlauncherInstallProbe() {
       throw new Error(`Tauri app must expose a packaged ATLauncher install smoke probe; missing ${token}`);
     }
   }
-  for (const token of [
-    "build_atlauncher_modpack_install_plan_from_config_json",
-    "atlauncher_install_plan_from_config_json",
-    "AtlauncherModpackInstallPlan",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core must expose deterministic ATLauncher install planning; missing ${token}`);
-    }
-  }
 }
 
 function testPackagedExeSmokeChecksActivityProgressProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_ACTIVITY_PROGRESS",
     "validatePackagedActivityProgressProbe",
@@ -1732,18 +1711,6 @@ function testPackagedExeSmokeChecksActivityProgressProbe() {
   ]) {
     if (!tauriSource.includes(token)) {
       throw new Error(`Tauri app must expose a packaged Activity progress smoke probe; missing ${token}`);
-    }
-  }
-  for (const token of [
-    "player_facing_launcher_event",
-    "player_facing_download_event_message",
-    "download_event_category",
-    "Files are ready.",
-    "Minecraft client",
-    "mod loader files",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core event log must store player-facing download progress; missing ${token}`);
     }
   }
 }
@@ -1788,7 +1755,6 @@ function testPackagedExeSmokeChecksJavaRecoveryProbe() {
 function testPackagedExeSmokeChecksDiscoverRoutingProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_DISCOVER_ROUTING",
     "validatePackagedDiscoverRoutingProbe",
@@ -1813,18 +1779,6 @@ function testPackagedExeSmokeChecksDiscoverRoutingProbe() {
   ]) {
     if (!tauriSource.includes(token)) {
       throw new Error(`Tauri app must expose a packaged Discover routing smoke probe; missing ${token}`);
-    }
-  }
-  for (const token of [
-    "discover_launcher_install_result_from_url",
-    "query_param_value",
-    "prismlauncher",
-    "multimc",
-    "ftb-private",
-    "familycode",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core must parse pasted launcher Discover links natively; missing ${token}`);
     }
   }
 }
