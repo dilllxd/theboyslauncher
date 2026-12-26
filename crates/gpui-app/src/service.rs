@@ -13,10 +13,8 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-};
+use tokio::net::TcpListener;
+mod callback;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct PreparationRecipe {
@@ -1318,33 +1316,19 @@ impl Service {
             .unwrap_or_else(|_| "d10dfc60-1a42-44a8-b3af-edf4f5ee2c1f".into());
         let flow = core::start_microsoft_auth_flow(&id)?;
         self.send(Message::AuthUrl(flow.auth_url.clone()))?;
-        let _ = open_url(&flow.auth_url);
-        self.note("Waiting for Microsoft sign-in in your browser", None);
+        let status = if open_url(&flow.auth_url).is_ok() {
+            "Finish signing in with Microsoft in your browser."
+        } else {
+            "Couldn’t open your browser. Copy the link and open it on this computer."
+        };
+        self.note(status, None);
         tokio::time::timeout(Duration::from_secs(180), async {
-            loop {
-                async fn accept(l: &Option<TcpListener>) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
-                    match l { Some(l) => l.accept().await, None => std::future::pending().await }
-                }
-                let (mut stream, _) = tokio::select! { r = accept(&v4) => r?, r = accept(&v6) => r? };
-                let mut bytes = [0u8; 8192];
-                let count = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut bytes)).await??;
-                let line = String::from_utf8_lossy(&bytes[..count]);
-                let target = line.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
-                let callback = format!("http://localhost:53682{target}");
-                let plan = core::plan_microsoft_token_exchange(MicrosoftAuthCallback {
-                    callback_url: callback, expected_state: flow.state.clone(),
-                    code_verifier: flow.code_verifier.clone(), client_id: flow.client_id.clone(),
-                });
-                let Ok(plan) = plan else {
-                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                    continue;
-                };
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 48\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\nYou can return to TheBoysLauncher terminal now.\n").await;
-                let tokens = core::exchange_microsoft_authorization_code(plan).await?;
-                core::authenticate_and_save_minecraft_session(&tokens).await?;
-                return Ok::<(), anyhow::Error>(());
-            }
-        }).await??;
+            let plan = callback::receive(v4.as_ref(), v6.as_ref(), &flow).await?;
+            let tokens = core::exchange_microsoft_authorization_code(plan).await?;
+            core::authenticate_and_save_minecraft_session(&tokens).await?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .await??;
         Ok(())
     }
     pub fn stop_all(&self) {
@@ -1475,6 +1459,7 @@ fn compatible_platform(platform: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn microsoft_session_refresh_logs_cause_without_old_or_rotated_credentials() {

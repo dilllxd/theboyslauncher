@@ -95,6 +95,7 @@ enum Act {
     Provider(usize),
     Search,
     Login,
+    CopySignInLink,
     Play,
     Prepare,
     Stop,
@@ -1048,6 +1049,13 @@ impl Desktop {
                         ),
                         cx,
                     );
+                }
+            }
+            Act::CopySignInLink => {
+                if let Some(url) = &self.auth_url {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    self.status = "Link copied. Open it in a browser on this computer.".into();
+                    self.error = false;
                 }
             }
             Act::Login => {
