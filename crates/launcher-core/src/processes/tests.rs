@@ -1420,6 +1420,39 @@ fn malformed_output_does_not_hide_later_lines_or_reset_exit_state() {
     assert_eq!(update.exited_at_unix_seconds, Some(1_710_000_005));
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_stop_terminates_wrapper_and_game_without_stopping_another_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = ProcessRegistry::new();
+    let launch = |marker: &str| {
+        let mut spec = sleep_command_spec(root.path());
+        // The shell represents a wrapper. Its child signals readiness and
+        // writes a second marker if it survives the stop request.
+        spec.args = vec![
+            "-c".into(),
+            r#"(echo ready; sleep 1; echo finished > "$1") & wait"#.into(),
+            "wrapper".into(),
+            marker.into(),
+        ];
+        registry.spawn(spec).unwrap()
+    };
+    let target = launch("target");
+    let ready =
+        wait_for_managed_process(&registry, target.id, 100, Duration::from_millis(10), |p| {
+            !p.output.is_empty()
+        });
+    assert_eq!(ready.output[0].line, "ready");
+    let other = launch("other");
+    assert!(registry.stop(target.id).unwrap().stop_requested);
+    let finished = registry
+        .wait_for_startup(other.id, Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(finished.exit_code, Some(0));
+    assert!(root.path().join("other").exists());
+    assert!(!root.path().join("target").exists());
+}
+
 #[test]
 fn process_registry_can_stop_running_processes() {
     let root = tempfile::tempdir().expect("tempdir should be available");

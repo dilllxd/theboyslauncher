@@ -410,6 +410,12 @@ impl ProcessRegistry {
 
         #[cfg(windows)]
         let (mut child, job) = spawn_windows_managed_process(&mut command)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Give each launch its own group before the wrapper can spawn Java.
+            command.process_group(0);
+        }
         #[cfg(not(windows))]
         let mut child = command.spawn()?;
         let process_id = child.id();
@@ -833,6 +839,26 @@ fn resume_windows_game_thread(process_id: u32) -> Result<()> {
 
 #[cfg(not(windows))]
 fn terminate_child_process(child: &mut Child) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let leader = libc::pid_t::try_from(child.id())?;
+        // The registry holds the unreaped Child and its lock until wait(), so this
+        // PID cannot be recycled. Never target a group inferred from a stale ID,
+        // the launcher's own group, or a group the child joined after starting.
+        // SAFETY: getpgid/getpgrp take no pointers. killpg is called only with
+        // the verified positive ID assigned by process_group(0) at spawn.
+        unsafe {
+            if leader > 1 && leader != libc::getpgrp() && libc::getpgid(leader) == leader {
+                if libc::killpg(leader, libc::SIGKILL) == 0 {
+                    return Ok(());
+                }
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
     child.kill()?;
     Ok(())
 }
