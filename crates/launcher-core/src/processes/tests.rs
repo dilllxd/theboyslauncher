@@ -1380,7 +1380,7 @@ fn process_registry_notifies_subscribers_with_live_output() {
 }
 
 #[test]
-fn process_output_reader_preserves_non_running_lifecycle_state() {
+fn malformed_output_does_not_hide_later_lines_or_reset_exit_state() {
     let root = tempfile::tempdir().expect("tempdir should be available");
     let (tx, rx) = mpsc::channel();
     let lifecycle = Arc::new(Mutex::new(ProcessLifecycleSnapshot {
@@ -1392,31 +1392,32 @@ fn process_output_reader_preserves_non_running_lifecycle_state() {
     let subscribers = Arc::new(Mutex::new(vec![tx]));
 
     spawn_output_reader(
-        Cursor::new(b"late stdout after stop\n".to_vec()),
+        Cursor::new(b"old charset: \xff\r\nlate stdout after stop".to_vec()),
         ProcessOutputStream::Stdout,
         ProcessUpdateContext {
             id: Uuid::new_v4(),
             process_id: 42,
             command: sleep_command_spec(root.path()),
             started_at_unix_seconds: 1_710_000_000,
-            output: Arc::new(Mutex::new(Vec::new())),
-            total_output_line_count: Arc::new(AtomicU64::new(0)),
+            output: Arc::new(Mutex::new(ProcessOutput::default())),
             lifecycle,
             subscribers,
         },
     );
 
+    let first = rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("malformed line");
+    assert_eq!(first.output[0].line, "old charset: \u{fffd}");
     let update = rx
-        .recv_timeout(Duration::from_millis(250))
-        .expect("late output update should be broadcast");
+        .recv_timeout(Duration::from_secs(1))
+        .expect("final unterminated line");
+    assert_eq!(update.total_output_line_count, 2);
+    assert_eq!(update.output[1].line, "late stdout after stop");
     assert_eq!(update.state, ManagedProcessState::Exited);
     assert!(update.stop_requested);
     assert_eq!(update.exit_code, Some(0));
     assert_eq!(update.exited_at_unix_seconds, Some(1_710_000_005));
-    assert!(update
-        .output
-        .iter()
-        .any(|line| line.line == "late stdout after stop"));
 }
 
 #[test]
