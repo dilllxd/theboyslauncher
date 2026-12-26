@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("publisher", Path(__file__).with_name("publish-launcher.py"))
 publisher = importlib.util.module_from_spec(spec)
@@ -28,6 +30,30 @@ class FeedTests(unittest.TestCase):
         for feed in ({}, {"Assets": [{"FileName": "../evil"}]}):
             with self.assertRaises(ValueError):
                 publisher.merged_feed({"Assets": []}, feed)
+
+    def test_package_batch_must_succeed_before_feed_upload(self):
+        with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
+            platform = Path(root) / "dev-linux-x64"
+            platform.mkdir()
+            feed = platform / "releases.dev-linux-x64.json"
+            feed.write_text('{"Assets": [{"FileName":"full.nupkg"}, {"FileName":"delta.nupkg"}]}')
+            packages = {platform / "full.nupkg", platform / "delta.nupkg"}
+            for package in packages:
+                package.touch()
+            release = '{"prerelease":true,"assets":[]}'
+            gh.side_effect = [release, RuntimeError("upload failed")]
+            with self.assertRaisesRegex(RuntimeError, "upload failed"):
+                publisher.publish(Path(root), "owner/repo", "dev")
+            self.assertEqual(gh.call_count, 2)
+            batch = gh.call_args.args
+            self.assertEqual(batch[:3], ("release", "upload", "launcher-dev"))
+            self.assertEqual(set(batch[3:-3]), packages)
+
+            gh.reset_mock()
+            gh.side_effect = [release, "", ""]
+            publisher.publish(Path(root), "owner/repo", "dev")
+            self.assertEqual(gh.call_count, 3)
+            self.assertEqual(gh.call_args.args[3], feed)
 
 if __name__ == "__main__":
     unittest.main()
