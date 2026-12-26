@@ -519,13 +519,11 @@ impl Desktop {
         if self.busy || self.pack.creating {
             return;
         }
-        let name = self.pack.name.read(cx).content.to_string();
-        let name = name.trim().to_owned();
-        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        let Some(name) = pack_name(&self.pack.name.read(cx).content) else {
             self.error = true;
             self.status = "Enter a pack name of 1 to 128 characters.".into();
             return;
-        }
+        };
         let Some(mc) = self.pack.mc.clone() else {
             self.error = true;
             self.status = "Minecraft versions are still loading.".into();
@@ -1026,9 +1024,24 @@ impl Desktop {
     }
 }
 
+fn pack_name(input: &str) -> Option<String> {
+    let name = input.trim();
+    (!name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_name_limits_characters_instead_of_utf8_bytes() {
+        assert_eq!(pack_name("  Cozy 世界  ").as_deref(), Some("Cozy 世界"));
+        assert!(pack_name(&"界".repeat(128)).is_some());
+        assert!(pack_name(&"a".repeat(129)).is_none());
+        assert!(pack_name("   ").is_none());
+        assert!(pack_name("a\nb").is_none());
+    }
     use core::prelude::v1::test;
     #[test]
     fn maven_parsing_and_forge_lists() {

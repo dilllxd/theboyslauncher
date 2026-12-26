@@ -1906,6 +1906,7 @@ impl Desktop {
                                     .child(self.button("cancel-stable", "Keep dev", Act::CancelStable, false, true, cx))
                                     .child(self.button("confirm-stable", "Switch to stable", Act::ConfirmStable, true, !self.update_state.working, cx)))
                         ))
+                        .child(self.button("settings-uninstall", "Uninstall launcher…", Act::Uninstall, false, !self.active() && !self.update_state.working, cx))
                         .when(self.update_state.ready,|d|d.child(self.button("settings-update","Restart to update",Act::RestartUpdate,true,!self.active(),cx))))))
     }
     fn move_page_scroll(&self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {

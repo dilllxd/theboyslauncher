@@ -38,9 +38,7 @@ const SELECT: u32 = 0x333333;
 
 #[derive(Clone)]
 enum Act {
-    Accounts(account_switcher::Op),
     Page(Page),
-    Pack(create_pack::Op),
     OpenProfile(usize),
     EditProfile,
     Back,
@@ -74,7 +72,6 @@ enum Act {
     ConfirmStable,
     CancelStable,
     Uninstall,
-    ToggleRemoveSettings,
     ConfirmUninstall,
     RestartUpdate,
 
@@ -98,8 +95,6 @@ enum Act {
     Provider(usize),
     Search,
     Login,
-    Browser,
-    CopyAuth,
     Play,
     Prepare,
     Stop,
@@ -107,7 +102,6 @@ enum Act {
     Refresh,
     New,
     Create,
-    Install,
     ConfirmInstall,
     Close,
     Quit,
@@ -128,7 +122,6 @@ enum Modal {
 
 struct Desktop {
     auto_import: bool,
-    remove_settings: bool,
     updater: Option<launcher_update::Updater>,
     update_state: launcher_update::State,
     confirm_stable: bool,
@@ -311,7 +304,6 @@ impl Desktop {
         let auto_import = !preview && !preferences.importer_checked;
         let mut app = Self {
             auto_import,
-            remove_settings: false,
             updater,
             update_state,
             confirm_stable: false,
@@ -899,13 +891,11 @@ impl Desktop {
                 action,
                 Act::Close
                     | Act::Create
-                    | Act::Pack(_)
                     | Act::ConfirmInstall
                     | Act::Quit
                     | Act::ConfirmQuit
                     | Act::ConfirmDelete
                     | Act::ConfirmStore
-                    | Act::ToggleRemoveSettings
                     | Act::ConfirmUninstall
             )
         {
@@ -953,12 +943,17 @@ impl Desktop {
             Act::ShowRequired => self.show_required = !self.show_required,
             Act::Danger => self.danger = !self.danger,
             Act::Uninstall => {
-                self.remove_settings = false;
+                if self.active() || self.update_state.working {
+                    return;
+                }
+                window.focus(&self.root_focus);
                 self.modal = Some(Modal::Uninstall);
             }
-            Act::ToggleRemoveSettings => self.remove_settings = !self.remove_settings,
             Act::ConfirmUninstall => {
-                if self.active() || java_running() {
+                if self.update_state.working {
+                    self.error = true;
+                    self.status = "Wait for the update to finish.".into();
+                } else if self.active() || java_running() {
                     self.error = true;
                     self.status = "Finish playing before uninstalling.".into();
                 } else if self.preview {
@@ -968,7 +963,7 @@ impl Desktop {
                     let result = launcher_core::prepare_launcher_directories().and_then(|d| {
                         launcher_update::uninstall(
                             std::path::Path::new(&d.config_dir),
-                            self.remove_settings,
+                            std::path::Path::new(&d.data_dir),
                         )
                     });
                     match result {
@@ -1055,20 +1050,11 @@ impl Desktop {
                     );
                 }
             }
-            Act::Accounts(op) => self.account_op(op, window, cx),
             Act::Login => {
                 if self.auth_url.is_some() {
                     self.open_browser();
                 } else {
                     self.dispatch(Command::Login, cx);
-                }
-            }
-            Act::Browser => self.open_browser(),
-            Act::CopyAuth => {
-                if let Some(url) = &self.auth_url {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                    self.status =
-                        "Sign-in link copied. Open it in a browser on this computer.".into();
                 }
             }
             Act::Refresh => {
@@ -1211,19 +1197,6 @@ impl Desktop {
                 }
             }
             Act::Create => self.pack_submit(cx),
-            Act::Pack(op) => self.pack_op(op, window, cx),
-            Act::Install => {
-                if let Some(hit) = self
-                    .hits
-                    .get(self.selected)
-                    .filter(|h| h.install_available)
-                    .cloned()
-                {
-                    self.install_pending = Some(hit);
-                    self.modal = Some(Modal::Install);
-                    window.focus(&self.root_focus);
-                }
-            }
             Act::ConfirmInstall => {
                 self.modal = None;
                 if let Some(hit) = self.install_pending.take() {
@@ -1716,7 +1689,7 @@ impl Desktop {
                 "Stop Minecraft", Act::StopForUpdate),
             Modal::StopGame => ("Stop Minecraft?".into(), "Unsaved progress may be lost.", "Stop Minecraft", Act::ConfirmStop),
             Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
-            Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds and Minecraft files will stay. Keep launcher settings too, unless you choose to remove them below.","Uninstall",Act::ConfirmUninstall),
+            Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds, settings and sign-in data will stay on this computer.","Uninstall",Act::ConfirmUninstall),
             Modal::Quit => ("Close the launcher?".into(), "Downloads will be cancelled. Games started by this launcher will be stopped.", "Close launcher", Act::ConfirmQuit),
         };
         let mut card = div()
@@ -1745,20 +1718,6 @@ impl Desktop {
                     .overflow_y_scroll()
                     .child(self.pack_form(cx)),
             );
-        }
-        if modal == Modal::Uninstall {
-            card = card.child(self.button(
-                "remove-user-settings",
-                if self.remove_settings {
-                    "Remove launcher settings and sign-in data · On"
-                } else {
-                    "Remove launcher settings and sign-in data · Off"
-                },
-                Act::ToggleRemoveSettings,
-                false,
-                true,
-                cx,
-            ));
         }
         if self.error {
             card = card.child(div().text_color(rgb(RED)).child(self.status.clone()));

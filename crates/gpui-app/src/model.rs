@@ -93,22 +93,6 @@ impl SettingsDraft {
         Ok(s)
     }
 }
-pub fn new_profile(values: [String; 3]) -> Result<CreateProfileRequest, String> {
-    let [name, version, ram] = values;
-    let name = name.trim();
-    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return Err("Enter a world name of 1 to 128 characters.".into());
-    }
-    if version.len() > 64 || version.chars().any(char::is_control) {
-        return Err("Enter a valid Minecraft version.".into());
-    }
-    Ok(CreateProfileRequest {
-        name: name.into(),
-        game_version: version.trim().into(),
-        loader: ModLoader::Vanilla,
-        memory_mb: memory(&ram)?,
-    })
-}
 pub fn loader(l: &ModLoader) -> &'static str {
     match l {
         ModLoader::Vanilla => "Vanilla",
@@ -258,12 +242,6 @@ mod tests {
             .unwrap();
         assert_eq!(saved.min_memory_mb, 512);
         assert_eq!(saved.java_runtime_override_path, None);
-    }
-    #[test]
-    fn new_world_accepts_latest_and_rejects_empty_name() {
-        let r = new_profile(["World".into(), "".into(), "4096".into()]).unwrap();
-        assert!(r.game_version.is_empty());
-        assert!(new_profile([" ".into(), "".into(), "4096".into()]).is_err());
     }
     #[test]
     fn external_text_removes_controls_and_bidi() {

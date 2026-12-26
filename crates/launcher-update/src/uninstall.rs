@@ -10,26 +10,42 @@ use std::{
 #[derive(Serialize, Deserialize)]
 struct Plan {
     config: PathBuf,
-    remove_settings: bool,
+    data: PathBuf,
     install: PathBuf,
     updater: PathBuf,
     pid: u32,
 }
-pub fn uninstall(config: &Path, remove_settings: bool) -> Result<()> {
+fn check_install(install: &Path, config: &Path, data: &Path) -> Result<()> {
+    let root = install.canonicalize()?;
+    for path in [config, data] {
+        ensure!(
+            !path.canonicalize()?.starts_with(&root),
+            "User data must be outside the installation"
+        );
+    }
+    #[cfg(target_os = "linux")]
+    ensure!(root.is_file(), "Expected an AppImage file");
+    #[cfg(target_os = "macos")]
+    ensure!(
+        root.extension().is_some_and(|x| x == "app") && root.join("Contents/Info.plist").is_file(),
+        "Expected an application bundle"
+    );
+    Ok(())
+}
+
+pub fn uninstall(config: &Path, data: &Path) -> Result<()> {
     use velopack::locator::{auto_locate_app_manifest, LocationContext};
     let loc = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
     #[cfg(target_os = "linux")]
     let install = loc.get_appimage_path();
     #[cfg(not(target_os = "linux"))]
     let install = loc.get_root_dir();
-    ensure!(
-        !config.starts_with(&install),
-        "User data must be outside the installation"
-    );
-    let dir = config
-        .parent()
-        .context("Config parent")?
-        .join("launcher-uninstall");
+    check_install(&install, config, data)?;
+    let parent = config.parent().context("Config parent")?;
+    #[cfg(windows)]
+    let dir = parent.join("launcher-uninstall");
+    #[cfg(not(windows))]
+    let dir = parent.join(format!("launcher-uninstall-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&dir)?;
     super::recovery::private_dir(&dir)?;
     let helper = dir.join(if cfg!(windows) {
@@ -40,7 +56,7 @@ pub fn uninstall(config: &Path, remove_settings: bool) -> Result<()> {
     fs::copy(std::env::current_exe()?, &helper)?;
     let plan = Plan {
         config: config.into(),
-        remove_settings,
+        data: data.into(),
         install,
         updater: loc.get_update_path(),
         pid: std::process::id(),
@@ -67,6 +83,7 @@ pub(crate) fn run(path: &Path) -> Result<()> {
     while super::recovery::alive(plan.pid) {
         std::thread::sleep(Duration::from_millis(250));
     }
+    check_install(&plan.install, &plan.config, &plan.data)?;
     #[cfg(windows)]
     {
         let status = crate::windowless(&mut Command::new(&plan.updater))
@@ -76,11 +93,10 @@ pub(crate) fn run(path: &Path) -> Result<()> {
     }
     #[cfg(not(windows))]
     {
-        if plan.install.is_dir() {
-            fs::remove_dir_all(&plan.install)?
-        } else {
-            fs::remove_file(&plan.install)?
-        }
+        #[cfg(target_os = "macos")]
+        fs::remove_dir_all(&plan.install)?;
+        #[cfg(not(target_os = "macos"))]
+        fs::remove_file(&plan.install)?;
         #[cfg(target_os = "linux")]
         {
             if let Some(home) = std::env::var_os("HOME") {
@@ -95,20 +111,51 @@ pub(crate) fn run(path: &Path) -> Result<()> {
             }
         }
     }
-    if plan.remove_settings && plan.config.exists() {
-        fs::remove_dir_all(&plan.config)?;
-        if let Some(parent) = plan.config.parent() {
-            // Recovery snapshots contain old settings too. Packs are never backed up here.
-            let backup = parent.join("launcher-recovery");
-            if backup.exists() {
-                fs::remove_dir_all(backup)?;
-            }
-        }
-    }
-    // Unix can unlink the running helper; Windows leaves just this credential-free helper.
+    fs::remove_file(path)?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
-        fs::remove_dir_all(dir)?;
+        let _ = fs::remove_file(dir.join("uninstall"));
+        let _ = fs::remove_dir(dir);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_install_containing_game_data() {
+        let root = tempfile::tempdir().unwrap();
+        let install = root.path().join("Launcher.app");
+        let data = install.join("profiles");
+        fs::create_dir_all(&data).unwrap();
+        assert!(check_install(&install, root.path(), &data).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn uninstall_keeps_shared_settings_and_worlds() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("user");
+        let helper = root.path().join("helper");
+        fs::create_dir_all(shared.join("profiles")).unwrap();
+        fs::create_dir(&helper).unwrap();
+        let world = shared.join("profiles/world");
+        fs::write(&world, b"save").unwrap();
+        let app = root.path().join("Launcher.AppImage");
+        fs::write(&app, b"fixture").unwrap();
+        let path = helper.join("plan.json");
+        let plan = Plan {
+            config: shared.clone(),
+            data: shared,
+            install: app.clone(),
+            updater: PathBuf::new(),
+            pid: 0,
+        };
+        fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
+        run(&path).unwrap();
+        assert!(!app.exists());
+        assert_eq!(fs::read(world).unwrap(), b"save");
+    }
 }
