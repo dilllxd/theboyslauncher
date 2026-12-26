@@ -1,25 +1,18 @@
-# Go build artifacts
+# Compiled artifacts and local tooling
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-TheBoysLauncher.exe
-
-# Test binary, built with `go test -c`
-*.test
-
-# Output of the go coverage tool, specifically when used with LiteIDE
 *.out
-
-# Go workspace file
+/.new
+/test_upload_notifications/upload_test
+*.test
 go.work
-
-# Dependency directories
-vendor/
-
-# Go module cache
-go.sum
+fyne.bin
+__pycache__/
+*.py[cod]
+.venv/
 
 # IDE files
 .vscode/
@@ -74,10 +67,6 @@ site/
 *.backup
 *.old
 
-# Temporary scripts or test files
-test-*.bat
-test-*.sh
-
 # Version info files that might be auto-generated
 versioninfo.json
 
@@ -88,7 +77,6 @@ versioninfo.json
 
 # Debug files
 debug
-debug.exe
 
 # Profile files
 *.prof
@@ -103,19 +91,12 @@ bin/
 build/
 dist/
 
-# Fyne specific
-fyne.bin
-
 # PowerShell scripts that might contain sensitive data
-*-cert.pfx
 sign-*.ps1
 
-# v4 Tauri/React/Rust rewrite artifacts
+# Rust and frontend builds
 node_modules/
 target/
-src-tauri/target/
-frontend/dist/
-frontend/node_modules/
 data/
 playwright-report/
 test-results/
