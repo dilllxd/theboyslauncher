@@ -25,6 +25,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   package:
+    if: inputs.verify_only || github.repository == 'dilllxd/theboyslauncher'
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +98,7 @@ jobs:
           if-no-files-found: error
   # Single serialized publisher prevents competing matrix jobs mutating one release.
   publish:
-    if: ${{ !inputs.verify_only }}
+    if: github.repository == 'dilllxd/theboyslauncher' && !inputs.verify_only
     needs: package
     runs-on: ubuntu-latest
     permissions:

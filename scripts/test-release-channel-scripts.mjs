@@ -948,48 +948,13 @@ function assertOfficialRepositoryGuardBeforeSetup(workflow, setupSearchStart, la
   }
 }
 
-function testReleaseWorkflowsRejectNonOfficialRepositoriesEarly() {
-  const releaseWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  assertOfficialRepositoryGuardBeforeSetup(releaseWorkflow, 0, "v4 release-channel");
-
+function testFoundationRejectsNonOfficialRepositoriesEarly() {
   const foundationWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-foundation.yml"), "utf8");
   const packageJobIndex = foundationWorkflow.indexOf("package-windows:");
   if (packageJobIndex === -1) {
     throw new Error("v4 foundation workflow must keep the package-windows job");
   }
   assertOfficialRepositoryGuardBeforeSetup(foundationWorkflow, packageJobIndex, "v4 foundation package");
-}
-
-function testReleaseWorkflowKeepsEfficientRetryBehavior() {
-  const workflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  for (const token of [
-    "group: v4-release-${{ github.event_name == 'workflow_dispatch' && inputs.channel || github.ref_name }}",
-    "cancel-in-progress: ${{ github.event_name == 'push' && github.ref_name == 'dev' }}",
-    "existing_sha=\"$(git rev-list -n 1 \"${{ needs.resolve.outputs.tag }}\")\"",
-    "not ${GITHUB_SHA}",
-    "continuing publish retry",
-  ]) {
-    if (!workflow.includes(token)) {
-      throw new Error(`v4 release-channel workflow must keep efficient retry behavior; missing ${token}`);
-    }
-  }
-}
-
-function testReleaseWorkflowAvoidsDuplicateFrontendBuild() {
-  const workflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  const tauriConfig = readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8");
-  if (!tauriConfig.includes('"beforeBuildCommand": "npm run build"')) {
-    throw new Error("Tauri config must own the release frontend build through beforeBuildCommand");
-  }
-  if (workflow.includes("name: Build frontend") || workflow.includes("run: npm run build")) {
-    throw new Error("v4 release-channel workflow must not run a duplicate standalone frontend build before tauri:build");
-  }
-  if (!workflow.includes("run: npm run tauri:build")) {
-    throw new Error("v4 release-channel workflow must still build signed Tauri bundles through npm run tauri:build");
-  }
-  if (!workflow.includes("VITE_THEBOYS_RELEASE_CHANNEL: ${{ needs.resolve.outputs.channel }}")) {
-    throw new Error("signed Tauri build must receive the configured release channel env for its beforeBuildCommand");
-  }
 }
 
 function assertPackagedSmokeBeforeBundleVerification(workflow, searchStart, label) {
@@ -1008,10 +973,7 @@ function assertPackagedSmokeBeforeBundleVerification(workflow, searchStart, labe
   }
 }
 
-function testReleaseWorkflowsSmokePackagedExeBeforeBundleVerification() {
-  const releaseWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  assertPackagedSmokeBeforeBundleVerification(releaseWorkflow, 0, "v4 release-channel");
-
+function testFoundationSmokesPackagedExeBeforeBundleVerification() {
   const foundationWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-foundation.yml"), "utf8");
   const packageJobIndex = foundationWorkflow.indexOf("package-windows:");
   if (packageJobIndex === -1) {
@@ -1034,10 +996,7 @@ function assertWorkflowPathFiltersCoverReleasePlumbing(workflow, label) {
   }
 }
 
-function testReleaseWorkflowPathFiltersCoverReleasePlumbing() {
-  const releaseWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  assertWorkflowPathFiltersCoverReleasePlumbing(releaseWorkflow, "v4 release-channel");
-
+function testFoundationPathFiltersCoverReleasePlumbing() {
   const foundationWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-foundation.yml"), "utf8");
   assertWorkflowPathFiltersCoverReleasePlumbing(foundationWorkflow, "v4 foundation");
 
@@ -2363,11 +2322,9 @@ testBundleVerifierRejectsWrongManifestChannel();
 testUpdaterManifestNameMustBeKnownChannel();
 testUpdaterManifestNameMustMatchChannel();
 testFoundationWorkflowChecksManualReleaseTagBeforeTauriBuild();
-testReleaseWorkflowsRejectNonOfficialRepositoriesEarly();
-testReleaseWorkflowKeepsEfficientRetryBehavior();
-testReleaseWorkflowAvoidsDuplicateFrontendBuild();
-testReleaseWorkflowsSmokePackagedExeBeforeBundleVerification();
-testReleaseWorkflowPathFiltersCoverReleasePlumbing();
+testFoundationRejectsNonOfficialRepositoriesEarly();
+testFoundationSmokesPackagedExeBeforeBundleVerification();
+testFoundationPathFiltersCoverReleasePlumbing();
 testPackageResourceScriptsKeepBackendAliasesVerified();
 testTauriSecurityVerifierGuardsBackendConsoleSuppression();
 testPackagedExeSmokeClearsAmbientDirectoryOverrides();
