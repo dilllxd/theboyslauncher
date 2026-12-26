@@ -806,7 +806,7 @@ impl Desktop {
                 }
                 if self.catalog_status == "Loading your store" {
                     self.catalog_status = "Refreshing catalog".into();
-                    self.dispatch(Command::Catalog(self.preferences.clone()), cx);
+                    self.dispatch(Command::Catalog, cx);
                 }
             }
         }

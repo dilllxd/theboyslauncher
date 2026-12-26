@@ -54,7 +54,7 @@ enum InstallSource {
 }
 
 pub enum Command {
-    Catalog(crate::store::Preferences),
+    Catalog,
     StoreInstall(crate::store::Pack, bool),
     StoreCheckUpdates(crate::store::Pack),
     Edit(UpdateProfileRequest, crate::ram::Policy),
@@ -233,14 +233,14 @@ impl Service {
     }
     async fn execute(&self, command: Command) -> Result<String> {
         match command {
-            Command::Catalog(preferences) => {
-                if let Some(packs) = crate::store::cached(&preferences) {
+            Command::Catalog => {
+                if let Some(packs) = crate::store::cached() {
                     self.send(Message::Catalog(
                         packs,
                         "Saved store. Checking for updates.".into(),
                     ))?;
                 }
-                let (packs, source) = crate::store::fetch(&preferences).await?;
+                let (packs, source) = crate::store::fetch().await?;
                 self.send(Message::Catalog(packs, source))?;
                 Ok("Store refreshed".into())
             }
