@@ -2131,6 +2131,20 @@ impl Desktop {
                         self.progress
                             .map(|p| div().text_color(rgb(LIME)).child(format!("{p}%"))),
                     )
+                    .when(self.auth_url.is_some(), |d| {
+                        d.child(
+                            self.button(
+                                "copy-sign-in",
+                                "Copy sign-in link",
+                                Act::CopySignInLink,
+                                false,
+                                true,
+                                cx,
+                            )
+                            .h(px(28.))
+                            .px_2(),
+                        )
+                    })
                     .when(!log_label.is_empty(), |d| {
                         d.child(
                             div()
