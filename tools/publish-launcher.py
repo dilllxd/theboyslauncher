@@ -47,8 +47,10 @@ def publish(root, repo, channel):
         # Never publish an index before every newly referenced package exists.
         files = [f for f in feed.parent.iterdir() if f.is_file() and
                  (f.suffix.lower() in {".nupkg", ".exe", ".zip", ".pkg", ".appimage", ".ps1"})]
-        for f in files:
-            gh("release", "upload", tag, f, "--repo", repo, "--clobber")
+        # gh uploads a batch concurrently and returns only once it finishes.
+        if not files:
+            raise ValueError(f"No package assets for {feed.name}")
+        gh("release", "upload", tag, *files, "--repo", repo, "--clobber")
         feed.write_text(json.dumps(combined, indent=2) + "\n")
         gh("release", "upload", tag, feed, "--repo", repo, "--clobber")
         print("Published", feed.name, "with", len(combined["Assets"]), "entries")
