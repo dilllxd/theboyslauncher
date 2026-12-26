@@ -131,13 +131,14 @@ pub struct Updater {
     operation: Arc<Mutex<()>>,
 }
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let tmp = path.with_extension("new");
-    fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-    // rename on Windows cannot replace existing destination.
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
-    fs::rename(tmp, path)?;
+    // Stage beside the destination so the old file stays readable until replacement.
+    let dir = path
+        .parent()
+        .context("Missing updater settings directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut tmp, value)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 impl Updater {
@@ -452,6 +453,36 @@ mod tests {
         assert!(validate_receipt(Channel::Stable, (Channel::Stable, asset.clone())).is_ok());
         assert!(validate_receipt(Channel::Stable, (Channel::Dev, asset)).is_err());
     }
+    #[test]
+    fn failed_channel_replace_preserves_state_and_cleans_up() {
+        let d = tempfile::tempdir().unwrap();
+        let u = Updater::new(d.path().join("config")).unwrap();
+        u.select_channel(Channel::Stable).unwrap();
+        u.state.lock().unwrap().ready = true;
+        // A directory blocks replacement even when tests run with elevated permissions.
+        let path = u.config.join("update-channel.json");
+        fs::rename(&path, u.config.join("saved-channel.json")).unwrap();
+        fs::create_dir(&path).unwrap();
+        let before = fs::read_dir(&u.config).unwrap().count();
+        assert!(u.select_channel(Channel::Dev).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&u.config).unwrap().count(), before);
+        assert_eq!(u.snapshot().channel, Channel::Stable);
+        assert!(u.snapshot().ready);
+    }
+
+    #[test]
+    fn saving_channel_does_not_overwrite_a_neighboring_file() {
+        let d = tempfile::tempdir().unwrap();
+        let u = Updater::new(d.path().join("config")).unwrap();
+        u.select_channel(Channel::Stable).unwrap();
+        let neighbor = u.config.join("update-channel.new");
+        fs::write(&neighbor, b"unrelated").unwrap();
+        u.select_channel(Channel::Dev).unwrap();
+        assert_eq!(fs::read(neighbor).unwrap(), b"unrelated");
+        assert_eq!(Channel::Stable.with_saved_choice(&u.config), Channel::Dev);
+    }
+
     #[test]
     fn switch_persists_and_invalidates_old_download() {
         let d = tempfile::tempdir().unwrap();
