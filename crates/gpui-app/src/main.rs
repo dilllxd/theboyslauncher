@@ -443,7 +443,8 @@ impl Desktop {
                 app.page = Page::Library;
                 if let Some(p) = app.profiles.get(1) {
                     let id = p.id.clone();
-                    app.preparations.insert(id.clone(), ("Ready to play".into(), Some(100), false));
+                    app.preparations
+                        .insert(id.clone(), ("Ready to play".into(), Some(100), false));
                     app.install_foreground = Some(id);
                 }
             }
@@ -454,7 +455,11 @@ impl Desktop {
                 app.profiles.clear();
                 for (id, name, loader) in [
                     ("winterpack", "WinterPack", shared::ModLoader::Forge),
-                    ("dylans-modpack", "Dylans-Modpack", shared::ModLoader::Fabric),
+                    (
+                        "dylans-modpack",
+                        "Dylans-Modpack",
+                        shared::ModLoader::Fabric,
+                    ),
                     ("ready-pack", "Ready Pack", shared::ModLoader::Fabric),
                     ("active-pack", "Active Pack", shared::ModLoader::Fabric),
                     ("error-pack", "Error Pack", shared::ModLoader::Fabric),
@@ -468,9 +473,16 @@ impl Desktop {
                     p.loader = loader;
                     app.profiles.push(p);
                 }
-                app.preparations.insert("ready-pack".into(), ("Ready to play".into(), Some(100), false));
-                app.preparations.insert("active-pack".into(), ("Downloading mods".into(), Some(42), true));
-                app.preparations.insert("error-pack".into(), ("Failed".into(), Some(10), false));
+                app.preparations.insert(
+                    "ready-pack".into(),
+                    ("Ready to play".into(), Some(100), false),
+                );
+                app.preparations.insert(
+                    "active-pack".into(),
+                    ("Downloading mods".into(), Some(42), true),
+                );
+                app.preparations
+                    .insert("error-pack".into(), ("Failed".into(), Some(10), false));
             }
             app.hits = model::sample_hits();
             if requested == "discover-modrinth" {
@@ -483,7 +495,10 @@ impl Desktop {
                     let mut profile = template.clone();
                     profile.id = "preview-external-installed".into();
                     profile.name = "Renamed external pack".into();
-                    app.discovery_origins.insert(profile.id.clone(), (hit.provider.clone(), hit.project_id.clone()));
+                    app.discovery_origins.insert(
+                        profile.id.clone(),
+                        (hit.provider.clone(), hit.project_id.clone()),
+                    );
                     app.profiles.push(profile);
                 }
             }
@@ -806,7 +821,7 @@ impl Desktop {
                 }
                 if self.catalog_status == "Loading your store" {
                     self.catalog_status = "Refreshing catalog".into();
-                    self.dispatch(Command::Catalog(self.preferences.clone()), cx);
+                    self.dispatch(Command::Catalog, cx);
                 }
             }
         }

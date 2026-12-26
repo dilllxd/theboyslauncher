@@ -47,27 +47,14 @@ impl Pack {
         self.featured || self.entry.default || self.entry.tags.iter().any(|t| t == "featured")
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     pub importer_checked: bool,
     pub modrinth: bool,
     pub curseforge: bool,
-    #[serde(default)]
     pub reduce_motion: bool,
-    #[serde(default)]
     pub season: crate::theme::Season,
-}
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            importer_checked: false,
-            modrinth: false,
-            curseforge: false,
-            reduce_motion: false,
-            season: crate::theme::Season::Auto,
-        }
-    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
@@ -203,11 +190,11 @@ fn read_cache(cache: &Path, url: &str) -> Option<Vec<Pack>> {
     Some(cache.packs)
 }
 /// Read on the background service, before awaiting a potentially slow network.
-pub fn cached(_p: &Preferences) -> Option<Vec<Pack>> {
+pub fn cached() -> Option<Vec<Pack>> {
     https_url(DEFAULT_CATALOG).ok()?;
     read_cache(&path("store-cache.json").ok()?, DEFAULT_CATALOG)
 }
-pub async fn fetch(_p: &Preferences) -> Result<(Vec<Pack>, String)> {
+pub async fn fetch() -> Result<(Vec<Pack>, String)> {
     https_url(DEFAULT_CATALOG)?;
     let cache = path("store-cache.json")?;
     let remote = async {
@@ -239,14 +226,12 @@ pub async fn fetch(_p: &Preferences) -> Result<(Vec<Pack>, String)> {
     .await;
     match remote {
         Ok(packs) => {
-            let _ = atomic_json(
-                &cache,
-                &Cache {
-                    url: DEFAULT_CATALOG.into(),
-                    packs: packs.clone(),
-                },
-            );
-            Ok((packs, "Up to date".into()))
+            let snapshot = Cache {
+                url: DEFAULT_CATALOG.into(),
+                packs,
+            };
+            let _ = atomic_json(&cache, &snapshot);
+            Ok((snapshot.packs, "Up to date".into()))
         }
         Err(_) => {
             if let Some(packs) = read_cache(&cache, DEFAULT_CATALOG) {
@@ -293,6 +278,8 @@ mod tests {
     fn older_preferences_get_one_time_import_discovery() {
         let mut p: super::Preferences = serde_json::from_str("{}").unwrap();
         assert!(!p.importer_checked);
+        assert!(!p.reduce_motion);
+        assert_eq!(p.season, crate::theme::Season::Auto);
         p.importer_checked = true;
         let saved = serde_json::to_string(&p).unwrap();
         assert!(
@@ -381,11 +368,7 @@ mod tests {
             assert!(https_url(u).is_err());
         }
     }
-}
 
-#[cfg(test)]
-mod fixed_store_tests {
-    use super::*;
     #[test]
     fn old_custom_catalog_is_ignored_and_not_saved() {
         let preferences: Preferences = serde_json::from_str(

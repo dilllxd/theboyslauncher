@@ -284,9 +284,9 @@ fn modes_conflicts_overlap_missing_pin_and_case_collisions_rejected() {
         FullImportRequest {
             name: "Collision".into(),
             source: s,
-            mode: ImportMode::Copy
+            mode: ImportMode::Copy,
         },
-        &d
+        &d,
     );
     assert_eq!(collision.is_err(), distinct_names == 2);
 }
@@ -520,9 +520,8 @@ fn discovery_runtime_pointer_ftba_and_technic_custom_registry() {
     assert!(found
         .iter()
         .any(|s| s.name == "FTB Legacy" && s.loader_version.as_deref() == Some("47.4.0")));
-    assert!(found
-        .iter()
-        .any(|s| s.name == "Custom Technic" && s.game_dir == display_path(&custom.canonicalize().unwrap())));
+    assert!(found.iter().any(|s| s.name == "Custom Technic"
+        && s.game_dir == display_path(&custom.canonicalize().unwrap())));
     let root = t.path().join("portable");
     write(
         &root,
@@ -719,7 +718,6 @@ async fn cancellation_during_archive_check_copy_and_extract_leaves_source_retrya
         );
     }
 }
-
 
 #[cfg(unix)]
 #[test]

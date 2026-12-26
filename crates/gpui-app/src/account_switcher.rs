@@ -120,7 +120,10 @@ fn attempted() -> &'static Mutex<HashSet<Uuid>> {
 
 fn needs_fetch(cache_dir: &Path, uuid: Uuid) -> bool {
     match std::fs::metadata(head_path(cache_dir, uuid)).and_then(|m| m.modified()) {
-        Ok(t) => t.elapsed().map(|e| e.as_secs() > HEAD_STALE_SECS).unwrap_or(false),
+        Ok(t) => t
+            .elapsed()
+            .map(|e| e.as_secs() > HEAD_STALE_SECS)
+            .unwrap_or(false),
         Err(_) => true,
     }
 }
@@ -130,25 +133,39 @@ pub async fn fetch_heads(cache_dir: &Path, list: &[StoredMinecraftAccountSummary
     let todo: Vec<_> = list
         .iter()
         .filter(|a| needs_fetch(cache_dir, a.uuid))
-        .filter(|a| attempted().lock().map(|mut s| s.insert(a.uuid)).unwrap_or(false))
+        .filter(|a| {
+            attempted()
+                .lock()
+                .map(|mut s| s.insert(a.uuid))
+                .unwrap_or(false)
+        })
         .collect();
     if todo.is_empty() {
         return false;
     }
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(8)).build() else {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+    else {
         return false;
     };
     let _ = std::fs::create_dir_all(head_dir(cache_dir));
     let mut changed = false;
     for a in todo {
         for url in head_urls(a.uuid, &a.username) {
-            let Ok(response) = client.get(&url).send().await else { continue };
+            let Ok(response) = client.get(&url).send().await else {
+                continue;
+            };
             if !response.status().is_success()
-                || response.content_length().is_some_and(|n| n as usize > HEAD_MAX_BYTES)
+                || response
+                    .content_length()
+                    .is_some_and(|n| n as usize > HEAD_MAX_BYTES)
             {
                 continue;
             }
-            let Ok(bytes) = response.bytes().await else { continue };
+            let Ok(bytes) = response.bytes().await else {
+                continue;
+            };
             if decode_head(&bytes).is_none() {
                 continue;
             }
@@ -164,11 +181,18 @@ pub async fn fetch_heads(cache_dir: &Path, list: &[StoredMinecraftAccountSummary
 }
 
 fn initials(name: &str) -> String {
-    name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into())
 }
 
 fn head(account: &AccountView, size: f32) -> Div {
-    let frame = div().size(px(size)).flex_shrink_0().overflow_hidden().rounded_sm();
+    let frame = div()
+        .size(px(size))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .rounded_sm();
     match &account.head {
         Some(pixels) => {
             let mut col = frame.flex().flex_col();
@@ -203,7 +227,12 @@ impl Desktop {
             Op::Switch(id) => {
                 self.switcher.open = false;
                 self.switcher.confirm = None;
-                if !self.switcher.accounts.iter().any(|a| a.id == id && a.active) {
+                if !self
+                    .switcher
+                    .accounts
+                    .iter()
+                    .any(|a| a.id == id && a.active)
+                {
                     self.dispatch(Command::AccountSwitch(id), cx);
                 }
             }
@@ -288,16 +317,25 @@ impl Desktop {
                     .min_w_0()
                     .flex_1()
                     .child(div().text_sm().truncate().child(name))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(if self.preview {
-                        "Design preview"
-                    } else if signed_out {
-                        "Click to sign in"
-                    } else {
-                        "Switch account"
-                    })),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(if self.preview {
+                                "Design preview"
+                            } else if signed_out {
+                                "Click to sign in"
+                            } else {
+                                "Switch account"
+                            }),
+                    ),
             )
             .when(!signed_out, |d| {
-                d.child(div().text_xs().text_color(rgb(MUTED)).child(if open { "▾" } else { "▴" }))
+                d.child(div().text_xs().text_color(rgb(MUTED)).child(if open {
+                    "▾"
+                } else {
+                    "▴"
+                }))
             });
         let mut wrap = div().relative().child(footer);
         if open && !signed_out {
@@ -321,13 +359,30 @@ impl Desktop {
                         .flex_col()
                         .gap_2()
                         .child(div().text_sm().child(format!("Remove {}?", a.name)))
-                        .child(div().text_xs().text_color(rgb(MUTED)).child("You can add it back by signing in again."))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("You can add it back by signing in again."),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(self.account_chip(format!("rm-yes-{i}"), "Remove", Op::ConfirmRemove, true, cx))
-                                .child(self.account_chip(format!("rm-no-{i}"), "Keep", Op::CancelRemove, false, cx)),
+                                .child(self.account_chip(
+                                    format!("rm-yes-{i}"),
+                                    "Remove",
+                                    Op::ConfirmRemove,
+                                    true,
+                                    cx,
+                                ))
+                                .child(self.account_chip(
+                                    format!("rm-no-{i}"),
+                                    "Keep",
+                                    Op::CancelRemove,
+                                    false,
+                                    cx,
+                                )),
                         ),
                 );
                 continue;
@@ -357,8 +412,17 @@ impl Desktop {
                                 app.account_op(Op::Switch(id.clone()), window, cx)
                             }))
                             .child(head(a, 28.))
-                            .child(div().flex_1().min_w_0().text_sm().truncate().child(a.name.clone()))
-                            .when(a.active, |d| d.child(div().text_sm().text_color(rgb(LIME)).child("✓"))),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .truncate()
+                                    .child(a.name.clone()),
+                            )
+                            .when(a.active, |d| {
+                                d.child(div().text_sm().text_color(rgb(LIME)).child("✓"))
+                            }),
                     )
                     .child(
                         div()
@@ -382,30 +446,36 @@ impl Desktop {
                     ),
             );
         }
-        list = list.child(self.account_chip("acct-add", "+ Add Microsoft account", Op::Add, false, cx).w_full());
-        div().child(deferred(
-            anchored()
-                .anchor(Corner::BottomLeft)
-                .offset(point(px(8.), px(-8.)))
-                .snap_to_window_with_margin(px(12.))
-                .child(
-                    div()
-                        .w(px(192.))
-                        .occlude()
-                        .bg(rgb(PANEL))
-                        .border_1()
-                        .border_color(rgb(EDGE))
-                        .rounded_lg()
-                        .shadow_lg()
-                        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                            app.switcher.open = false;
-                            app.switcher.confirm = None;
-                            app.switcher.closed_at = Some(std::time::Instant::now());
-                            cx.notify();
-                        }))
-                        .child(list),
-                )
-        ).with_priority(10))
+        list = list.child(
+            self.account_chip("acct-add", "+ Add Microsoft account", Op::Add, false, cx)
+                .w_full(),
+        );
+        div().child(
+            deferred(
+                anchored()
+                    .anchor(Corner::BottomLeft)
+                    .offset(point(px(8.), px(-8.)))
+                    .snap_to_window_with_margin(px(12.))
+                    .child(
+                        div()
+                            .w(px(192.))
+                            .occlude()
+                            .bg(rgb(PANEL))
+                            .border_1()
+                            .border_color(rgb(EDGE))
+                            .rounded_lg()
+                            .shadow_lg()
+                            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                                app.switcher.open = false;
+                                app.switcher.confirm = None;
+                                app.switcher.closed_at = Some(std::time::Instant::now());
+                                cx.notify();
+                            }))
+                            .child(list),
+                    ),
+            )
+            .with_priority(10),
+        )
     }
 
     fn account_chip(
@@ -446,7 +516,8 @@ mod tests {
     fn png(size: u32, color: [u8; 4]) -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(size, size, image::Rgba(color));
         let mut out = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
         out
     }
 
@@ -465,8 +536,14 @@ mod tests {
 
     #[test]
     fn decodes_valid_heads_and_rejects_bad_ones() {
-        assert_eq!(decode_head(&png(64, [10, 20, 30, 255])).unwrap()[0], 0x0a141e);
-        assert_eq!(decode_head(&png(64, [1, 2, 3, 0])).unwrap()[0], theme::PANEL);
+        assert_eq!(
+            decode_head(&png(64, [10, 20, 30, 255])).unwrap()[0],
+            0x0a141e
+        );
+        assert_eq!(
+            decode_head(&png(64, [1, 2, 3, 0])).unwrap()[0],
+            theme::PANEL
+        );
         assert!(decode_head(b"<html>not a png</html>").is_none());
         assert!(decode_head(&png(4, [0, 0, 0, 255])).is_none());
         assert!(decode_head(&vec![0x89; HEAD_MAX_BYTES + 1]).is_none());

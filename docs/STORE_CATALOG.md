@@ -1,6 +1,6 @@
-TheBoys Store catalog
+# TheBoysStore
 
-The desktop app reads https://modpacks.dylan.lol/modpacks.json by default. Host the existing JSON and packwiz files on any HTTPS static host. Settings can change the catalog URL. A validated, URL-specific cache is used offline, then the bundled WinterPack listing. Offline browsing does not bundle Minecraft or mod files. The actual hosted catalog currently contains one pack; the app does not invent additional store listings.
+The desktop app reads https://modpacks.dylan.lol/modpacks.json. Older preferences with a custom catalog URL are ignored. If the network request fails, the app tries the saved catalog and then the bundled WinterPack listing. Browsing offline still requires a download before a new pack can be installed.
 
 The catalog is an array, or an object wrapping the array in `modpacks` or `packs`. Each item needs a unique `id` (ASCII letters, digits, hyphens and underscores), `instanceName`, and HTTPS `packUrl` pointing at packwiz's pack.toml. Existing optional fields remain compatible. These include `displayName`, `description`, `author`, `tags`, `category`, `default`, `lastUpdated`, `changelog`, `minRam` and `recommendedRam`. RAM values are MiB. If a catalog value is absent, an installed pack.toml may provide minRam and recommendedRam either at top level or under [options.theboys]. Catalog values take priority; invalid hints are ignored and manifest reads are capped at 64 KiB. Minecraft, loader and exact loader version come from pack.toml, not editable profile fields.
 
@@ -44,4 +44,4 @@ After installation or a pack update, optional mods from client packwiz metadata 
 
 Pack settings autosave valid changes after a short debounce. Done waits for saving; invalid drafts remain visible with an error. Minecraft and loader are locked to pack metadata. Advanced contains Java overrides and launch arguments. Danger zone contains base-game repair and confirmed deletion. Removed unmanaged mods are kept in .removed-mods, recoverable.
 
-Only install packs you trust. Mods execute code outside a sandbox. External Modrinth and CurseForge tabs are opt-in and off by default; CurseForge requires CURSEFORGE_API_KEY. Catalog URLs and download URLs must use HTTPS. The catalog is bounded to 2 MiB and 1,000 entries, rejects duplicate or unsafe IDs, and uses a limited HTTPS-only redirect policy.
+Only install packs you trust. Mods execute code outside a sandbox. External Modrinth and CurseForge tabs are opt-in and off by default; CurseForge uses `THEBOYS_CURSEFORGE_API_KEY`. Catalog URLs and download URLs must use HTTPS. The catalog is bounded to 2 MiB and 1,000 entries, rejects duplicate or unsafe IDs, and uses a limited HTTPS-only redirect policy.

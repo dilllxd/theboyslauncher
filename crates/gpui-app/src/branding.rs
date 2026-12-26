@@ -136,7 +136,10 @@ mod tests {
             (include_bytes!("../assets/logo/tbl-16.png").as_slice(), 16),
             (include_bytes!("../assets/logo/tbl-48.png").as_slice(), 48),
             (include_bytes!("../assets/logo/tbl-64.png").as_slice(), 64),
-            (include_bytes!("../assets/logo/tbl-1024.png").as_slice(), 1024),
+            (
+                include_bytes!("../assets/logo/tbl-1024.png").as_slice(),
+                1024,
+            ),
         ] {
             let image = image::load_from_memory(bytes).unwrap();
             assert_eq!((image.width(), image.height()), (size, size));

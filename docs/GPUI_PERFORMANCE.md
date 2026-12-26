@@ -1,4 +1,6 @@
-This pass preserves the Stone design and all existing features. The comparison baseline is the UI worker's 97ca73e tree, imported locally as 39b0e77. Only performance commits after 39b0e77 belong in a later cherry-pick. Neither of the other agents' active worktrees was changed. Nothing was pushed.
+# Stone desktop performance
+
+The comparison baseline is commit `39b0e77`.
 
 The before/after measurements are in [GPUI_PERFORMANCE.csv](GPUI_PERFORMANCE.csv). Raw samples and reproducible measurement scripts accompany this report. Each launch statistic is a median of five fresh processes per cache mode. Each particle statistic is a median of five fresh Home previews. Startup is measured at the existing GPUI next-frame callback, not by an external presentation probe. Shader-cache-cold means a fresh Mesa shader directory and advisory executable cache eviction, not a cold operating system. The isolated Xvfb windows are 1280 by 800 with Openbox and lavapipe software Vulkan. RSS and CPU include the software renderer in the app process, but not Xvfb, Openbox or xdotool. CPU percentages use one core as 100 percent, so rendering can exceed that number. Other agents and separate experiments could run concurrently. Small timing, RSS and CPU differences should not be treated as established causal improvements. The two-millisecond differences in median startup are smaller than the observed launch variation and are not claimed as improvements. These are not hardware GPU, Windows, macOS or Wayland results.
 

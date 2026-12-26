@@ -1,14 +1,6 @@
-The final import module has 15 passing fixture and security tests. No real installed launcher or graphical migration was exercised. No Minecraft instance imported here was launched.
+# Importer coverage
 
-The current full core run has 342 passing, 16 failing and 23 ignored tests. The exact pre-import lib.rs from 8c74ae1^ compiled against the same workspace dependencies has 327 passing, the same 16 failing and 23 ignored tests. Both full logs are preserved alongside this file. The baseline source was temporarily substituted only in the isolated fireboy-build checkout at /home/kit/tbl-import-core, then restored before the final import-only tests and normal clippy run.
-
-Normal clippy exits successfully with 24 pre-existing diagnostics in lib.rs. Strict clippy fails for both baseline and current with the same diagnostic classes and counts. There are five unnecessary_sort_by, four redundant_closure, three too_many_arguments, three needless_borrow, two type_complexity, and one each collapsible_if, get_first, double_ended_iterator_last, chunks_exact_to_as_chunks, manual_inspect, collapsible_match and unnecessary_lazy_evaluations. No new suppression was added.
-
-All commands ran from /home/kit/tbl-import-core on fireboy-build with CARGO_TARGET_DIR=/home/kit/theboyslauncher-gpui/target CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=1.
-
-The complete test command was `cargo test -p launcher-core`. The focused command was `cargo test -p launcher-core imports::`. Strict checking used `cargo clippy -p launcher-core --all-targets -- -D warnings`. Normal checking omitted `-- -D warnings`.
-
-Three independent baseline assertions assume Windows path behavior on Linux. Their tests are download_plan_includes_client_asset_index_and_libraries, launch_plan_can_use_minecraft_version_json_arguments_and_main_class and modloader_classpath_deduplicates_vanilla_library_entries. Thirteen additional tests fail from poisoned test locks. The exact failure names and assertion messages are in both full test logs.
+See the [format matrix](support.csv) for supported metadata and known gaps. Run the fixtures with `cargo test --locked -p launcher-core --lib imports:: -- --test-threads=1`.
 
 Discovery supports HOME, USERPROFILE, APPDATA, LOCALAPPDATA, XDG_DATA_HOME, XDG_CONFIG_HOME and THESEUS_CONFIG_DIR, common Windows/macOS/Linux roots and selected Flatpak roots. Carbon runtime_path_override and Technic installedPacks custom locations are covered by fixtures. Portable locations can be manually selected. Arbitrary unknown custom launcher roots are not promised to autodetect.
 
