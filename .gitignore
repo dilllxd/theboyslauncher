@@ -6,10 +6,6 @@
 *.dylib
 *.out
 /.new
-/test_upload_notifications/upload_test
-*.test
-go.work
-fyne.bin
 __pycache__/
 *.py[cod]
 .venv/
