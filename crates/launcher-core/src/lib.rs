@@ -522,18 +522,41 @@ fn microsoft_token_exchange_form(plan: &MicrosoftTokenExchangePlan) -> Vec<(Stri
         .collect()
 }
 
+#[derive(Debug)]
+struct MicrosoftTokenExchangeError {
+    code: String,
+    description: Option<String>,
+}
+
+impl std::fmt::Display for MicrosoftTokenExchangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Microsoft token exchange failed: {}", self.code)?;
+        if let Some(description) = &self.description {
+            write!(f, ": {description}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for MicrosoftTokenExchangeError {}
+
+/// Only a rejected grant requires interactive authentication. Network failures,
+/// service outages and later Xbox/XSTS failures leave the saved account intact.
+pub fn microsoft_refresh_requires_sign_in(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<MicrosoftTokenExchangeError>()
+        .is_some_and(|error| error.code == "invalid_grant")
+}
+
 fn parse_microsoft_token_response(status: u16, body: &str) -> Result<MicrosoftOAuthTokens> {
     if !(200..300).contains(&status) {
         let error = serde_json::from_str::<MicrosoftOAuthErrorResponse>(body).ok();
         if let Some(error) = error {
-            if let Some(description) = error.error_description.filter(|value| !value.is_empty()) {
-                return Err(anyhow!(
-                    "Microsoft token exchange failed: {}: {}",
-                    error.error,
-                    description
-                ));
+            return Err(MicrosoftTokenExchangeError {
+                code: error.error,
+                description: error.error_description.filter(|value| !value.is_empty()),
             }
-            return Err(anyhow!("Microsoft token exchange failed: {}", error.error));
+            .into());
         }
         return Err(anyhow!(
             "Microsoft token exchange failed with HTTP status {status}"
@@ -589,7 +612,7 @@ pub async fn refresh_microsoft_oauth_tokens(
 fn microsoft_refresh_token_form(
     client_id: &str,
     refresh_token: &str,
-    scopes: Option<&str>,
+    _granted_scopes: Option<&str>,
 ) -> Result<Vec<(String, String)>> {
     let client_id = client_id.trim();
     let refresh_token = refresh_token.trim();
@@ -612,36 +635,15 @@ fn microsoft_refresh_token_form(
         "Microsoft refresh token cannot contain whitespace"
     );
 
-    let mut form = vec![
+    // The response contains granted scopes, not the original authorization
+    // request. Microsoft can omit offline_access (or change casing) here.
+    // Omitting scope refreshes the original grant without requesting new rights.
+    Ok(vec![
         ("client_id".to_owned(), client_id.to_owned()),
         ("grant_type".to_owned(), "refresh_token".to_owned()),
         ("refresh_token".to_owned(), refresh_token.to_owned()),
         ("redirect_uri".to_owned(), MICROSOFT_REDIRECT_URI.to_owned()),
-    ];
-    if let Some(scope) = scopes.map(str::trim).filter(|scope| !scope.is_empty()) {
-        let scope = canonical_microsoft_auth_scope_text(scope)?;
-        form.push(("scope".to_owned(), scope));
-    }
-    Ok(form)
-}
-
-fn canonical_microsoft_auth_scope_text(scope: &str) -> Result<String> {
-    let requested = scope.split_whitespace().collect::<Vec<_>>();
-    ensure!(!requested.is_empty(), "Microsoft OAuth scopes are required");
-    let requested_set = requested.iter().copied().collect::<BTreeSet<_>>();
-    ensure!(
-        requested.len() == requested_set.len(),
-        "Microsoft OAuth scopes contain duplicates"
-    );
-    let supported = MICROSOFT_AUTH_SCOPES
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>();
-    ensure!(
-        requested_set == supported,
-        "Microsoft OAuth scopes are not supported"
-    );
-    Ok(MICROSOFT_AUTH_SCOPES.join(" "))
+    ])
 }
 
 #[derive(Debug, Deserialize)]
@@ -744,11 +746,21 @@ pub async fn fetch_minecraft_profile(token: &MinecraftServicesToken) -> Result<M
 pub async fn authenticate_minecraft_session(
     tokens: &MicrosoftOAuthTokens,
 ) -> Result<StoredMinecraftSession> {
-    let xbox_token = authenticate_with_xbox_live(tokens).await?;
-    let xsts_token = authorize_xsts_for_minecraft(&xbox_token).await?;
-    let minecraft_token = login_minecraft_with_xbox(&xsts_token).await?;
-    let entitlements = fetch_minecraft_entitlements(&minecraft_token).await?;
-    let profile = fetch_minecraft_profile(&minecraft_token).await?;
+    let xbox_token = authenticate_with_xbox_live(tokens)
+        .await
+        .context("Xbox Live authentication")?;
+    let xsts_token = authorize_xsts_for_minecraft(&xbox_token)
+        .await
+        .context("Xbox XSTS authorization")?;
+    let minecraft_token = login_minecraft_with_xbox(&xsts_token)
+        .await
+        .context("Minecraft token exchange")?;
+    let entitlements = fetch_minecraft_entitlements(&minecraft_token)
+        .await
+        .context("Minecraft entitlements")?;
+    let profile = fetch_minecraft_profile(&minecraft_token)
+        .await
+        .context("Minecraft profile")?;
     build_stored_minecraft_session_from_auth(
         &minecraft_token,
         &entitlements,
@@ -787,18 +799,47 @@ pub async fn refresh_saved_minecraft_session() -> Result<StoredMinecraftSession>
         &refresh_token,
         stored.microsoft_scopes.as_deref(),
     )
-    .await?;
-    let mut refreshed = stored_session_with_microsoft_refresh_metadata(
-        authenticate_minecraft_session(&tokens).await?,
-        &tokens,
+    .await
+    .context("Microsoft OAuth refresh")?;
+    finish_minecraft_session_refresh(
+        stored,
+        tokens,
+        |tokens| async move { authenticate_minecraft_session(&tokens).await },
+        save_minecraft_session,
+    )
+    .await
+}
+
+async fn finish_minecraft_session_refresh<F, Fut, S>(
+    stored: StoredMinecraftSession,
+    tokens: MicrosoftOAuthTokens,
+    authenticate: F,
+    mut save: S,
+) -> Result<StoredMinecraftSession>
+where
+    F: FnOnce(MicrosoftOAuthTokens) -> Fut,
+    Fut: std::future::Future<Output = Result<StoredMinecraftSession>>,
+    S: FnMut(StoredMinecraftSession) -> Result<StoredMinecraftSession>,
+{
+    // Persist rotated Microsoft credentials before calling Xbox/XSTS/Minecraft.
+    // A temporary failure there must not strand the next refresh on the old token.
+    let mut checkpoint = stored_session_with_microsoft_refresh_metadata(stored.clone(), &tokens);
+    checkpoint.account_id = Some(stored_session_account_id(&stored));
+    let checkpoint = save(checkpoint).context("saving rotated Microsoft credentials")?;
+    let mut refreshed = authenticate(tokens)
+        .await
+        .context("refreshing Xbox/Minecraft session")?;
+    ensure!(
+        refreshed.session.uuid == stored.session.uuid,
+        "refreshed Minecraft profile does not match the saved account"
     );
-    if refreshed.microsoft_user_id.is_none() {
-        refreshed.microsoft_user_id = stored.microsoft_user_id;
-    }
-    if refreshed.microsoft_scopes.is_none() {
-        refreshed.microsoft_scopes = stored.microsoft_scopes;
-    }
-    save_minecraft_session(refreshed)
+    refreshed.microsoft_refresh_token = checkpoint.microsoft_refresh_token;
+    refreshed.microsoft_client_id = checkpoint.microsoft_client_id;
+    refreshed.microsoft_user_id = checkpoint.microsoft_user_id;
+    refreshed.microsoft_scopes = checkpoint.microsoft_scopes;
+    // Keep the stable per-account key even if the token response omits/changes it.
+    refreshed.account_id = checkpoint.account_id;
+    save(refreshed)
 }
 
 fn build_stored_minecraft_session_from_auth(
@@ -26346,29 +26387,233 @@ version = "safeVersion"
         assert!(form
             .iter()
             .any(|(key, value)| key == "refresh_token" && value == "refresh-token-123"));
-        assert!(form
-            .iter()
-            .any(|(key, value)| { key == "scope" && value == "XboxLive.signin offline_access" }));
+        assert!(!form.iter().any(|(key, _)| key == "scope"));
     }
 
     #[test]
-    fn microsoft_refresh_token_form_rejects_unsupported_scopes() {
-        for (scope, expected_message) in [
-            ("XboxLive.signin offline_access profile", "not supported"),
-            (
-                "XboxLive.signin XboxLive.signin offline_access",
-                "duplicates",
-            ),
-            ("XboxLive.signin", "not supported"),
+    fn microsoft_refresh_token_form_accepts_granted_scope_variants() {
+        for scope in [
+            None,
+            Some(""),
+            Some("XboxLive.signin"),
+            Some("XboxLive.signin offline_access"),
+            Some("xboxlive.signin"),
+            Some("XboxLive.signin XboxLive.offline_access"),
+            Some("unexpected response scope"),
         ] {
-            assert!(
-                microsoft_refresh_token_form("client-123", "refresh-token-123", Some(scope))
-                    .expect_err("unsupported refresh scopes should be rejected")
-                    .to_string()
-                    .contains(expected_message),
-                "scope {scope} should fail with {expected_message}",
-            );
+            let form = microsoft_refresh_token_form("client-123", "refresh-token-123", scope)
+                .expect("granted response scopes must not prevent refresh");
+            assert!(!form.iter().any(|(key, _)| key == "scope"));
         }
+    }
+
+    fn refresh_test_session() -> StoredMinecraftSession {
+        StoredMinecraftSession {
+            session: MinecraftSession {
+                username: "Builder".into(),
+                uuid: Uuid::parse_str("12345678-1234-5678-9234-567812345678").unwrap(),
+                access_token: "old-minecraft-token".into(),
+            },
+            account_id: Some("stable-account".into()),
+            expires_at_unix_seconds: Some(2_000),
+            microsoft_refresh_token: Some("old-refresh".into()),
+            microsoft_client_id: Some("client-123".into()),
+            microsoft_user_id: Some("ms-user".into()),
+            microsoft_scopes: Some("XboxLive.signin XboxLive.offline_access".into()),
+            stored_at_unix_seconds: 1_000,
+        }
+    }
+
+    fn refresh_test_tokens() -> MicrosoftOAuthTokens {
+        MicrosoftOAuthTokens {
+            token_type: "bearer".into(),
+            expires_in: 3600,
+            scope: Some("XboxLive.signin".into()),
+            access_token: "new-ms-token".into(),
+            refresh_token: Some("rotated-refresh".into()),
+            client_id: Some("client-123".into()),
+            user_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn minecraft_refresh_checkpoints_rotation_before_xsts_failure_and_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let sp = root.path().join("session.json");
+        let ap = root.path().join("accounts.json");
+        let original = refresh_test_session();
+        save_minecraft_session_to_paths(&sp, &ap, original.clone()).unwrap();
+        let result = finish_minecraft_session_refresh(
+            original.clone(),
+            refresh_test_tokens(),
+            |_| async { Err(anyhow!("XSTS unavailable: HTTP 503")) },
+            |session| save_minecraft_session_to_paths(&sp, &ap, session),
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(!microsoft_refresh_requires_sign_in(&error));
+        assert!(format!("{error:#}").contains("XSTS unavailable"));
+        let checkpoint = load_active_minecraft_session_from_paths(&sp, &ap)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            checkpoint.microsoft_refresh_token.as_deref(),
+            Some("rotated-refresh")
+        );
+        assert_eq!(
+            checkpoint.session.access_token,
+            original.session.access_token
+        );
+        assert_eq!(
+            checkpoint.expires_at_unix_seconds,
+            original.expires_at_unix_seconds
+        );
+        assert_eq!(
+            load_minecraft_session_from_path(&sp).unwrap(),
+            Some(checkpoint.clone())
+        );
+
+        let mut other = original;
+        other.account_id = Some("other-account".into());
+        other.session.uuid = Uuid::new_v4();
+        other.session.username = "Other".into();
+        save_minecraft_session_to_paths(&sp, &ap, other).unwrap();
+        let selected = select_minecraft_account_at_paths(&sp, &ap, "stable-account").unwrap();
+        assert_eq!(selected, checkpoint);
+        assert_eq!(
+            load_minecraft_session_from_path(&sp).unwrap(),
+            Some(checkpoint)
+        );
+    }
+
+    #[tokio::test]
+    async fn minecraft_refresh_success_updates_both_stores_and_keeps_stable_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let sp = root.path().join("session.json");
+        let ap = root.path().join("accounts.json");
+        let original = refresh_test_session();
+        save_minecraft_session_to_paths(&sp, &ap, original.clone()).unwrap();
+        let mut renewed = original.clone();
+        renewed.session.access_token = "new-minecraft-token".into();
+        renewed.expires_at_unix_seconds = Some(99_000);
+        renewed.account_id = None;
+        renewed.microsoft_refresh_token = None;
+        let saved = finish_minecraft_session_refresh(
+            original,
+            refresh_test_tokens(),
+            |_| async { Ok(renewed) },
+            |session| save_minecraft_session_to_paths(&sp, &ap, session),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.session.access_token, "new-minecraft-token");
+        assert_eq!(
+            saved.microsoft_refresh_token.as_deref(),
+            Some("rotated-refresh")
+        );
+        assert_eq!(saved.microsoft_user_id.as_deref(), Some("ms-user"));
+        assert_eq!(saved.account_id.as_deref(), Some("stable-account"));
+        assert_eq!(
+            load_minecraft_session_from_path(&sp).unwrap(),
+            Some(saved.clone())
+        );
+        assert_eq!(
+            load_active_minecraft_session_from_paths(&sp, &ap).unwrap(),
+            Some(saved)
+        );
+        assert_eq!(
+            list_minecraft_accounts_from_paths(&sp, &ap).unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn minecraft_refresh_keeps_legacy_account_key_when_microsoft_user_id_appears() {
+        let root = tempfile::tempdir().unwrap();
+        let sp = root.path().join("session.json");
+        let ap = root.path().join("accounts.json");
+        let mut original = refresh_test_session();
+        original.account_id = None;
+        original.microsoft_user_id = None;
+        save_minecraft_session_to_paths(&sp, &ap, original.clone()).unwrap();
+        let old_key = stored_session_account_id(&original);
+        let mut tokens = refresh_test_tokens();
+        tokens.user_id = Some("newly-reported-ms-user".into());
+        let renewed = original.clone();
+        let saved = finish_minecraft_session_refresh(
+            original,
+            tokens,
+            |_| async { Ok(renewed) },
+            |session| save_minecraft_session_to_paths(&sp, &ap, session),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored_session_account_id(&saved), old_key);
+        let accounts = list_minecraft_accounts_from_paths(&sp, &ap).unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].account_id, old_key);
+        assert!(accounts[0].active);
+    }
+
+    #[tokio::test]
+    async fn minecraft_refresh_does_not_call_xbox_if_rotated_credentials_cannot_save() {
+        let result = finish_minecraft_session_refresh(
+            refresh_test_session(),
+            refresh_test_tokens(),
+            |_| async { panic!("must save rotated credentials before Xbox") },
+            |_| Err(anyhow!("disk full")),
+        )
+        .await;
+        assert!(format!("{:#}", result.unwrap_err()).contains("disk full"));
+    }
+
+    #[tokio::test]
+    async fn minecraft_refresh_rejects_profile_change_but_keeps_rotated_credentials() {
+        let mut writes = Vec::new();
+        let mut wrong = refresh_test_session();
+        wrong.session.uuid = Uuid::new_v4();
+        let result = finish_minecraft_session_refresh(
+            refresh_test_session(),
+            refresh_test_tokens(),
+            |_| async { Ok(wrong) },
+            |session| {
+                writes.push(session.clone());
+                Ok(session)
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("does not match"));
+        assert_eq!(writes.len(), 1);
+        assert_eq!(
+            writes[0].microsoft_refresh_token.as_deref(),
+            Some("rotated-refresh")
+        );
+    }
+
+    #[test]
+    fn microsoft_refresh_only_rejected_grants_require_sign_in() {
+        for (status, code, expected) in [
+            (400, "invalid_grant", true),
+            (400, "invalid_scope", false),
+            (400, "invalid_client", false),
+            (429, "slow_down", false),
+            (503, "temporarily_unavailable", false),
+        ] {
+            let error = parse_microsoft_token_response(
+                status,
+                &serde_json::json!({"error": code, "error_description": "details"}).to_string(),
+            )
+            .unwrap_err()
+            .context("refreshing saved session");
+            assert_eq!(microsoft_refresh_requires_sign_in(&error), expected);
+            assert!(format!("{error:#}").contains(code));
+        }
+        assert!(!microsoft_refresh_requires_sign_in(&anyhow!(
+            "Xbox failed: invalid_grant"
+        )));
+        assert!(!microsoft_refresh_requires_sign_in(&anyhow!(
+            "network timed out"
+        )));
     }
 
     #[tokio::test]

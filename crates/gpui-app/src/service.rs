@@ -145,6 +145,7 @@ pub struct Service {
     cancellation: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
     preparation_io: Arc<tokio::sync::Mutex<()>>,
     launch_lock: Arc<tokio::sync::Mutex<()>>,
+    account_lock: Arc<tokio::sync::Mutex<()>>,
     install_sources: Arc<std::sync::Mutex<std::collections::HashMap<String, InstallSource>>>,
     progress_profile: Option<String>,
     progress_state: Arc<std::sync::Mutex<PreparationProgress>>,
@@ -169,6 +170,7 @@ impl Service {
             cancellation: Default::default(),
             preparation_io: Arc::new(tokio::sync::Mutex::new(())),
             launch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            account_lock: Arc::new(tokio::sync::Mutex::new(())),
             install_sources: Default::default(),
             progress_profile: None,
             progress_state: Default::default(),
@@ -428,6 +430,11 @@ impl Service {
                 ))
             }
             Command::Refresh => {
+                // Publish local data first. Startup refresh must not block the
+                // first frame or turn a temporary outage into a signed-out UI.
+                self.snapshot()?;
+                let _account = self.account_lock.lock().await;
+                let _ = self.current_minecraft_session().await;
                 self.snapshot()?;
                 Ok("Library refreshed".into())
             }
@@ -481,17 +488,20 @@ impl Service {
                 Ok("Installing pack".into())
             }
             Command::Login => {
+                let _account = self.account_lock.lock().await;
                 self.login().await?;
                 self.snapshot()?;
                 Ok("Microsoft account connected".into())
             }
             Command::AccountSwitch(id) => {
-                // Also rewrites the legacy session file every launch path reads.
+                let _account = self.account_lock.lock().await;
                 let session = core::select_minecraft_account(&id)?;
+                let _ = self.current_minecraft_session().await;
                 self.snapshot()?;
                 Ok(format!("Switched to {}", session.session.username))
             }
             Command::AccountRemove(id) => {
+                let _account = self.account_lock.lock().await;
                 core::remove_minecraft_account(&id)?;
                 self.snapshot()?;
                 Ok("Account removed".into())
@@ -933,6 +943,52 @@ impl Service {
         self.snapshot()?;
         Ok(())
     }
+    // Caller holds account_lock across load, refresh and save, including account
+    // switching/removal. Never refresh a snapshot over a newly selected account.
+    async fn current_minecraft_session(&self) -> Result<Option<StoredMinecraftSession>> {
+        let saved = core::load_minecraft_session()?;
+        let Some(session) = &saved else {
+            return Ok(None);
+        };
+        if !session_needs_refresh(session.expires_at_unix_seconds, now()) {
+            return Ok(saved);
+        }
+        match core::refresh_saved_minecraft_session().await {
+            Ok(session) => Ok(Some(session)),
+            Err(error) => {
+                self.log_session_refresh_error(&error, session);
+                bail!("{}", session_refresh_error_text(&error));
+            }
+        }
+    }
+
+    fn log_session_refresh_error(&self, error: &anyhow::Error, prior: &StoredMinecraftSession) {
+        // Keep the actual failing stage and error, but never credentials. The
+        // latest saved copy can contain a rotated token after a downstream error.
+        let current = core::load_minecraft_session().ok().flatten();
+        let detail = session_refresh_log_detail(error, prior, current.as_ref());
+        if let Ok(dirs) = core::prepare_launcher_directories() {
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            if let Ok(mut log) =
+                options.open(std::path::Path::new(&dirs.log_dir).join("launcher-auth.log"))
+            {
+                let _ = writeln!(
+                    log,
+                    "{} Microsoft session refresh failed: {}",
+                    now(),
+                    detail
+                );
+            }
+        }
+    }
+
     fn snapshot(&self) -> Result<()> {
         // Rebuild the complete identity map, including an empty map, to clear deleted packs.
         let profiles = core::load_profiles()?;
@@ -1121,19 +1177,8 @@ impl Service {
         settings.min_memory_mb = choice.initial;
         settings.max_memory_mb = choice.heap;
         let dirs = core::prepare_launcher_directories()?;
-        let mut saved = core::load_minecraft_session()?;
-        if let Some(session) = &saved {
-            if session
-                .expires_at_unix_seconds
-                .is_none_or(|expires| expires <= now() + 60)
-            {
-                self.note("Refreshing Microsoft session", None);
-                saved =
-                    Some(core::refresh_saved_minecraft_session().await.map_err(|_| {
-                        anyhow::anyhow!("Sign in again before launching this account")
-                    })?);
-            }
-        }
+        let _account = self.account_lock.lock().await;
+        let saved = self.current_minecraft_session().await?;
         let plan = || -> Result<LaunchPlan> {
             match &saved {
                 Some(s) => {
@@ -1387,6 +1432,48 @@ pub fn open_url(url: &str) -> Result<()> {
         .spawn()?;
     Ok(())
 }
+fn session_refresh_log_detail(
+    error: &anyhow::Error,
+    prior: &StoredMinecraftSession,
+    current: Option<&StoredMinecraftSession>,
+) -> String {
+    // Separate causes without "authorization: ..." or "session: ...", which
+    // the generic privacy filter correctly treats as credential-bearing fields.
+    let mut detail = error
+        .chain()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let mut secrets: Vec<_> = std::iter::once(prior)
+        .chain(current)
+        .flat_map(|session| {
+            [
+                Some(session.session.access_token.as_str()),
+                session.microsoft_refresh_token.as_deref(),
+            ]
+        })
+        .flatten()
+        .filter(|secret| !secret.is_empty())
+        .collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    for secret in secrets {
+        detail = detail.replace(secret, "[redacted]");
+    }
+    tbl_log_redact::redact(&detail)
+}
+
+fn session_needs_refresh(expires: Option<u64>, now: u64) -> bool {
+    expires.is_none_or(|expires| expires <= now.saturating_add(60))
+}
+
+fn session_refresh_error_text(error: &anyhow::Error) -> &'static str {
+    if core::microsoft_refresh_requires_sign_in(error) {
+        "Microsoft rejected this account's saved sign-in. Sign in again in Accounts."
+    } else {
+        "Couldn't refresh your Microsoft session. Your account is still saved. Try again shortly. Details are in launcher-auth.log."
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1429,6 +1516,66 @@ fn compatible_platform(platform: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microsoft_session_refresh_logs_cause_without_old_or_rotated_credentials() {
+        let session: StoredMinecraftSession = serde_json::from_value(serde_json::json!({
+            "session": {
+                "username": "Builder",
+                "uuid": "12345678-1234-5678-9234-567812345678",
+                "accessToken": "old-mc-secret"
+            },
+            "accountId": "stable-account",
+            "expiresAtUnixSeconds": 2000,
+            "microsoftRefreshToken": "old-refresh-secret",
+            "microsoftClientId": "client-123",
+            "storedAtUnixSeconds": 1000
+        }))
+        .unwrap();
+        let mut current = session.clone();
+        current.session.access_token = "new-mc-secret".into();
+        current.microsoft_refresh_token = Some("rotated-refresh-secret".into());
+        let error = anyhow::anyhow!(
+            "HTTP 503 old-mc-secret old-refresh-secret new-mc-secret rotated-refresh-secret"
+        )
+        .context("Xbox XSTS authorization");
+        let detail = session_refresh_log_detail(&error, &session, Some(&current));
+        assert!(detail.contains("Xbox XSTS authorization"));
+        assert!(detail.contains("HTTP 503"));
+        for secret in [
+            "old-mc-secret",
+            "old-refresh-secret",
+            "new-mc-secret",
+            "rotated-refresh-secret",
+        ] {
+            assert!(!detail.contains(secret));
+        }
+    }
+
+    #[test]
+    fn microsoft_session_refresh_policy_handles_startup_and_launch_boundaries() {
+        assert!(!session_needs_refresh(Some(1_061), 1_000));
+        assert!(session_needs_refresh(Some(1_060), 1_000));
+        assert!(session_needs_refresh(Some(999), 1_000));
+        assert!(session_needs_refresh(None, 1_000));
+        assert!(session_needs_refresh(Some(u64::MAX), u64::MAX));
+    }
+
+    #[test]
+    fn microsoft_session_transient_failure_does_not_ask_for_sign_in() {
+        for detail in [
+            "HTTP 503",
+            "XSTS failed",
+            "connection timeout",
+            "invalid_scope",
+        ] {
+            let error = anyhow::anyhow!(detail.to_owned());
+            let message = session_refresh_error_text(&error);
+            assert!(message.contains("still saved"));
+            assert!(!message.contains("Sign in again"));
+        }
+    }
+
     #[test]
     fn pack_conflicts_keep_plain_actionable_copy() {
         for prefix in ["Preparation failed", "Installation failed"] {
