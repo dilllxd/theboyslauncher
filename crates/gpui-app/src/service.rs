@@ -69,7 +69,6 @@ pub enum Command {
     Install(DiscoverModpackSearchResult),
     Prepare(ProfileSummary),
     Play(ProfileSummary),
-    Create(CreateProfileRequest),
     Settings(LauncherSettings),
     Login,
     AccountSwitch(String),
@@ -445,19 +444,6 @@ impl Service {
                 self.send(Message::Search(hits))?;
                 Ok(format!("{n} packs found"))
             }
-            Command::Create(mut request) => {
-                if request.game_version.trim().is_empty() {
-                    self.note("Finding the latest Minecraft version", None);
-                    request.game_version = core::fetch_minecraft_version_manifest()
-                        .await?
-                        .latest
-                        .release;
-                }
-                let p = core::create_profile(request)?;
-                self.start_preparation(&p, None);
-                self.snapshot()?;
-                Ok(format!("Created {}. Preparing to play.", p.name))
-            }
             Command::Settings(settings) => {
                 core::save_settings(&settings)?;
                 self.snapshot()?;
@@ -824,9 +810,6 @@ impl Service {
     }
     /// Starts account-independent setup without holding the foreground task slot.
     /// Call from the launcher's Tokio runtime after profile and loader pin persistence.
-    pub fn prefetch(&self, p: &ProfileSummary) {
-        self.start_preparation(p, None);
-    }
     fn start_preparation(
         &self,
         p: &ProfileSummary,

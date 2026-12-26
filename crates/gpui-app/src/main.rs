@@ -38,9 +38,7 @@ const SELECT: u32 = 0x333333;
 
 #[derive(Clone)]
 enum Act {
-    Accounts(account_switcher::Op),
     Page(Page),
-    Pack(create_pack::Op),
     OpenProfile(usize),
     EditProfile,
     Back,
@@ -98,8 +96,6 @@ enum Act {
     Provider(usize),
     Search,
     Login,
-    Browser,
-    CopyAuth,
     Play,
     Prepare,
     Stop,
@@ -107,7 +103,6 @@ enum Act {
     Refresh,
     New,
     Create,
-    Install,
     ConfirmInstall,
     Close,
     Quit,
@@ -899,7 +894,6 @@ impl Desktop {
                 action,
                 Act::Close
                     | Act::Create
-                    | Act::Pack(_)
                     | Act::ConfirmInstall
                     | Act::Quit
                     | Act::ConfirmQuit
@@ -953,12 +947,19 @@ impl Desktop {
             Act::ShowRequired => self.show_required = !self.show_required,
             Act::Danger => self.danger = !self.danger,
             Act::Uninstall => {
+                if self.active() || self.update_state.working {
+                    return;
+                }
+                window.focus(&self.root_focus);
                 self.remove_settings = false;
                 self.modal = Some(Modal::Uninstall);
             }
             Act::ToggleRemoveSettings => self.remove_settings = !self.remove_settings,
             Act::ConfirmUninstall => {
-                if self.active() || java_running() {
+                if self.update_state.working {
+                    self.error = true;
+                    self.status = "Wait for the update to finish.".into();
+                } else if self.active() || java_running() {
                     self.error = true;
                     self.status = "Finish playing before uninstalling.".into();
                 } else if self.preview {
@@ -1055,20 +1056,11 @@ impl Desktop {
                     );
                 }
             }
-            Act::Accounts(op) => self.account_op(op, window, cx),
             Act::Login => {
                 if self.auth_url.is_some() {
                     self.open_browser();
                 } else {
                     self.dispatch(Command::Login, cx);
-                }
-            }
-            Act::Browser => self.open_browser(),
-            Act::CopyAuth => {
-                if let Some(url) = &self.auth_url {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                    self.status =
-                        "Sign-in link copied. Open it in a browser on this computer.".into();
                 }
             }
             Act::Refresh => {
@@ -1211,19 +1203,6 @@ impl Desktop {
                 }
             }
             Act::Create => self.pack_submit(cx),
-            Act::Pack(op) => self.pack_op(op, window, cx),
-            Act::Install => {
-                if let Some(hit) = self
-                    .hits
-                    .get(self.selected)
-                    .filter(|h| h.install_available)
-                    .cloned()
-                {
-                    self.install_pending = Some(hit);
-                    self.modal = Some(Modal::Install);
-                    window.focus(&self.root_focus);
-                }
-            }
             Act::ConfirmInstall => {
                 self.modal = None;
                 if let Some(hit) = self.install_pending.take() {
