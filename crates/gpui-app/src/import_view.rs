@@ -160,12 +160,14 @@ impl Desktop {
                 .child(heading(
                     match s.stage {
                         Stage::Choose | Stage::Checking => "Import your packs",
+                        Stage::Preview if !s.can_import() => "No packs are ready to copy",
                         Stage::Preview => "Here is what will be copied",
                         Stage::Running => "Copying your packs",
                         Stage::Done => "All done",
                     },
                     match s.stage {
                         Stage::Choose | Stage::Checking => "Pick the packs you want to bring over. We only make copies, so your other launchers keep everything.",
+                        Stage::Preview if !s.can_import() => "Nothing was copied. Review the issues below, then change your selection and try again.",
                         Stage::Preview => "Nothing has been copied yet. Look it over, then start the import.",
                         Stage::Running => "Please keep the launcher open.",
                         Stage::Done => "Your new packs are in the library.",
@@ -447,6 +449,15 @@ impl Desktop {
                         .flex_1(),
                 ),
         );
+        for (name, p) in &s.plans {
+            if let Err(e) = p {
+                body = body.child(div().text_sm().text_color(rgb(RED)).child(format!(
+                    "Can’t import {}. {}",
+                    model::clean(name),
+                    model::clean(e)
+                )));
+            }
+        }
         for w in &sum.warnings {
             body = body.child(
                 div()
@@ -480,14 +491,6 @@ impl Desktop {
             );
         }
         body = body.child(cats);
-        for (name, p) in &s.plans {
-            if let Err(e) = p {
-                body = body.child(div().text_sm().text_color(rgb(RED)).child(format!(
-                    "{name} will be skipped and not copied. {}",
-                    model::clean(e)
-                )));
-            }
-        }
         panel().p_6().flex().flex_col().gap_5().child(body).child(
             div()
                 .flex()
@@ -500,18 +503,20 @@ impl Desktop {
                     true,
                     cx,
                 ))
-                .child(self.button(
-                    "import-go",
-                    format!(
-                        "Copy {} pack{}",
-                        plans.len(),
-                        if plans.len() == 1 { "" } else { "s" }
-                    ),
-                    Act::ImportRun,
-                    true,
-                    s.can_import(),
-                    cx,
-                )),
+                .when(s.can_import(), |row| {
+                    row.child(self.button(
+                        "import-go",
+                        format!(
+                            "Copy {} pack{}",
+                            plans.len(),
+                            if plans.len() == 1 { "" } else { "s" }
+                        ),
+                        Act::ImportRun,
+                        true,
+                        true,
+                        cx,
+                    ))
+                }),
         )
     }
 }
