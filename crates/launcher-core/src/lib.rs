@@ -21116,10 +21116,11 @@ hash = "987654321"
         assert!(!classpath.contains("lwjgl-glfw-3.3.1-natives-windows.jar"));
         assert!(classpath.contains("C:/cache/versions/1.21.8/client.jar"));
         assert!(!classpath.contains("libraries/*"));
-        assert!(plan
+        let has_windows_native_path = plan
             .arguments
             .iter()
-            .any(|argument| argument == "-Djava.library.path=C:/cache/natives/1.21.8"));
+            .any(|argument| argument == "-Djava.library.path=C:/cache/natives/1.21.8");
+        assert_eq!(has_windows_native_path, cfg!(windows));
     }
 
     #[test]
@@ -21135,7 +21136,7 @@ hash = "987654321"
         let directories = LauncherDirectories {
             data_dir: "C:/data".to_owned(),
             config_dir: "C:/config".to_owned(),
-            cache_dir: "C:/cache".to_owned(),
+            cache_dir: "cache".to_owned(),
             log_dir: "C:/logs".to_owned(),
         };
         let profile = ProfileSummary {
@@ -21187,7 +21188,7 @@ hash = "987654321"
 
         assert_eq!(
             first_entry,
-            "C:/cache/libraries/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar"
+            "cache/libraries/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar"
         );
     }
 
@@ -21546,16 +21547,16 @@ hash = "987654321"
         let directories = LauncherDirectories {
             data_dir: "C:/data".to_owned(),
             config_dir: "C:/config".to_owned(),
-            cache_dir: "C:/cache".to_owned(),
+            cache_dir: "cache".to_owned(),
             log_dir: "C:/logs".to_owned(),
         };
         let details = minecraft_details_fixture();
-        let duplicate_library = "C:/cache/libraries/com/example/core/1.0.0/core-1.0.0.jar";
+        let duplicate_library = "cache/libraries/com/example/core/1.0.0/core-1.0.0.jar";
         let metadata = ModloaderLaunchMetadata {
             main_class: "cpw.mods.bootstraplauncher.BootstrapLauncher".to_owned(),
             classpath_entries: vec![
                 duplicate_library.to_owned(),
-                "C:/cache/libraries/cpw/mods/bootstraplauncher/1.1.2/bootstraplauncher-1.1.2.jar"
+                "cache/libraries/cpw/mods/bootstraplauncher/1.1.2/bootstraplauncher-1.1.2.jar"
                     .to_owned(),
             ],
             jvm_arguments: Vec::new(),
@@ -30353,12 +30354,13 @@ JAVA_VERSION="21.0.4"
                 && item
                     .destination
                     .ends_with("com/example/core/1.0.0/core-1.0.0.jar")));
-        assert!(plan
+        let has_legacy_native = plan
             .items
             .iter()
             .any(|item| item.kind == DownloadKind::NativeLibrary
                 && item.id == "native-library-com.example:native:1.0.0-natives-windows"
-                && item.destination == "C:/cache/natives/1.21.8/native-1.0.0-natives-windows.jar"));
+                && item.destination == "C:/cache/natives/1.21.8/native-1.0.0-natives-windows.jar");
+        assert_eq!(has_legacy_native, cfg!(windows));
         let has_modern_native = plan.items.iter().any(|item| {
             item.kind == DownloadKind::NativeLibrary
                 && item.id == "native-library-org.lwjgl:lwjgl-glfw:3.3.1:natives-windows"
