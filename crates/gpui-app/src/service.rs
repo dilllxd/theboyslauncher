@@ -18,7 +18,7 @@ use tokio::{
     net::TcpListener,
 };
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct PreparationRecipe {
     loader: Option<String>,
     files: Option<DownloadPlan>,
@@ -69,7 +69,6 @@ pub enum Command {
     Install(DiscoverModpackSearchResult),
     Prepare(ProfileSummary),
     Play(ProfileSummary),
-    Settings(LauncherSettings),
     Login,
     AccountSwitch(String),
     AccountRemove(String),
@@ -444,14 +443,9 @@ impl Service {
                 self.send(Message::Search(hits))?;
                 Ok(format!("{n} packs found"))
             }
-            Command::Settings(settings) => {
-                core::save_settings(&settings)?;
-                self.snapshot()?;
-                Ok("Settings saved".into())
-            }
             Command::Prepare(p) => {
                 self.ensure_stopped(&p)?;
-                self.start_preparation(&p, None)
+                self.start_preparation(&p)
                     .wait()
                     .await
                     .map_err(anyhow::Error::msg)?;
@@ -600,7 +594,7 @@ impl Service {
             .cloned();
         if source.is_none() {
             if let Some(profile) = core::load_profiles()?.into_iter().find(|p| p.id == id) {
-                self.start_preparation(&profile, None);
+                self.start_preparation(&profile);
                 return Ok(());
             }
         }
@@ -658,7 +652,7 @@ impl Service {
         core::persist_installed_pack_profile(report.profile.clone())?;
         owned.commit();
         self.register_install(&report.profile)?;
-        self.prepare_recipe(&report.profile, None).await
+        self.prepare_recipe(&report.profile).await
     }
     async fn install_store(&self, pack: crate::store::Pack, update: bool) -> Result<String> {
         self.phase(0, 10, "Reading pack information");
@@ -723,10 +717,11 @@ impl Service {
             r.commit();
         }
         self.register_install(&resolved.profile)?;
-        self.prepare_recipe(&resolved.profile, None).await?;
+        self.prepare_recipe(&resolved.profile).await?;
         self.snapshot()?;
         Ok(format!("{pack_name} is ready"))
     }
+    #[cfg(test)]
     fn start_job<F, Fut>(&self, p: &ProfileSummary, work: F) -> Arc<preparation::Job>
     where
         F: FnOnce(Service) -> Fut + Send + 'static,
@@ -810,28 +805,21 @@ impl Service {
     }
     /// Starts account-independent setup without holding the foreground task slot.
     /// Call from the launcher's Tokio runtime after profile and loader pin persistence.
-    fn start_preparation(
-        &self,
-        p: &ProfileSummary,
-        loader: Option<String>,
-    ) -> Arc<preparation::Job> {
+    fn start_preparation(&self, p: &ProfileSummary) -> Arc<preparation::Job> {
         let profile = p.clone();
-        let initial_loader = loader.clone();
         self.start_job_initialized(
             p,
-            || {
-                let mut recipe = self.load_recipe(&p.id)?.unwrap_or(PreparationRecipe {
-                    loader: initial_loader,
-                    files: None,
-                    store: None,
-                    discovery_origin: None,
-                    pending: true,
-                });
-                recipe.pending = true;
-                self.save_recipe(&p.id, &recipe)
-            },
-            |service| async move { service.prepare_recipe(&profile, loader.as_deref()).await },
+            || self.mark_pending(&p.id).map(|_| ()),
+            |service| async move { service.prepare_recipe(&profile).await },
         )
+    }
+    fn mark_pending(&self, id: &str) -> Result<PreparationRecipe> {
+        let mut recipe = self.load_recipe(id)?.unwrap_or_default();
+        if !recipe.pending {
+            recipe.pending = true;
+            self.save_recipe(id, &recipe)?;
+        }
+        Ok(recipe)
     }
     fn recipe_path(&self, id: &str) -> Result<PathBuf> {
         ensure!(crate::store::safe_id(id), "Unsafe pack id");
@@ -854,75 +842,63 @@ impl Service {
             Err(e) => Err(e.into()),
         }
     }
-    async fn prepare_recipe(&self, p: &ProfileSummary, loader: Option<&str>) -> Result<()> {
-        let mut recipe = Some(self.load_recipe(&p.id)?.unwrap_or(PreparationRecipe {
-            loader: loader.map(str::to_owned),
-            files: None,
-            store: None,
-            discovery_origin: None,
-            pending: true,
-        }));
-        if let Some(r) = &mut recipe {
-            r.pending = true;
-            self.save_recipe(&p.id, r)?;
-        }
-        let pin = recipe.as_ref().and_then(|r| r.loader.as_deref()).or(loader);
+    async fn prepare_recipe(&self, p: &ProfileSummary) -> Result<()> {
+        let mut recipe = self.mark_pending(&p.id)?;
         self.phase(20, 40, "Preparing pack files");
-        if let Some(r) = &recipe {
-            if r.store.is_none() {
-                if let Some(files) = &r.files {
-                    self.downloads(files).await?;
-                }
+        if recipe.store.is_none() {
+            if let Some(files) = &recipe.files {
+                self.downloads(files).await?;
             }
         }
-        self.prepare_inner(p, pin).await?;
+        self.prepare_inner(p, recipe.loader.as_deref()).await?;
         ensure!(
             !self.cancelled.load(Ordering::SeqCst),
             "Installation cancelled"
         );
-        if let Some(r) = &mut recipe {
-            if let Some((pack, policy, mods)) = &mut r.store {
-                let root = crate::library::profile_root(&p.id)?;
-                self.phase(90, 99, "Updating pack files");
-                let kept = crate::packwiz::apply(
-                    &root,
-                    r.files.as_ref().context("Missing pack download plan")?,
-                    &pack.entry.pack_url,
-                    p.installed_pack_version.as_deref().unwrap_or_default(),
-                    |text, percent| {
-                        ensure!(
-                            !self.stopping.load(Ordering::SeqCst)
-                                && !self.cancelled.load(Ordering::SeqCst),
-                            "Launcher is closing"
-                        );
-                        self.note(text, percent);
-                        Ok(())
-                    },
-                )
-                .await?;
-                *policy = crate::ram::with_manifest(&root, *policy);
-                let choice = crate::ram::pick(crate::ram::Machine::detect(), *policy);
-                let mut tuned = p.clone();
-                crate::ram::apply(&mut tuned, &choice);
-                core::persist_installed_pack_profile(tuned)?;
-                crate::ram::save(&p.id, *policy)?;
-                crate::store::atomic_json(
-                    &crate::library::child(&root, std::path::Path::new(".store-pack.json"))?,
-                    pack,
-                )?;
-                crate::mod_options::save(&root, mods)?;
-                self.note(
-                    format!("Pack files ready. {kept} personal files kept."),
-                    Some(100),
-                );
-            }
-            ensure!(
-                !self.cancelled.load(Ordering::SeqCst),
-                "Installation cancelled"
+        if let Some((pack, policy, mods)) = &mut recipe.store {
+            let root = crate::library::profile_root(&p.id)?;
+            self.phase(90, 99, "Updating pack files");
+            let kept = crate::packwiz::apply(
+                &root,
+                recipe
+                    .files
+                    .as_ref()
+                    .context("Missing pack download plan")?,
+                &pack.entry.pack_url,
+                p.installed_pack_version.as_deref().unwrap_or_default(),
+                |text, percent| {
+                    ensure!(
+                        !self.stopping.load(Ordering::SeqCst)
+                            && !self.cancelled.load(Ordering::SeqCst),
+                        "Launcher is closing"
+                    );
+                    self.note(text, percent);
+                    Ok(())
+                },
+            )
+            .await?;
+            *policy = crate::ram::with_manifest(&root, *policy);
+            let choice = crate::ram::pick(crate::ram::Machine::detect(), *policy);
+            let mut tuned = p.clone();
+            crate::ram::apply(&mut tuned, &choice);
+            core::persist_installed_pack_profile(tuned)?;
+            crate::ram::save(&p.id, *policy)?;
+            crate::store::atomic_json(
+                &crate::library::child(&root, std::path::Path::new(".store-pack.json"))?,
+                pack,
+            )?;
+            crate::mod_options::save(&root, mods)?;
+            self.note(
+                format!("Pack files ready. {kept} personal files kept."),
+                Some(100),
             );
-            r.pending = false;
-            self.save_recipe(&p.id, r)?;
         }
+        ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "Installation cancelled"
+        );
+        recipe.pending = false;
+        self.save_recipe(&p.id, &recipe)?;
         self.snapshot()?;
         Ok(())
     }
@@ -1136,7 +1112,7 @@ impl Service {
         if self.preparations.existing(&original.id).is_none()
             && self.load_recipe(&original.id)?.is_some_and(|r| r.pending)
         {
-            self.start_preparation(original, None);
+            self.start_preparation(original);
         }
         if let Some(job) = self.preparations.existing(&original.id) {
             self.note("Waiting for pack preparation", None);
@@ -1174,7 +1150,7 @@ impl Service {
         let spec = match plan().and_then(|p| core::build_process_command_spec(&p)) {
             Ok(spec) => spec,
             Err(_) => {
-                self.start_preparation(p, None)
+                self.start_preparation(p)
                     .wait()
                     .await
                     .map_err(anyhow::Error::msg)?;
@@ -1306,9 +1282,9 @@ impl Service {
         reservation.commit();
         if self.progress_profile.is_some() {
             self.register_install(&p)?;
-            self.prepare_recipe(&p, None).await?;
+            self.prepare_recipe(&p).await?;
         } else {
-            self.start_preparation(&p, None);
+            self.start_preparation(&p);
             self.snapshot()?;
         }
         Ok(())
@@ -1805,8 +1781,7 @@ mod tests {
         ));
         let mut settings = core::load_settings().unwrap();
         settings.offline_username = "TerminalPlayer".into();
-        s.run(Command::Settings(settings)).await;
-        assert!(rx.try_iter().any(|m| matches!(m, Message::Done(Ok(_)))));
+        core::save_settings(&settings).unwrap();
         s.run(Command::Refresh).await;
         assert!(rx
             .try_iter()
@@ -1818,7 +1793,7 @@ mod tests {
             memory_mb: 4096,
         })
         .unwrap();
-        let first_poll = s.start_preparation(&brand_new, None);
+        let first_poll = s.start_preparation(&brand_new);
         // Default #[tokio::test] runtime is single-threaded: worker has not been polled.
         assert!(s.load_recipe(&brand_new.id).unwrap().unwrap().pending);
         s.cancel_preparation(&brand_new.id);
@@ -1829,6 +1804,19 @@ mod tests {
         assert!(fresh_rx.try_iter().any(
             |m| matches!(m, Message::PendingPreparations(ids) if ids.contains(&brand_new.id))
         ));
+        // A retry must preserve a pinned loader and never replace unreadable state.
+        let mut saved = restarted.load_recipe(&brand_new.id).unwrap().unwrap();
+        saved.loader = Some("0.16.10".into());
+        saved.pending = false;
+        restarted.save_recipe(&brand_new.id, &saved).unwrap();
+        restarted.mark_pending(&brand_new.id).unwrap();
+        let retry = restarted.load_recipe(&brand_new.id).unwrap().unwrap();
+        assert!(retry.pending);
+        assert_eq!(retry.loader, saved.loader);
+        let record = restarted.recipe_path(&brand_new.id).unwrap();
+        std::fs::write(&record, b"truncated").unwrap();
+        assert!(restarted.mark_pending(&brand_new.id).is_err());
+        assert_eq!(std::fs::read(&record).unwrap(), b"truncated");
         core::delete_profile(DeleteProfileRequest {
             id: brand_new.id.clone(),
         })
