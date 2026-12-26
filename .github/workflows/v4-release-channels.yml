@@ -67,6 +67,11 @@ jobs:
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
         run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
+      - name: Microsoft session refresh regression tests
+        if: inputs.verify_only
+        run: |
+          cargo test --locked --profile gpui-release -p launcher-core --lib refresh -- --test-threads=1
+          cargo test --locked --profile gpui-release -p launcher-core --lib minecraft_account -- --test-threads=1
       - name: Updater recovery regression tests
         run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
       - name: Launcher UI and owned download regression tests
