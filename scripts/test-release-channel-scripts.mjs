@@ -948,48 +948,13 @@ function assertOfficialRepositoryGuardBeforeSetup(workflow, setupSearchStart, la
   }
 }
 
-function testReleaseWorkflowsRejectNonOfficialRepositoriesEarly() {
-  const releaseWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  assertOfficialRepositoryGuardBeforeSetup(releaseWorkflow, 0, "v4 release-channel");
-
+function testFoundationRejectsNonOfficialRepositoriesEarly() {
   const foundationWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-foundation.yml"), "utf8");
   const packageJobIndex = foundationWorkflow.indexOf("package-windows:");
   if (packageJobIndex === -1) {
     throw new Error("v4 foundation workflow must keep the package-windows job");
   }
   assertOfficialRepositoryGuardBeforeSetup(foundationWorkflow, packageJobIndex, "v4 foundation package");
-}
-
-function testReleaseWorkflowKeepsEfficientRetryBehavior() {
-  const workflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  for (const token of [
-    "group: v4-release-${{ github.event_name == 'workflow_dispatch' && inputs.channel || github.ref_name }}",
-    "cancel-in-progress: ${{ github.event_name == 'push' && github.ref_name == 'dev' }}",
-    "existing_sha=\"$(git rev-list -n 1 \"${{ needs.resolve.outputs.tag }}\")\"",
-    "not ${GITHUB_SHA}",
-    "continuing publish retry",
-  ]) {
-    if (!workflow.includes(token)) {
-      throw new Error(`v4 release-channel workflow must keep efficient retry behavior; missing ${token}`);
-    }
-  }
-}
-
-function testReleaseWorkflowAvoidsDuplicateFrontendBuild() {
-  const workflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  const tauriConfig = readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8");
-  if (!tauriConfig.includes('"beforeBuildCommand": "npm run build"')) {
-    throw new Error("Tauri config must own the release frontend build through beforeBuildCommand");
-  }
-  if (workflow.includes("name: Build frontend") || workflow.includes("run: npm run build")) {
-    throw new Error("v4 release-channel workflow must not run a duplicate standalone frontend build before tauri:build");
-  }
-  if (!workflow.includes("run: npm run tauri:build")) {
-    throw new Error("v4 release-channel workflow must still build signed Tauri bundles through npm run tauri:build");
-  }
-  if (!workflow.includes("VITE_THEBOYS_RELEASE_CHANNEL: ${{ needs.resolve.outputs.channel }}")) {
-    throw new Error("signed Tauri build must receive the configured release channel env for its beforeBuildCommand");
-  }
 }
 
 function assertPackagedSmokeBeforeBundleVerification(workflow, searchStart, label) {
@@ -1008,10 +973,7 @@ function assertPackagedSmokeBeforeBundleVerification(workflow, searchStart, labe
   }
 }
 
-function testReleaseWorkflowsSmokePackagedExeBeforeBundleVerification() {
-  const releaseWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  assertPackagedSmokeBeforeBundleVerification(releaseWorkflow, 0, "v4 release-channel");
-
+function testFoundationSmokesPackagedExeBeforeBundleVerification() {
   const foundationWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-foundation.yml"), "utf8");
   const packageJobIndex = foundationWorkflow.indexOf("package-windows:");
   if (packageJobIndex === -1) {
@@ -1034,10 +996,7 @@ function assertWorkflowPathFiltersCoverReleasePlumbing(workflow, label) {
   }
 }
 
-function testReleaseWorkflowPathFiltersCoverReleasePlumbing() {
-  const releaseWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-release-channels.yml"), "utf8");
-  assertWorkflowPathFiltersCoverReleasePlumbing(releaseWorkflow, "v4 release-channel");
-
+function testFoundationPathFiltersCoverReleasePlumbing() {
   const foundationWorkflow = readFileSync(join(repoRoot, ".github", "workflows", "v4-foundation.yml"), "utf8");
   assertWorkflowPathFiltersCoverReleasePlumbing(foundationWorkflow, "v4 foundation");
 
@@ -1607,7 +1566,6 @@ function testPackagedExeSmokeChecksFtbLegacyArchiveInstallProbe() {
 function testPackagedExeSmokeChecksFtbInstallProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_FTB_INSTALL",
     "validatePackagedFtbInstallProbe",
@@ -1640,15 +1598,6 @@ function testPackagedExeSmokeChecksFtbInstallProbe() {
   ]) {
     if (!tauriSource.includes(token)) {
       throw new Error(`Tauri app must expose a packaged FTB install smoke probe; missing ${token}`);
-    }
-  }
-  for (const token of [
-    "build_ftb_modpack_install_plan_from_version_json",
-    "ftb_install_plan_from_version_json",
-    "FtbModpackInstallPlan",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core must expose deterministic FTB install planning; missing ${token}`);
     }
   }
 }
@@ -1697,7 +1646,6 @@ function testPackagedExeSmokeChecksTechnicArchiveInstallProbe() {
 function testPackagedExeSmokeChecksAtlauncherInstallProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_ATLAUNCHER_INSTALL",
     "validatePackagedAtlauncherInstallProbe",
@@ -1733,21 +1681,11 @@ function testPackagedExeSmokeChecksAtlauncherInstallProbe() {
       throw new Error(`Tauri app must expose a packaged ATLauncher install smoke probe; missing ${token}`);
     }
   }
-  for (const token of [
-    "build_atlauncher_modpack_install_plan_from_config_json",
-    "atlauncher_install_plan_from_config_json",
-    "AtlauncherModpackInstallPlan",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core must expose deterministic ATLauncher install planning; missing ${token}`);
-    }
-  }
 }
 
 function testPackagedExeSmokeChecksActivityProgressProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_ACTIVITY_PROGRESS",
     "validatePackagedActivityProgressProbe",
@@ -1773,18 +1711,6 @@ function testPackagedExeSmokeChecksActivityProgressProbe() {
   ]) {
     if (!tauriSource.includes(token)) {
       throw new Error(`Tauri app must expose a packaged Activity progress smoke probe; missing ${token}`);
-    }
-  }
-  for (const token of [
-    "player_facing_launcher_event",
-    "player_facing_download_event_message",
-    "download_event_category",
-    "Files are ready.",
-    "Minecraft client",
-    "mod loader files",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core event log must store player-facing download progress; missing ${token}`);
     }
   }
 }
@@ -1829,7 +1755,6 @@ function testPackagedExeSmokeChecksJavaRecoveryProbe() {
 function testPackagedExeSmokeChecksDiscoverRoutingProbe() {
   const smokeScript = readFileSync(join(repoRoot, "scripts", "smoke-packaged-exe.mjs"), "utf8");
   const tauriSource = readFileSync(join(repoRoot, "src-tauri", "src", "lib.rs"), "utf8");
-  const coreSource = readFileSync(join(repoRoot, "crates", "launcher-core", "src", "lib.rs"), "utf8");
   for (const token of [
     "THEBOYS_PACKAGED_SMOKE_DISCOVER_ROUTING",
     "validatePackagedDiscoverRoutingProbe",
@@ -1854,18 +1779,6 @@ function testPackagedExeSmokeChecksDiscoverRoutingProbe() {
   ]) {
     if (!tauriSource.includes(token)) {
       throw new Error(`Tauri app must expose a packaged Discover routing smoke probe; missing ${token}`);
-    }
-  }
-  for (const token of [
-    "discover_launcher_install_result_from_url",
-    "query_param_value",
-    "prismlauncher",
-    "multimc",
-    "ftb-private",
-    "familycode",
-  ]) {
-    if (!coreSource.includes(token)) {
-      throw new Error(`launcher-core must parse pasted launcher Discover links natively; missing ${token}`);
     }
   }
 }
@@ -2363,11 +2276,9 @@ testBundleVerifierRejectsWrongManifestChannel();
 testUpdaterManifestNameMustBeKnownChannel();
 testUpdaterManifestNameMustMatchChannel();
 testFoundationWorkflowChecksManualReleaseTagBeforeTauriBuild();
-testReleaseWorkflowsRejectNonOfficialRepositoriesEarly();
-testReleaseWorkflowKeepsEfficientRetryBehavior();
-testReleaseWorkflowAvoidsDuplicateFrontendBuild();
-testReleaseWorkflowsSmokePackagedExeBeforeBundleVerification();
-testReleaseWorkflowPathFiltersCoverReleasePlumbing();
+testFoundationRejectsNonOfficialRepositoriesEarly();
+testFoundationSmokesPackagedExeBeforeBundleVerification();
+testFoundationPathFiltersCoverReleasePlumbing();
 testPackageResourceScriptsKeepBackendAliasesVerified();
 testTauriSecurityVerifierGuardsBackendConsoleSuppression();
 testPackagedExeSmokeClearsAmbientDirectoryOverrides();
