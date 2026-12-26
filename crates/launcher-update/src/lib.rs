@@ -44,6 +44,24 @@ impl Channel {
             Self::Dev => "dev",
         }
     }
+    // A fresh install follows the package the user chose. Only recognize our
+    // exact platform feed so an unknown package can never opt into dev builds.
+    fn from_manifest(feed: &str) -> Self {
+        if feed == Self::Dev.feed() {
+            Self::Dev
+        } else {
+            Self::Stable
+        }
+    }
+
+    fn with_saved_choice(self, config: &Path) -> Self {
+        match fs::read(config.join("update-channel.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self,
+            Err(_) => Self::Stable,
+        }
+    }
+
     pub fn options(self) -> UpdateOptions {
         UpdateOptions {
             ExplicitChannel: Some(self.feed()),
@@ -63,10 +81,11 @@ pub struct State {
 }
 impl Default for State {
     fn default() -> Self {
+        let (version, channel) = installed_identity();
         Self {
-            version: installed_version(),
+            version,
             download_percent: None,
-            channel: Channel::Stable,
+            channel,
             ready: false,
             working: false,
             text: "Updates check quietly in the background.".into(),
@@ -75,14 +94,23 @@ impl Default for State {
 }
 /// Prefer the installed package identity, not the shared Rust crate version.
 pub fn installed_version() -> String {
+    installed_identity().0
+}
+
+fn installed_identity() -> (String, Channel) {
     use velopack::locator::{auto_locate_app_manifest, LocationContext};
-    auto_locate_app_manifest(LocationContext::FromCurrentExe)
-        .map(|locator| locator.get_manifest_version_full_string())
-        .unwrap_or_else(|_| {
+    match auto_locate_app_manifest(LocationContext::FromCurrentExe) {
+        Ok(locator) => (
+            locator.get_manifest_version_full_string(),
+            Channel::from_manifest(&locator.get_manifest_channel()),
+        ),
+        Err(_) => (
             option_env!("TBL_RELEASE_VERSION")
                 .unwrap_or("Development build")
-                .to_owned()
-        })
+                .to_owned(),
+            Channel::Stable,
+        ),
+    }
 }
 
 fn record_download_progress(state: &Arc<Mutex<State>>, percent: i16) {
@@ -122,15 +150,10 @@ impl Updater {
         );
         fs::create_dir_all(&recovery)?;
         recovery::private_dir(&recovery)?;
-        let channel = fs::read(config.join("update-channel.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut state = State::default();
+        state.channel = state.channel.with_saved_choice(&config);
         Ok(Self {
-            state: Arc::new(Mutex::new(State {
-                channel,
-                ..State::default()
-            })),
+            state: Arc::new(Mutex::new(state)),
             config,
             recovery,
             operation: Arc::new(Mutex::new(())),
@@ -391,6 +414,33 @@ mod tests {
         }
         assert_ne!(Channel::Stable.feed(), Channel::Dev.feed());
     }
+    #[test]
+    fn fresh_install_uses_package_feed_until_the_user_switches() {
+        let config = tempfile::tempdir().unwrap();
+        for package in [Channel::Stable, Channel::Dev] {
+            let channel = Channel::from_manifest(&package.feed());
+            assert_eq!(channel.with_saved_choice(config.path()), package);
+        }
+        assert_eq!(Channel::from_manifest("dev-unknown"), Channel::Stable);
+        let preference = config.path().join("update-channel.json");
+        assert!(!preference.exists());
+        fs::write(&preference, b"invalid").unwrap();
+        assert_eq!(
+            Channel::Dev.with_saved_choice(config.path()),
+            Channel::Stable
+        );
+        fs::write(&preference, br#""stable""#).unwrap();
+        assert_eq!(
+            Channel::Dev.with_saved_choice(config.path()),
+            Channel::Stable
+        );
+        fs::write(&preference, br#""dev""#).unwrap();
+        assert_eq!(
+            Channel::Stable.with_saved_choice(config.path()),
+            Channel::Dev
+        );
+    }
+
     #[test]
     fn downgrade_receipt_does_not_require_a_newer_version() {
         let asset = VelopackAsset {
