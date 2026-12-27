@@ -92,6 +92,8 @@ pub enum Command {
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
+    PackDetails(std::collections::HashMap<String, crate::library::PackDetails>),
+    Artwork(String, crate::library::PackDetails),
     ModsChanged(String),
     Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     ImportFound(Vec<launcher_core::imports::ImportSource>),
@@ -376,6 +378,11 @@ impl Service {
                     .context("Pack not found")?;
                 self.ensure_mutable(&p)?;
                 crate::library::set_icon(&id, &path)?;
+                let root =
+                    PathBuf::from(core::prepare_launcher_directories()?.data_dir).join("profiles");
+                if let Some(details) = crate::library::details_at(&root, &id) {
+                    self.send(Message::Artwork(id, details))?;
+                }
                 Ok("Pack artwork saved".into())
             }
             Command::ImportScan => {
@@ -992,6 +999,16 @@ impl Service {
         } = collect_recipes(&profiles, |id| {
             Self::load_recipe_in(root.as_deref().context("Pack records unavailable")?, id)
         });
+        let profiles_root =
+            PathBuf::from(core::prepare_launcher_directories()?.data_dir).join("profiles");
+        let details = profiles
+            .iter()
+            .filter_map(|p| {
+                crate::library::details_at(&profiles_root, &p.id)
+                    .map(|details| (p.id.clone(), details))
+            })
+            .collect();
+        self.send(Message::PackDetails(details))?;
         // Never forward stored sessions or tokens to the UI.
         self.send(Message::Snapshot(
             profiles,

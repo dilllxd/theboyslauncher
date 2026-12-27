@@ -188,13 +188,31 @@ pub struct Metadata {
     #[serde(default)]
     pub accent: Option<u32>,
 }
-pub fn metadata(id: &str) -> Metadata {
-    profile_root(id)
+pub struct PackDetails {
+    pub icon: Option<PathBuf>,
+    pub accent: Option<u32>,
+    pub memory: crate::ram::Policy,
+}
+
+// The worker already has the registered profiles. Reading their display data
+// must not reload the profile catalog or create missing pack directories.
+pub fn details_at(profiles_root: &Path, id: &str) -> Option<PackDetails> {
+    if !crate::store::safe_id(id) {
+        return None;
+    }
+    let root = child(profiles_root, Path::new(id)).ok()?;
+    let metadata: Metadata = child(&root, Path::new(".desktop.json"))
         .ok()
-        .and_then(|r| child(&r, Path::new(".desktop.json")).ok())
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Some(PackDetails {
+        icon: metadata
+            .icon
+            .and_then(|icon| child(&root, Path::new(&icon)).ok()),
+        accent: metadata.accent.map(crate::theme::accessible_accent),
+        memory: crate::ram::load_at(&root),
+    })
 }
 pub fn set_icon(id: &str, source: &Path) -> Result<()> {
     let ext = source
@@ -279,6 +297,21 @@ pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdatePro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_data_is_read_only_and_rejects_escaping_artwork() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("example");
+        assert!(details_at(tmp.path(), "example").unwrap().icon.is_none());
+        assert!(!root.exists());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(".desktop.json"), r#"{"icon":"../outside.png"}"#).unwrap();
+        std::fs::write(root.join(".memory.json"), r#"{"manualMb":6144}"#).unwrap();
+        let details = details_at(tmp.path(), "example").unwrap();
+        assert!(details.icon.is_none());
+        assert_eq!(details.memory.manual_mb, Some(6144));
+        assert!(details_at(tmp.path(), "../example").is_none());
+    }
+
     #[test]
     fn child_rejects_escape_and_links() {
         let root = tempfile::tempdir().unwrap();
