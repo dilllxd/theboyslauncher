@@ -8,6 +8,8 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 velopack = "=1.2.161"
+# Match HTTP status codes exposed by Velopack without parsing error messages.
+ureq = { version = "3.4", default-features = false }
 fs2 = "0.4"
 uuid.workspace = true
 tempfile = "3"

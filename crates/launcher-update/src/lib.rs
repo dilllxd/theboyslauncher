@@ -12,9 +12,16 @@ use std::{
     time::Duration,
 };
 pub use uninstall::uninstall;
-use velopack::{sources::HttpSource, UpdateCheck, UpdateManager, UpdateOptions, VelopackAsset};
+use velopack::{
+    sources::HttpSource, HttpOptions, UpdateCheck, UpdateManager, UpdateOptions, VelopackAsset,
+};
 
 pub const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+// Velopack defaults to no timeout. A stalled check holds both operation locks,
+// but the larger package transfers need more time than a small release list.
+const FEED_TIMEOUT_MS: u64 = 30_000;
+const PACKAGE_TIMEOUT_MS: u64 = 10 * 60_000;
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
@@ -62,6 +69,27 @@ impl Channel {
         }
     }
 
+    fn manager(self, timeout_ms: u64) -> Result<UpdateManager, &'static str> {
+        let url = format!(
+            "https://github.com/dilllxd/theboyslauncher/releases/download/launcher-{}",
+            self.name()
+        );
+        let source = HttpSource::new_with_options(
+            url,
+            HttpOptions {
+                TimeoutMilliseconds: timeout_ms,
+                ..Default::default()
+            },
+        );
+        UpdateManager::new(source, Some(self.options()), None).map_err(|_| {
+            if cfg!(target_os = "linux") {
+                "Can't find the launcher installation. Open TheBoysLauncher from its AppImage to get updates."
+            } else {
+                "Can't find the launcher installation. Open the installed launcher to get updates."
+            }
+        })
+    }
+
     pub fn options(self) -> UpdateOptions {
         UpdateOptions {
             ExplicitChannel: Some(self.feed()),
@@ -77,6 +105,7 @@ pub struct State {
     pub channel: Channel,
     pub ready: bool,
     pub working: bool,
+    pub can_retry: bool,
     pub text: String,
 }
 impl Default for State {
@@ -88,6 +117,7 @@ impl Default for State {
             channel,
             ready: false,
             working: false,
+            can_retry: false,
             text: "Updates check quietly in the background.".into(),
         }
     }
@@ -114,14 +144,33 @@ fn installed_identity() -> (String, Channel) {
 }
 
 fn available_release(
-    check: UpdateCheck,
+    channel: Channel,
+    check: Result<UpdateCheck, velopack::Error>,
 ) -> Result<Option<Box<velopack::UpdateInfo>>, &'static str> {
-    match check {
-        UpdateCheck::RemoteIsEmpty => {
-            Err("No releases are available on this channel yet. We'll check again later.")
+    use velopack::{Error, NetworkError};
+    // GitHub returns 404 until the first release on a platform. Keep the user's
+    // selection and let them decide whether to switch to early builds.
+    let missing = match channel {
+        Channel::Stable => {
+            "No stable release is available yet. You can wait or turn on early updates."
         }
-        UpdateCheck::NoUpdateAvailable => Ok(None),
-        UpdateCheck::UpdateAvailable(info) => Ok(Some(info)),
+        Channel::Dev => "No early release is available yet. We'll check again later.",
+    };
+    match check {
+        Ok(UpdateCheck::RemoteIsEmpty) => Err(missing),
+        Ok(UpdateCheck::NoUpdateAvailable) => Ok(None),
+        Ok(UpdateCheck::UpdateAvailable(info)) => Ok(Some(info)),
+        Err(Error::Network(error)) => match *error {
+            NetworkError::Http(ureq::Error::StatusCode(404)) => Err(missing),
+            NetworkError::Http(
+                ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed,
+            ) => {
+                Err("Couldn't reach the update service. Check your connection and try again later.")
+            }
+            _ => Err("Couldn't reach the update service. We'll try again later."),
+        },
+        Err(Error::Json(_)) => Err("Couldn't read the update list. We'll try again later."),
+        Err(_) => Err("Couldn't check right now. We'll try again later."),
     }
 }
 
@@ -172,17 +221,6 @@ impl Updater {
             operation: Arc::new(Mutex::new(())),
         })
     }
-    fn manager(&self, channel: Channel) -> Result<UpdateManager> {
-        let url = format!(
-            "https://github.com/dilllxd/theboyslauncher/releases/download/launcher-{}",
-            channel.name()
-        );
-        Ok(UpdateManager::new(
-            HttpSource::new(&url),
-            Some(channel.options()),
-            None,
-        )?)
-    }
     pub fn snapshot(&self) -> State {
         self.state.lock().unwrap().clone()
     }
@@ -201,12 +239,27 @@ impl Updater {
             .map_err(|_| anyhow::anyhow!("An update is busy. Try again in a moment."))?;
         self.select_channel(channel)?;
         drop(_op);
+        self.spawn_check();
+        Ok(())
+    }
+
+    /// Retry on the current channel without changing preferences or clearing a recovery pause.
+    pub fn retry(&self) {
+        let mut state = self.state.lock().unwrap();
+        if !state.can_retry || state.working || state.ready {
+            return;
+        }
+        state.can_retry = false;
+        drop(state);
+        self.spawn_check();
+    }
+
+    fn spawn_check(&self) {
         let this = self.clone();
         std::thread::spawn(move || {
             background_priority();
             this.check()
         });
-        Ok(())
     }
     fn select_channel(&self, channel: Channel) -> Result<()> {
         if !self.config.join("previous-channel.json").exists() {
@@ -219,57 +272,42 @@ impl Updater {
         let _ = fs::remove_file(self.config.join("update-paused"));
         let mut state = self.state.lock().unwrap();
         state.channel = channel;
+        state.can_retry = false;
         state.ready = false;
         state.download_percent = None;
         state.text = "Checking your chosen update channel…".into();
         Ok(())
     }
     pub fn check(&self) {
-        if self.config.join("update-paused").exists() {
-            self.state.lock().unwrap().text =
-                "Automatic updates paused after recovery. Choose a channel to retry.".into();
-            return;
-        }
         let Ok(_op) = self.operation.try_lock() else {
             return;
         };
-        let lock = match fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.recovery.join("download.lock"))
-        {
-            Ok(f) => f,
-            Err(_) => {
-                self.state.lock().unwrap().text =
-                    "Can't write to the launcher update folder. Check its permissions.".into();
+        let channel = {
+            let paused = self.config.join("update-paused").exists();
+            let mut s = self.state.lock().unwrap();
+            s.can_retry = false;
+            if paused {
+                s.text =
+                    "Automatic updates paused after recovery. Choose a channel to retry.".into();
                 return;
             }
-        };
-        if lock.try_lock_exclusive().is_err() {
-            self.state.lock().unwrap().text =
-                "Another launcher may be updating. We'll check again later.".into();
-            return;
-        }
-        let channel = self.snapshot().channel;
-        {
-            let mut s = self.state.lock().unwrap();
             s.working = true;
             s.download_percent = None;
             s.text = "Checking for launcher updates…".into();
-        }
+            s.channel
+        };
         let result = (|| -> Result<bool, &'static str> {
-            let manager = self.manager(channel).map_err(|_| {
-                if cfg!(target_os = "linux") {
-                    "Can't find the launcher installation. Open TheBoysLauncher from its AppImage to get updates."
-                } else {
-                    "Can't find the launcher installation. Open the installed launcher to get updates."
-                }
-            })?;
-            let check = manager
-                .check_for_updates()
-                .map_err(|_| "Couldn't check right now. We'll try again later.")?;
-            if let Some(info) = available_release(check)? {
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.recovery.join("download.lock"))
+                .map_err(|_| "Can't write to the launcher update folder. Check its permissions.")?;
+            lock.try_lock_exclusive()
+                .map_err(|_| "Another launcher may be updating. We'll check again later.")?;
+            let check = channel.manager(FEED_TIMEOUT_MS)?.check_for_updates();
+            if let Some(info) = available_release(channel, check)? {
+                let manager = channel.manager(PACKAGE_TIMEOUT_MS)?;
                 record_download_progress(&self.state, 0);
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let progress_state = Arc::clone(&self.state);
@@ -308,7 +346,10 @@ impl Updater {
                 }
                 .into();
             }
-            Err(message) => s.text = message.into(),
+            Err(message) => {
+                s.can_retry = !s.ready;
+                s.text = message.into();
+            }
         }
     }
     /// Called only while idle, either at startup or from the restart pill.
@@ -323,7 +364,10 @@ impl Updater {
             .map_err(|_| anyhow::anyhow!("An update is busy. Try again in a moment."))?;
         let state = self.snapshot();
         ensure!(!state.working, "An update is still downloading.");
-        let manager = self.manager(state.channel)?;
+        let manager = state
+            .channel
+            .manager(PACKAGE_TIMEOUT_MS)
+            .map_err(anyhow::Error::msg)?;
         // A channel switch must never apply a cached release from the other channel.
         ensure!(
             state.ready,
@@ -354,6 +398,7 @@ impl Updater {
                 if let Ok(channel) = serde_json::from_slice(&bytes) {
                     let mut state = self.state.lock().unwrap();
                     state.channel = channel;
+                    state.can_retry = false;
                     state.ready = false;
                 }
             }
@@ -431,10 +476,27 @@ mod tests {
     use super::*;
     #[test]
     fn empty_feed_is_not_an_up_to_date_result() {
-        assert!(available_release(UpdateCheck::RemoteIsEmpty).is_err());
-        assert!(available_release(UpdateCheck::NoUpdateAvailable)
-            .unwrap()
-            .is_none());
+        assert!(available_release(Channel::Dev, Ok(UpdateCheck::RemoteIsEmpty)).is_err());
+        assert!(
+            available_release(Channel::Dev, Ok(UpdateCheck::NoUpdateAvailable))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn missing_feed_gives_channel_specific_guidance_but_outages_do_not() {
+        let error = |channel, status| {
+            available_release(channel, Err(ureq::Error::StatusCode(status).into())).unwrap_err()
+        };
+        let missing = error(Channel::Stable, 404);
+        assert_eq!(
+            missing,
+            available_release(Channel::Stable, Ok(UpdateCheck::RemoteIsEmpty)).unwrap_err()
+        );
+        assert!(missing.contains("stable") && missing.contains("early updates"));
+        assert_ne!(error(Channel::Stable, 503), missing);
+        assert_ne!(error(Channel::Dev, 404), missing);
     }
 
     #[test]
@@ -447,6 +509,15 @@ mod tests {
         let state = u.snapshot();
         assert!(!state.working);
         assert!(state.text.contains("folder"));
+        assert!(state.can_retry);
+
+        // A recovery pause that arrives after the error still wins over retry.
+        fs::write(u.config.join("update-paused"), []).unwrap();
+        u.check();
+        assert!(!u.snapshot().can_retry);
+        u.retry();
+        assert!(u.config.join("update-paused").exists());
+        assert_eq!(u.snapshot().channel, Channel::Dev);
     }
 
     #[test]
