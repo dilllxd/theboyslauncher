@@ -176,7 +176,7 @@ pub enum Message {
     InstallRegistered(String, ProfileSummary),
     CachedCatalog(Vec<crate::store::Pack>),
     Catalog(Option<Vec<crate::store::Pack>>),
-    StoreChecked(crate::store::Pack, bool),
+    StoreUpdateAvailable(crate::store::Pack, String),
     StoreUpdateBlocked(crate::store::Pack),
     Progress(String, Option<u8>),
     AuthUrl(String),
@@ -343,14 +343,12 @@ impl Service {
                     .into_iter()
                     .find(|p| p.id == pack.entry.id)
                     .context("This pack is not installed")?;
-                let available = crate::store_update::check(&pack, &installed).await?;
-                let text = if available {
-                    format!("An update is available for {}", installed.name)
+                if let Some(changes) = crate::store_update::check(&pack, &installed).await? {
+                    self.send(Message::StoreUpdateAvailable(pack, changes))?;
+                    Ok(format!("An update is available for {}", installed.name))
                 } else {
-                    format!("{} is up to date", installed.name)
-                };
-                self.send(Message::StoreChecked(pack, available))?;
-                Ok(text)
+                    Ok(format!("{} is up to date", installed.name))
+                }
             }
             Command::StoreInstall(pack, update) => {
                 let existing = core::load_profiles()?

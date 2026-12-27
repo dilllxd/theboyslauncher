@@ -204,6 +204,7 @@ struct Desktop {
     app_mark: Arc<Image>,
     pack_details: std::collections::HashMap<String, library::PackDetails>,
     store_pending: Option<(store::Pack, bool)>,
+    store_changes: String,
 
     hovered_play: Option<String>,
     stop_target: Option<(String, Vec<String>)>,
@@ -401,6 +402,7 @@ impl Desktop {
             ],
             pack_details: Default::default(),
             store_pending: None,
+            store_changes: String::new(),
 
             hovered_play: None,
             stop_target: None,
@@ -622,11 +624,10 @@ impl Desktop {
                 }
                 self.update_state = next;
             }
-            Message::StoreChecked(pack, available) => {
-                if available {
-                    self.store_pending = Some((pack, true));
-                    self.modal = Some(Modal::Store);
-                }
+            Message::StoreUpdateAvailable(pack, changes) => {
+                self.store_changes = changes;
+                self.store_pending = Some((pack, true));
+                self.modal = Some(Modal::Store);
             }
             Message::StoreUpdateBlocked(pack) => {
                 self.store_pending = Some((pack, true));
@@ -1812,7 +1813,7 @@ impl Desktop {
                 } else {
                     "Install"
                 }, self.store_pending.as_ref().map(|(p, _)| p.name()).unwrap_or_default()),
-                "Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.",
+                "Only install packs you trust. Updates keep your worlds, settings and personal mods.",
                 "Continue",
             ),
             Modal::CloseForUpdate => (
@@ -1858,6 +1859,20 @@ impl Desktop {
                     .text_size(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
+            )
+            .when(
+                modal == Modal::Store
+                    && self
+                        .store_pending
+                        .as_ref()
+                        .is_some_and(|(_, update)| *update),
+                |d| {
+                    d.child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.store_changes.clone()),
+                    )
+                },
             )
             .when(!description.is_empty(), |d| {
                 d.child(div().text_color(rgb(MUTED)).child(description))
