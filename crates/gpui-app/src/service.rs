@@ -158,6 +158,7 @@ pub struct Service {
     stopping: Arc<AtomicBool>,
     preparations: Arc<preparation::Jobs>,
     job_start: Arc<std::sync::Mutex<()>>,
+    profile_messages: Arc<std::sync::Mutex<()>>,
     cancellation: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
     preparation_io: Arc<tokio::sync::Mutex<()>>,
     launch_lock: Arc<tokio::sync::Mutex<()>>,
@@ -204,6 +205,7 @@ impl Service {
             stopping: Arc::new(AtomicBool::new(false)),
             preparations: Arc::new(preparation::Jobs::default()),
             job_start: Default::default(),
+            profile_messages: Default::default(),
             cancellation: Default::default(),
             preparation_io: Arc::new(tokio::sync::Mutex::new(())),
             launch_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -313,8 +315,15 @@ impl Service {
                     "Couldn’t save this pack’s memory setting. Check the pack folder."
                 );
                 let staged = crate::store::stage_json(&memory, &policy)?;
+                // Keep the commit and notification ordered with full library
+                // snapshots from background installs, including their RAM data.
+                let publish = self
+                    .profile_messages
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let p = core::update_profile(request)?;
                 if staged.persist(&memory).is_err() {
+                    drop(publish);
                     // The profile was already committed. Re-read the actual disk state.
                     self.snapshot()?;
                     bail!("Pack updated, but the memory setting couldn’t be saved. Try again.");
@@ -993,6 +1002,10 @@ impl Service {
     }
 
     fn snapshot(&self) -> Result<()> {
+        let _publish = self
+            .profile_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // Rebuild the complete identity map, including an empty map, to clear deleted packs.
         let profiles = core::load_profiles()?;
         let root = Self::recipe_root().ok();
@@ -1827,7 +1840,7 @@ mod tests {
             assert!(open_url(url).is_err());
         }
     }
-    async fn check_pack_autosave(s: &Service, rx: &std::sync::mpsc::Receiver<Message>) {
+    async fn check_pack_autosave(service: &Service) {
         let p = core::create_profile(CreateProfileRequest {
             name: "Autosave fixture".into(),
             game_version: "1.21.8".into(),
@@ -1851,16 +1864,42 @@ mod tests {
         // An unavailable memory destination must not commit the rename.
         let memory = crate::ram::policy_path(&p.id).unwrap();
         std::fs::create_dir(&memory).unwrap();
-        assert!(s.execute(command()).await.is_err());
+        assert!(service.execute(command()).await.is_err());
         assert!(core::load_profiles().unwrap().contains(&p));
         std::fs::remove_dir(memory).unwrap();
 
-        s.execute(command()).await.unwrap();
-        let events: Vec<_> = rx.try_iter().collect();
-        assert!(
-            matches!(events.as_slice(), [Message::ProfileEdited(edited, policy)]
-            if edited.id == p.id && edited.name == "Renamed" && policy.manual_mb == Some(6144))
-        );
+        // Pause the old snapshot between sending RAM details and the profile.
+        // An overlapping save must never publish ahead of that profile.
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let s = Service::new(tx);
+        let reader = s.clone();
+        let snapshot = std::thread::spawn(move || reader.snapshot().unwrap());
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(next(), Message::PackDetails(_)));
+        assert!(s.profile_messages.try_lock().is_err());
+        let edit = command();
+        let writer = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(s.execute(edit))
+                .unwrap();
+        });
+        assert!(matches!(next(), Message::Snapshot(profiles, _, _) if profiles.contains(&p)));
+        loop {
+            match next() {
+                Message::ProfileEdited(edited, policy) => {
+                    assert_eq!(edited.id, p.id);
+                    assert_eq!(edited.name, "Renamed");
+                    assert_eq!(policy.manual_mb, Some(6144));
+                    break;
+                }
+                Message::Snapshot(..) | Message::PackDetails(_) => {
+                    panic!("edit reloaded the library")
+                }
+                _ => {}
+            }
+        }
+        snapshot.join().unwrap();
+        writer.await.unwrap();
         assert_eq!(crate::ram::load(&p.id).manual_mb, Some(6144));
         core::delete_profile(DeleteProfileRequest { id: p.id }).unwrap();
     }
@@ -1896,7 +1935,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(refreshed, ["TerminalPlayer"]);
-        check_pack_autosave(&s, &rx).await;
+        check_pack_autosave(&s).await;
         let brand_new = core::create_profile(CreateProfileRequest {
             name: "Immediate cancellation fixture".into(),
             game_version: "1.21.8".into(),
