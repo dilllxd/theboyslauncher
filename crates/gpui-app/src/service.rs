@@ -96,6 +96,7 @@ pub enum Message {
     DiscoveryOrigins(std::collections::HashMap<String, (String, String)>),
     Search(Vec<DiscoverModpackSearchResult>),
     Accounts(Vec<crate::account_switcher::AccountView>),
+    AccountHeads(Vec<(String, Vec<u32>)>),
     Done(Result<String, String>),
 }
 // Fractions describe preparation phases, not bytes across unrelated manifests.
@@ -979,10 +980,9 @@ impl Service {
         if tokio::runtime::Handle::try_current().is_ok() {
             let this = self.clone();
             tokio::spawn(async move {
-                if crate::account_switcher::fetch_heads(&cache, &list).await {
-                    let _ = this.send(Message::Accounts(crate::account_switcher::views(
-                        &cache, &list,
-                    )));
+                let heads = crate::account_switcher::fetch_heads(&cache, &list).await;
+                if !heads.is_empty() {
+                    let _ = this.send(Message::AccountHeads(heads));
                 }
             });
         }
@@ -1411,7 +1411,7 @@ fn session_needs_refresh(expires: Option<u64>, now: u64) -> bool {
 
 fn session_refresh_error_text(error: &anyhow::Error) -> &'static str {
     if core::microsoft_refresh_requires_sign_in(error) {
-        "Microsoft rejected this account's saved sign-in. Sign in again in Accounts."
+        "Sign in again in Accounts to keep playing with this Microsoft account."
     } else {
         "Couldn't refresh your Microsoft session. Your account is still saved. Try again shortly. Details are in launcher-auth.log."
     }

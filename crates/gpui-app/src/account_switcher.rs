@@ -128,8 +128,22 @@ fn needs_fetch(cache_dir: &Path, uuid: Uuid) -> bool {
     }
 }
 
-/// Downloads missing or stale heads once per session. Returns true if any file changed.
-pub async fn fetch_heads(cache_dir: &Path, list: &[StoredMinecraftAccountSummary]) -> bool {
+impl State {
+    // Downloads can finish after an account switch, rename or removal.
+    pub fn apply_heads(&mut self, heads: Vec<(String, Vec<u32>)>) {
+        for (id, pixels) in heads {
+            if let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) {
+                account.head = Some(pixels);
+            }
+        }
+    }
+}
+
+/// Return just the new pixels. The account list may have changed during the fetch.
+pub async fn fetch_heads(
+    cache_dir: &Path,
+    list: &[StoredMinecraftAccountSummary],
+) -> Vec<(String, Vec<u32>)> {
     let todo: Vec<_> = list
         .iter()
         .filter(|a| needs_fetch(cache_dir, a.uuid))
@@ -141,16 +155,16 @@ pub async fn fetch_heads(cache_dir: &Path, list: &[StoredMinecraftAccountSummary
         })
         .collect();
     if todo.is_empty() {
-        return false;
+        return Vec::new();
     }
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .build()
     else {
-        return false;
+        return Vec::new();
     };
     let _ = std::fs::create_dir_all(head_dir(cache_dir));
-    let mut changed = false;
+    let mut changed = Vec::new();
     for a in todo {
         for url in head_urls(a.uuid, &a.username) {
             let Ok(response) = client.get(&url).send().await else {
@@ -166,13 +180,13 @@ pub async fn fetch_heads(cache_dir: &Path, list: &[StoredMinecraftAccountSummary
             let Ok(bytes) = response.bytes().await else {
                 continue;
             };
-            if decode_head(&bytes).is_none() {
+            let Some(pixels) = decode_head(&bytes) else {
                 continue;
-            }
+            };
             let path = head_path(cache_dir, a.uuid);
             let tmp = path.with_extension("tmp");
             if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-                changed = true;
+                changed.push((a.account_id.clone(), pixels));
                 break;
             }
         }
@@ -519,6 +533,26 @@ mod tests {
         img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    #[test]
+    fn late_heads_only_update_accounts_still_in_the_switcher() {
+        let mut state = State::default();
+        state.accounts.push(AccountView {
+            id: "kept".into(),
+            name: "Renamed".into(),
+            active: true,
+            head: None,
+        });
+        state.apply_heads(vec![
+            ("removed".into(), vec![1; 64]),
+            ("kept".into(), vec![2; 64]),
+        ]);
+        assert_eq!(state.accounts.len(), 1);
+        let current = &state.accounts[0];
+        assert!(current.active);
+        assert_eq!(current.name, "Renamed");
+        assert_eq!(current.head, Some(vec![2; 64]));
     }
 
     #[test]

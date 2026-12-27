@@ -521,6 +521,19 @@ async fn minecraft_refresh_rejects_profile_change_but_keeps_rotated_credentials(
     );
 }
 
+#[tokio::test]
+async fn microsoft_refresh_legacy_session_without_credentials_requires_sign_in() {
+    let mut stored = refresh_test_session();
+    stored.microsoft_refresh_token = None;
+    stored.microsoft_client_id = None;
+    validate_stored_minecraft_session(&stored).unwrap();
+    let error = refresh_tokens_for_session(&stored)
+        .await
+        .unwrap_err()
+        .context("refreshing saved session");
+    assert!(microsoft_refresh_requires_sign_in(&error));
+}
+
 #[test]
 fn microsoft_refresh_only_rejected_grants_require_sign_in() {
     for (status, code, expected) in [
