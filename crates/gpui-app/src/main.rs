@@ -48,6 +48,7 @@ enum Act {
     SetMemory(u32),
     PickMod,
     RetryMods,
+    RetryLibrary,
     PickIcon,
     ToggleMod(String),
     RemoveMod(String),
@@ -157,6 +158,7 @@ struct Desktop {
     started: std::time::Instant,
     startup_report: bool,
     first_frame_queued: bool,
+    library_loaded: bool,
     page: Page,
     profiles: Vec<ProfileSummary>,
     hits: Vec<DiscoverModpackSearchResult>,
@@ -333,6 +335,7 @@ impl Desktop {
             started,
             startup_report: args.iter().any(|a| a == "--startup-report"),
             first_frame_queued: false,
+            library_loaded: preview,
             page,
             profiles: vec![],
             hits: vec![],
@@ -510,8 +513,11 @@ impl Desktop {
             }
             app.status = "Preview only. Sample worlds are not installed.".into();
         }
-        // The first-frame callback starts the initial refresh. Starting it here
-        // as well duplicates disk reads and can publish snapshots before paint.
+        // Start the local read on the worker while GPUI creates the window.
+        // Catalog fetch and update health still wait for the first frame.
+        if !preview {
+            app.dispatch(Command::Refresh, cx);
+        }
         if requested.starts_with("library-import") {
             app.page = Page::Library;
             app.import = Some(import_ui::State::new());
@@ -629,6 +635,7 @@ impl Desktop {
             }
             Message::Snapshot(profiles, settings, account) => {
                 let selected_id = self.profiles.get(self.selected).map(|p| p.id.clone());
+                self.library_loaded = true;
                 self.profiles = profiles;
                 for p in self.pending_installs.values() {
                     if !self.profiles.iter().any(|x| x.id == p.id) {
@@ -1281,6 +1288,11 @@ impl Desktop {
                 });
             }
             Act::RetryMods => self.request_mods(cx),
+            Act::RetryLibrary => {
+                if !self.library_loaded && !self.busy {
+                    self.dispatch(Command::Refresh, cx);
+                }
+            }
             Act::PickMod | Act::PickIcon => {
                 self.pick_file(matches!(action, Act::PickIcon), cx);
             }
@@ -1827,7 +1839,10 @@ impl Desktop {
 mod views;
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_status_toast(cx);
+        // A failed first read already has a persistent retry card on Library.
+        if self.library_loaded || self.page != Page::Library || self.modal.is_some() {
+            self.sync_status_toast(cx);
+        }
         let toast = self.toast_layer(cx);
         div()
             .size_full()

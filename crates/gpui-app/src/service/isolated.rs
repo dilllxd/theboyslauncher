@@ -87,6 +87,27 @@ fn create_profile() -> ProfileSummary {
 }
 
 #[tokio::test]
+async fn unreadable_library_can_be_retried_without_overwriting_profiles() {
+    let app = Fixture::new().await;
+    let profile = create_profile();
+    let path = app.root.path().join("config/profiles.json");
+    let original = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    app.service.run(Command::Refresh).await;
+    assert!(
+        matches!(app.rx.try_recv(), Ok(Message::Done(Err(text))) if text.contains("saved launcher data"))
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"{");
+
+    std::fs::write(path, original).unwrap();
+    app.service.run(Command::Refresh).await;
+    assert!(app
+        .rx
+        .try_iter()
+        .any(|m| matches!(m, Message::Snapshot(profiles,_,_) if profiles.contains(&profile))));
+}
+
+#[tokio::test]
 async fn snapshot_publishes_new_profiles_and_refresh_reloads_settings() {
     let app = Fixture::new().await;
     let profile = create_profile();

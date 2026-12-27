@@ -600,6 +600,23 @@ impl Desktop {
         if self.import.is_some() {
             return self.import_v2(cx);
         }
+        if !self.library_loaded {
+            let card = panel().p_8().flex().items_center().gap_4();
+            let card = if self.busy {
+                card.child(muted("Loading your packs…"))
+            } else {
+                card.child(muted("Couldn’t load your packs."))
+                    .child(self.button(
+                        "library-retry",
+                        "Try again",
+                        Act::RetryLibrary,
+                        true,
+                        true,
+                        cx,
+                    ))
+            };
+            return div().child(self.page_heading("Library")).child(card);
+        }
         let query = self.library_search.read(cx).content.to_lowercase();
         let mut list = div().flex().flex_col().gap_1();
         let mut matched = 0;
@@ -1970,20 +1987,40 @@ impl Desktop {
     ) -> AnyElement {
         if !self.first_frame_queued {
             self.first_frame_queued = true;
+            let report = self.startup_report;
+            self.startup_report = report && !self.preview && self.page == Page::Library;
             let weak = cx.entity().downgrade();
             window.on_next_frame(move |_, cx| {
-                let _ = weak.update(cx, |app, cx| {
+                let _ = weak.update(cx, |app, _| {
                     if !app.preview {
                         launcher_update::mark_healthy();
                     }
-                    if app.startup_report {
+                    if report {
                         eprintln!("FIRST_FRAME_MS={}", app.started.elapsed().as_millis());
                     }
                     if !app.preview {
-                        app.dispatch(Command::Refresh, cx);
                         app.refresh_catalog(true);
                     }
                 });
+            });
+        }
+        // Wait until a real snapshot has rendered and foreground actions are enabled.
+        if self.startup_report
+            && self.library_loaded
+            && !self.busy
+            && self.page == Page::Library
+            && self.editing.is_none()
+            && self.import.is_none()
+            && self.modal.is_none()
+        {
+            self.startup_report = false;
+            let started = self.started;
+            let count = self.profiles.len();
+            window.on_next_frame(move |_, _| {
+                eprintln!(
+                    "LIBRARY_READY_MS={} PROFILES={count}",
+                    started.elapsed().as_millis()
+                );
             });
         }
         let layout = PageLayout::for_width(f32::from(window.viewport_size().width));

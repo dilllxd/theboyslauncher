@@ -12,11 +12,15 @@ cargo run -p theboyslauncher-gpui --profile gpui-release
 
 The launcher uses the same data root, Microsoft app configuration and launcher-core as the TUI. To test without touching an existing installation, set `THEBOYS_LAUNCHER_ROOT_DIR` to a disposable directory. `THEBOYS_MICROSOFT_CLIENT_ID` can override the shared public OAuth client ID. No credentials or API keys are embedded here.
 
-## Linux preview benchmark
+## Linux startup benchmark
 
 After building with `cargo build --locked --profile gpui-release -p theboyslauncher-gpui`, run `python3 crates/gpui-app/measure.py` from the repository root on a graphical desktop. It opens five preview processes in sequence and prints JSON. Use `--binary PATH` for a different build and `--idle-seconds 0` to skip CPU and memory sampling.
 
-Compare `process_to_frame_ms` across builds. It includes process creation through receipt of the first GPUI frame marker. The internal `first_frame_ms` starts inside the application. Preview skips updates and account loading, so measure real startup separately using a disposable launcher root.
+Compare `process_to_frame_ms` across builds. It includes process creation through receipt of the first GPUI frame marker. The internal `first_frame_ms` starts inside the application. Preview skips updates and account loading.
+
+Run `python3 crates/gpui-app/measure.py --library-profiles 128 --idle-seconds 0` for a non-preview launch into Library. The script creates a temporary launcher root with 64 synthetic download entries per profile, no accounts, importer discovery already checked and seasonal effects off. Use 0 profiles for the empty Library. Normal catalog and update requests can run, so isolate networking for an offline comparison. Leave the benchmark windows untouched.
+
+`process_to_library_ms` ends at the next GPUI frame callback after a successful snapshot is rendered on the Library page with the foreground worker idle and no modal open. The script checks the loaded profile count and fails if a marker is missing. This measures when Library actions become available. It excludes the time to process a click and does not wait for every image or network request. `library_ready_ms` uses the same endpoint with the internal start time.
 
 ## Real functionality
 
