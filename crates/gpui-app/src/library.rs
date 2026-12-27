@@ -204,13 +204,26 @@ fn copy_mod(mut source: impl std::io::Read, target: &Path) -> Result<()> {
 pub struct Metadata {
     pub icon: Option<String>,
     #[serde(default)]
+    thumbnail: Option<String>,
+    #[serde(default)]
     pub accent: Option<u32>,
 }
 #[derive(Default)]
 pub struct PackDetails {
-    pub icon: Option<PathBuf>,
+    icon: Option<PathBuf>,
+    thumbnail: Option<PathBuf>,
     pub accent: Option<u32>,
     pub memory: crate::ram::Policy,
+}
+
+impl PackDetails {
+    pub fn artwork(&self, small: bool) -> Option<&PathBuf> {
+        if small {
+            self.thumbnail.as_ref().or(self.icon.as_ref())
+        } else {
+            self.icon.as_ref()
+        }
+    }
 }
 
 // The worker already has the registered profiles. Reading their display data
@@ -229,6 +242,10 @@ pub fn details_at(profiles_root: &Path, id: &str) -> Option<PackDetails> {
         icon: metadata
             .icon
             .and_then(|icon| child(&root, Path::new(&icon)).ok()),
+        thumbnail: metadata
+            .thumbnail
+            .and_then(|name| child(&root, Path::new(&name)).ok())
+            .filter(|p| p.is_file()),
         accent: metadata.accent.map(crate::theme::accessible_accent),
         memory: crate::ram::load_at(&root),
     })
@@ -243,20 +260,59 @@ pub fn set_icon(id: &str, source: &Path) -> Result<()> {
         matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"),
         "Choose PNG, JPEG or WebP artwork"
     );
-    ensure!(
-        std::fs::metadata(source)?.len() <= 8 * 1024 * 1024,
-        "Icon must be smaller than 8 MB"
-    );
-    let root = profile_root(id)?;
-    let filename = format!(".pack-icon-{}.{ext}", uuid::Uuid::new_v4());
-    std::fs::copy(source, child(&root, Path::new(&filename))?)?;
-    crate::store::atomic_json(
-        &child(&root, Path::new(".desktop.json"))?,
-        &Metadata {
-            icon: Some(filename),
-            accent: crate::theme::from_art(&std::fs::read(source)?),
-        },
-    )
+    let bytes = crate::cache::read(source, 8 * 1024 * 1024)
+        .context("Choose a readable image smaller than 8 MB.")?;
+    save_artwork(&profile_root(id)?, &bytes, &ext)
+}
+
+fn save_artwork(root: &Path, bytes: &[u8], ext: &str) -> Result<()> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .context("Choose a valid image up to 4096 pixels per side.")?;
+    let id = uuid::Uuid::new_v4();
+    let filename = format!(".pack-icon-{id}.{ext}");
+    let original = child(root, Path::new(&filename))?;
+    let tile = format!(".pack-thumb-{id}.png");
+    let thumb = child(root, Path::new(&tile))?;
+    let metadata = child(root, Path::new(".desktop.json"))?;
+    let make_tile = image.width().max(image.height()) > 160;
+    crate::cache::write(&original, bytes)?;
+    let result = (|| {
+        if make_tile {
+            // Match ObjectFit::Cover for square rows without changing the banner.
+            let side = image.width().min(image.height());
+            let square = image.crop_imm(
+                (image.width() - side) / 2,
+                (image.height() - side) / 2,
+                side,
+                side,
+            );
+            let mut data = std::io::Cursor::new(Vec::new());
+            square
+                .thumbnail(160, 160)
+                .write_to(&mut data, image::ImageFormat::Png)?;
+            crate::cache::write(&thumb, data.get_ref())?;
+        }
+        crate::store::atomic_json(
+            &metadata,
+            &Metadata {
+                icon: Some(filename),
+                thumbnail: make_tile.then_some(tile),
+                accent: crate::theme::from_art(&image),
+            },
+        )
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(original);
+        let _ = std::fs::remove_file(thumb);
+    }
+    result
 }
 pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdateProfileRequest> {
     let [name, _, _, ram, java, args, _] = values;
@@ -363,6 +419,24 @@ mod tests {
             ["A", "B"]
         );
         assert!(mods.iter().all(|m| m.optional && !m.enabled));
+    }
+
+    #[test]
+    fn artwork_keeps_original_and_uses_small_tiles_with_legacy_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("pack");
+        std::fs::create_dir(&root).unwrap();
+        let original = include_bytes!("../assets/winter.jpg");
+        save_artwork(&root, original, "jpg").unwrap();
+        let details = || details_at(temp.path(), "pack").unwrap();
+        let full = details().artwork(false).unwrap().clone();
+        let tile = details().artwork(true).unwrap().clone();
+        assert_eq!(std::fs::read(&full).unwrap(), original);
+        assert_eq!(image::image_dimensions(&tile).unwrap(), (160, 160));
+        assert!(save_artwork(&root, b"invalid", "png").is_err());
+        assert_eq!(details().artwork(false), Some(&full));
+        std::fs::remove_file(tile).unwrap();
+        assert_eq!(details().artwork(true), Some(&full));
     }
 
     #[test]

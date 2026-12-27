@@ -87,17 +87,8 @@ pub fn fallback_accent(id: &str) -> u32 {
 pub fn tile_bg(accent: u32) -> u32 {
     mix(0x292929, accent, 0.16)
 }
-pub fn from_art(bytes: &[u8]) -> Option<u32> {
-    use image::ImageReader;
-    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(40, 40).to_rgb8();
+pub fn from_art(image: &image::DynamicImage) -> Option<u32> {
+    let image = image.thumbnail(40, 40).to_rgb8();
     let mut bins = std::collections::BTreeMap::<u32, u32>::new();
     for p in image.pixels() {
         let [r, g, b] = p.0;

@@ -77,14 +77,30 @@ fn field(label: &str, input: &Entity<TextInput>) -> Div {
 
 impl Desktop {
     fn art(&self, _index: usize, id: Option<&str>) -> AnyElement {
-        let image = if let Some(path) = id.and_then(|id| self.pack_details.get(id)?.icon.as_ref()) {
+        self.pack_image(id, false)
+    }
+    fn pack_image(&self, id: Option<&str>, small: bool) -> AnyElement {
+        let image = if let Some(path) = id.and_then(|id| self.pack_details.get(id)?.artwork(small))
+        {
             Some(img(path.clone()))
         } else {
-            match id {
-                Some("winterpack") => Some(img(self.illustrations[0].clone())),
-                Some("dylans-modpack") => Some(img(self.illustrations[1].clone())),
+            // Copy embedded JPEG data only when the corresponding pack is shown.
+            static WINTER: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+            static DYLAN: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+            let builtin = match id {
+                Some("winterpack") => {
+                    Some((&WINTER, include_bytes!("../assets/winter.jpg").as_slice()))
+                }
+                Some("dylans-modpack") => {
+                    Some((&DYLAN, include_bytes!("../assets/dylan.jpg").as_slice()))
+                }
                 _ => None,
-            }
+            };
+            builtin.map(|(cache, bytes)| {
+                img(cache
+                    .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes.to_vec())))
+                    .clone())
+            })
         };
         let container = div()
             .size_full()
@@ -551,7 +567,7 @@ impl Desktop {
                                 .size(px(48.))
                                 .rounded_md()
                                 .overflow_hidden()
-                                .child(self.art(i, Some(&p.id))),
+                                .child(self.pack_image(Some(&p.id), true)),
                         )
                         .child(
                             div()
@@ -606,7 +622,7 @@ impl Desktop {
         )))
     }
 
-    fn library_v2(&self, cx: &mut Context<Self>) -> Div {
+    fn library_v2(&self, viewport: Pixels, cx: &mut Context<Self>) -> Div {
         if self.editing.is_some() {
             return self.editor_v2(cx);
         }
@@ -617,7 +633,11 @@ impl Desktop {
             return self.library_placeholder("Library", cx);
         }
         let query = self.library_search.read(cx).content.to_lowercase();
-        let mut list = div().flex().flex_col().gap_1();
+        let mut list = div().flex().flex_col().gap(px(4.));
+        // Retain the focusable row and the single page scrollbar. Skip expensive
+        // image, text and progress elements well outside the visible area.
+        let scroll = -f32::from(self.page_scroll.offset().y);
+        let mut top = 0.0;
         let mut matched = 0;
         for (i, p) in self
             .profiles
@@ -626,16 +646,25 @@ impl Desktop {
             .filter(|(_, p)| query.is_empty() || p.name.to_lowercase().contains(&query))
         {
             matched += 1;
+            let progress = self
+                .preparations
+                .get(&p.id)
+                .and_then(|s| model::install_line(s).map(|l| (l, s)));
+            let height = if progress.is_some() { 88. } else { 68. };
+            let visible =
+                top + height >= scroll - 640. && top <= scroll + f32::from(viewport) + 320.;
+            top += height + 4.;
             list = list.child(
                 div()
                     .id(SharedString::from(format!("library-row-{i}")))
                     .tab_index(0)
                     .px_2()
                     .py_2()
-                    .min_h(px(68.))
+                    .h(px(height))
+                    .flex_shrink_0()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if i == self.selected { 0xe7e5e4 } else { PANEL }))
+                    .border_color(rgb(if i == self.selected { EDGE } else { PANEL }))
                     .bg(rgb(if i == self.selected { SELECT } else { PANEL }))
                     .hover(|d| d.bg(rgb(SELECT)))
                     .cursor_pointer()
@@ -647,67 +676,64 @@ impl Desktop {
                         }
                     }))
                     .focus(|d| d.border_color(rgb(LIME)))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .size(px(48.))
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .overflow_hidden()
-                            .child(self.art(i, Some(&p.id))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px(2.))
+                    .when(visible, |row| {
+                        row.flex()
+                            .items_center()
+                            .gap_3()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(p.name.clone()),
+                                    .size(px(48.))
+                                    .flex_shrink_0()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .child(self.pack_image(Some(&p.id), true)),
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .line_height(px(16.))
-                                    .text_color(rgb(MUTED))
-                                    .child(format!(
-                                        "{} · {}",
-                                        p.game_version,
-                                        model::loader(&p.loader)
-                                    )),
-                            )
-                            .when_some(
-                                self.preparations
-                                    .get(&p.id)
-                                    .and_then(|s| model::install_line(s).map(|l| (l, s))),
-                                |d, (line, (_, percent, active))| {
-                                    let d = d.child(
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(p.name.clone()),
+                                    )
+                                    .child(
                                         div()
                                             .text_xs()
                                             .line_height(px(16.))
                                             .text_color(rgb(MUTED))
-                                            .truncate()
-                                            .child(line),
-                                    );
-                                    d.when_some(percent.filter(|_| *active), |row, value| {
-                                        row.child(
-                                            progress_bar(value, self.pack_accent(&p.id))
-                                                .mt_1()
-                                                .h(px(3.)),
-                                        )
-                                    })
-                                },
-                            ),
-                    ),
+                                            .child(format!(
+                                                "{} · {}",
+                                                p.game_version,
+                                                model::loader(&p.loader)
+                                            )),
+                                    )
+                                    .when_some(progress, |d, (line, (_, percent, active))| {
+                                        let d = d.child(
+                                            div()
+                                                .text_xs()
+                                                .line_height(px(16.))
+                                                .text_color(rgb(MUTED))
+                                                .truncate()
+                                                .child(line),
+                                        );
+                                        d.when_some(percent.filter(|_| *active), |row, value| {
+                                            row.child(
+                                                progress_bar(value, self.pack_accent(&p.id))
+                                                    .mt_1()
+                                                    .h(px(3.)),
+                                            )
+                                        })
+                                    }),
+                            )
+                    }),
             );
         }
         if matched == 0 {
@@ -861,13 +887,16 @@ impl Desktop {
                     ))
                 }),
         );
+        // Follow long lists without introducing a second scrolling surface.
+        // Stop at the last screen of rows so the bottom actions stay reachable.
+        let follow = (scroll - 96.).clamp(0., (top - f32::from(viewport)).max(0.));
         page = page.child(
             div()
                 .flex()
                 .items_start()
                 .gap_6()
                 .child(pack_list)
-                .child(detail),
+                .child(detail.mt(px(follow))),
         );
         page
     }
@@ -2026,7 +2055,7 @@ impl Desktop {
             self.page == Page::Library && self.editing.is_none() && self.import.is_some();
         let content = match self.page {
             Page::Home => self.home_v2(cx),
-            Page::Library => self.library_v2(cx),
+            Page::Library => self.library_v2(window.viewport_size().height, cx),
             Page::Discover => self.discover_v2(cx),
             Page::Settings => self.settings_v2(cx),
         };

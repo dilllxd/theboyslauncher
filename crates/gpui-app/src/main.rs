@@ -200,7 +200,6 @@ struct Desktop {
     mod_generation: u64,
     memory_policy: ram::Policy,
     machine: ram::Machine,
-    illustrations: [Arc<Image>; 2],
     app_mark: Arc<Image>,
     pack_details: std::collections::HashMap<String, library::PackDetails>,
     store_pending: Option<(store::Pack, bool)>,
@@ -389,16 +388,6 @@ impl Desktop {
                 ImageFormat::Png,
                 branding::SMALL_PNG.to_vec(),
             )),
-            illustrations: [
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Jpeg,
-                    include_bytes!("../assets/winter.jpg").to_vec(),
-                )),
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Jpeg,
-                    include_bytes!("../assets/dylan.jpg").to_vec(),
-                )),
-            ],
             pack_details: Default::default(),
             store_pending: None,
 
@@ -429,8 +418,11 @@ impl Desktop {
             task: None,
         };
         cx.observe(&app.search, |_, _, cx| cx.notify()).detach();
-        cx.observe(&app.library_search, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe(&app.library_search, |app, _, cx| {
+            app.page_scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        })
+        .detach();
         for field in &app.edit_fields {
             cx.observe(field, |app, _, cx| app.queue_autosave(cx))
                 .detach();
