@@ -182,15 +182,24 @@ pub fn add(id: &str, path: &Path) -> Result<()> {
     let root = profile_root(id)?;
     let filename = path.file_name().context("Missing mod filename")?;
     let target = child(&root, &Path::new("mods").join(filename))?;
-    std::fs::create_dir_all(target.parent().unwrap())?;
-    // create_new prevents overwriting an existing mod or following a raced symlink.
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(target)?;
-    std::io::copy(&mut std::fs::File::open(path)?, &mut out)?;
+    copy_mod(std::fs::File::open(path)?, &target)
+}
+
+fn copy_mod(mut source: impl std::io::Read, target: &Path) -> Result<()> {
+    ensure!(
+        !target.try_exists()?,
+        "A mod with this name already exists."
+    );
+    let dir = target.parent().context("Missing mods folder")?;
+    std::fs::create_dir_all(dir)?;
+    // A partial copy must never be loaded as a mod. Keep staging beside the
+    // destination and refuse to replace a file that appeared during the copy.
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::copy(&mut source, staged.as_file_mut())?;
+    staged.persist_noclobber(target).map_err(|e| e.error)?;
     Ok(())
 }
+
 #[derive(Default, Deserialize, Serialize)]
 pub struct Metadata {
     pub icon: Option<String>,
@@ -309,6 +318,27 @@ pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdatePro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_mod_copies_leave_no_jar_and_retry_never_overwrites_another_mod() {
+        use std::io::{Error, Read};
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(Error::other("source disconnected"))
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path().join("mods");
+        let target = mods.join("extra.jar");
+        assert!(copy_mod(b"partial".as_slice().chain(Broken), &target).is_err());
+        assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
+
+        copy_mod(b"complete".as_slice(), &target).unwrap();
+        assert!(copy_mod(b"other".as_slice(), &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"complete");
+        assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 1);
+    }
+
     #[test]
     fn mod_scan_distinguishes_an_unreadable_inventory_from_an_empty_list_and_recovers() {
         let tmp = tempfile::tempdir().unwrap();
