@@ -57,13 +57,14 @@ fn format_process_log(summary: &ManagedProcessSummary) -> String {
         lines.push(format!("  {}={}", env_var.key, env_var.value));
     }
     lines.extend([String::new(), "output:".to_owned()]);
-    let mut output = String::new();
     for line in &summary.output {
-        use std::fmt::Write;
-        writeln!(output, "{:?}: {}", line.stream, line.line).unwrap();
+        lines.push(format!("{:?}: {}", line.stream, line.line));
     }
-    lines.push(tbl_log_redact::redact(&output));
-    lines.join("\n")
+    lines.push(String::new());
+    tbl_log_redact::redact(&lines.join(
+        "
+",
+    ))
 }
 
 pub(super) fn redact_process_command_spec(spec: &ProcessCommandSpec) -> ProcessCommandSpec {
@@ -101,15 +102,23 @@ pub(super) fn redact_process_args(args: &[String]) -> Vec<String> {
 }
 
 fn is_sensitive_process_arg(argument: &str) -> bool {
+    let Some(key) = argument
+        .strip_prefix("--")
+        .or_else(|| argument.strip_prefix("-D"))
+    else {
+        return false;
+    };
     matches!(
-        argument,
-        "--accessToken"
-            | "--access_token"
-            | "--token"
-            | "--session"
-            | "--clientToken"
-            | "--refreshToken"
-            | "--password"
+        key.to_ascii_lowercase().replace(['-', '_'], "").as_str(),
+        "accesstoken"
+            | "token"
+            | "session"
+            | "sessionid"
+            | "clienttoken"
+            | "refreshtoken"
+            | "password"
+            | "apikey"
+            | "authorization"
     )
 }
 
@@ -126,11 +135,12 @@ fn redact_process_env(env: &[ProcessEnvVar]) -> Vec<ProcessEnvVar> {
         .collect()
 }
 
-fn is_sensitive_process_env_key(key: &str) -> bool {
-    let normalized = key.to_ascii_lowercase();
+pub(super) fn is_sensitive_process_env_key(key: &str) -> bool {
+    let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
     normalized.contains("token")
         || normalized.contains("secret")
         || normalized.contains("password")
         || normalized.contains("credential")
-        || normalized.contains("api_key")
+        || normalized.contains("apikey")
+        || normalized.contains("authorization")
 }

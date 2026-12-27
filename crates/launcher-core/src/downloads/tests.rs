@@ -368,33 +368,41 @@ fn murmur2_fingerprint_ignores_whitespace_across_buffer_boundaries() {
 #[tokio::test]
 async fn interrupted_verified_download_resumes_only_at_the_exact_offset() {
     use std::io::{BufRead, BufReader};
-    for (range, suffix, success) in [
-        ("5-10/11", " retry", true),
-        ("4-9/11", " retry", false),
-        ("5-10/11", " wrong", false),
+    let partial = |range, suffix| {
+        format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}\r\nContent-Length: 6\r\nConnection: close\r\n\r\n{suffix}")
+    };
+    for (response, verified, success) in [
+        (partial("5-10/11", " retry"), true, true),
+        (partial("4-9/11", " retry"), true, false),
+        (partial("5-10/11", " wrong"), true, false),
+        (http_response("200 OK", "hello retry"), true, true),
+        (http_response("200 OK", "hello retry"), false, true),
     ] {
         let root = tempfile::tempdir().unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let item = DownloadItem {
             url: format!("http://{}/file", listener.local_addr().unwrap()),
-            sha256: Some(format!("{:x}", Sha256::digest(b"hello retry"))),
+            sha256: verified.then(|| format!("{:x}", Sha256::digest(b"hello retry"))),
             size: Some(11),
             ..fixture(&root.path().join("client.jar"))
         };
         let server = std::thread::spawn(move || {
-            for response in [
-                "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello".to_owned(),
-                format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}\r\nContent-Length: 6\r\nConnection: close\r\n\r\n{suffix}"),
-            ] {
+            let first = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello";
+            for (index, body) in [first, response.as_str()].into_iter().enumerate() {
                 let (mut socket, _) = listener.accept().unwrap();
                 let headers = BufReader::new(&socket)
                     .lines()
                     .map(|line| line.unwrap())
                     .take_while(|line| !line.is_empty())
                     .collect::<Vec<_>>();
-                socket.write_all(response.as_bytes()).unwrap();
-                if response.contains("206 Partial") {
-                    assert!(headers.iter().any(|line| line.eq_ignore_ascii_case("range: bytes=5-")));
+                socket.write_all(body.as_bytes()).unwrap();
+                let range = headers
+                    .iter()
+                    .find(|line| line.to_ascii_lowercase().starts_with("range:"));
+                if index == 1 && verified {
+                    assert!(range.is_some_and(|line| line.eq_ignore_ascii_case("range: bytes=5-")));
+                } else {
+                    assert!(range.is_none());
                 }
             }
         });

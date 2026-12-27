@@ -8,8 +8,8 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)(\b(?:authorization|cookie|set-cookie)[ \t]*[:=])[^\r\n]*", "${1} [hidden]"),
         (r"(?i)([?&](?:sig|signature|x-amz-signature|token|code)=)[^&\s#]+", "${1}[hidden]"),
         (r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [hidden]"),
-        (r#"(?i)(--(?:access[_-]?token|session|client[_-]?token|refresh[_-]?token|token|username|uuid)(?:"|')?(?:\s*[,=:]\s*|\s+))(?:"[^"]*"|'[^']*'|[^\s,\]]+)"#, "${1}[hidden]"),
-        (r#"(?i)((?:"|')?(?:access[_-]?token|refresh[_-]?token|client[_-]?token|session(?:[_-]?id)?|authorization|api[_-]?key|password)(?:"|')?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;\]}]+)"#, "${1}[hidden]"),
+        (r#"(?i)(--(?:access[_-]?token|session|client[_-]?token|refresh[_-]?token|token|password|api[_-]?key|username|uuid)(?:"|')?(?:\s*[,=:]\s*|\s+))(?:\[redacted\]|"[^"]*"|'[^']*'|[^\s,\]]+)"#, "${1}[hidden]"),
+        (r#"(?i)((?:"|')?(?:access[_-]?token|refresh[_-]?token|client[_-]?token|session(?:[_-]?id)?|authorization|api[_-]?key|password)(?:"|')?\s*[:=]\s*)(?:\[redacted\]|"[^"]*"|'[^']*'|[^\s,;\]}]+)"#, "${1}[hidden]"),
         (r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", "[token hidden]"),
         (r"(?i)(?:[a-z]:[\\/]+users[\\/]+[^\\/\r\n]+|/(?:Users|home)/[^/\s]+|/root)","~"),
         (r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b","[email hidden]"),
@@ -68,6 +68,8 @@ mod tests {
             "https://example.invalid/file?x=1&sig=privatefixture&next=public",
             "Cookie: name=public; value=privatefixture",
             "--token privatefixture",
+            "--api-key privatefixture",
+            "--password privatefixture",
             "--access_token=privatefixture",
         ] {
             let clean = redact(&format!("{text}\nnext line"));
