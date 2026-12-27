@@ -1074,7 +1074,8 @@ fn process_registry_captures_output_after_process_exits() {
         summary.id,
         80,
         Duration::from_millis(25),
-        |process| process.state == ManagedProcessState::Exited,
+        // The two pipe readers can finish after the process itself exits.
+        |process| process.state == ManagedProcessState::Exited && process.output.len() >= 2,
     );
 
     assert_eq!(latest.state, ManagedProcessState::Exited);
