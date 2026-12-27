@@ -163,7 +163,7 @@ struct Desktop {
     library_loaded: bool,
     page: Page,
     profiles: Vec<ProfileSummary>,
-    hits: Vec<DiscoverModpackSearchResult>,
+    hits: Load<Vec<DiscoverModpackSearchResult>>,
     discovery_origins: std::collections::HashMap<String, (String, String)>,
     settings: LauncherSettings,
     account: Option<String>,
@@ -332,7 +332,7 @@ impl Desktop {
             library_loaded: preview,
             page,
             profiles: vec![],
-            hits: vec![],
+            hits: Load::Ready(Vec::new()),
             discovery_origins: Default::default(),
             settings,
             account: None,
@@ -488,14 +488,14 @@ impl Desktop {
                 app.preparations
                     .insert("error-pack".into(), ("Failed".into(), Some(10), false));
             }
-            app.hits = model::sample_hits();
+            let hits = model::sample_hits();
             if requested == "discover-modrinth" {
                 app.page = Page::Discover;
                 app.preferences.modrinth = true;
                 app.provider = 1;
                 // Exact-identity fixture. First two results are uninstalled; the third
                 // is installed under a different local name to prove title independence.
-                if let (Some(hit), Some(template)) = (app.hits.get(2), app.profiles.first()) {
+                if let (Some(hit), Some(template)) = (hits.get(2), app.profiles.first()) {
                     let mut profile = template.clone();
                     profile.id = "preview-external-installed".into();
                     profile.name = "Renamed external pack".into();
@@ -506,6 +506,7 @@ impl Desktop {
                     app.profiles.push(profile);
                 }
             }
+            app.hits = Load::Ready(hits);
             app.status = "Preview only. Sample worlds are not installed.".into();
         }
         // Start the local read on the worker while GPUI creates the window.
@@ -678,7 +679,7 @@ impl Desktop {
             Message::AccountHeads(heads) => self.switcher.apply_heads(heads),
             Message::Accounts(accounts) => self.switcher.accounts = accounts,
             Message::Search(hits) => {
-                self.hits = hits;
+                self.hits = Load::Ready(hits);
                 self.selected = 0;
             }
             Message::PendingPreparations(ids) => {
@@ -790,6 +791,12 @@ impl Desktop {
             }
             Message::AuthUrl(url) => self.auth_url = Some(url),
             Message::Done(result) => {
+                // Commands are single-flight. A successful search sends its results before Done.
+                if matches!(self.hits, Load::Loading) {
+                    if let Err(error) = &result {
+                        self.hits = Load::Failed(model::clean(error));
+                    }
+                }
                 if let Some(s) = self.import.as_mut() {
                     match s.stage {
                         import_ui::Stage::Running => {
@@ -886,7 +893,10 @@ impl Desktop {
             self.busy = true;
             self.error = false;
             self.progress = None;
-            self.status = "Working...".into();
+            if matches!(command, Command::Search(..)) {
+                self.hits = Load::Loading;
+            }
+            self.status = "Working…".into();
             let service = self.service.clone();
             let result_tx = self.result_tx.clone();
             self.task = Some(self.runtime.spawn(async move {
@@ -1093,7 +1103,7 @@ impl Desktop {
             Act::Select(i) => self.selected = i,
             Act::Provider(i) => {
                 self.provider = i;
-                self.hits.clear();
+                self.hits = Load::Ready(Vec::new());
                 self.selected = 0;
                 self.detail = None;
                 if i > 0 {
