@@ -34,6 +34,18 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def previous_feeds(feeds, remote, repo, tag):
+    # One release lookup for all platforms. gh may succeed when only some
+    # patterns match, so require every index seen in the release snapshot.
+    names = sorted({feed.name for feed in feeds if feed.name in remote})
+    if not names:
+        return {}
+    patterns = [arg for name in names for arg in ("--pattern", name)]
+    with tempfile.TemporaryDirectory() as tmp:
+        gh("release", "download", tag, "--repo", repo, *patterns, "--dir", tmp)
+        return {name: json.loads((Path(tmp) / name).read_bytes()) for name in names}
+
+
 def publish(root, repo, channel):
     tag = "launcher-" + channel
     # The workflows already target an existing channel release. Fail closed if
@@ -50,14 +62,10 @@ def publish(root, repo, channel):
     staged = set()
     pending = []
     indexes = {}
+    history = previous_feeds(feeds, remote, repo, tag)
     for feed in feeds:
         current = json.loads(feed.read_text())
-        previous = {"Assets": []}
-        if feed.name in remote:
-            with tempfile.TemporaryDirectory() as tmp:
-                gh("release", "download", tag, "--repo", repo, "--pattern", feed.name, "--dir", tmp)
-                previous = json.loads((Path(tmp) / feed.name).read_text())
-        combined = merged_feed(previous, current)
+        combined = merged_feed(history.get(feed.name, {"Assets": []}), current)
         files = [f for f in feed.parent.iterdir() if f.is_file() and
                  (f.suffix.lower() in {".nupkg", ".exe", ".zip", ".pkg", ".appimage", ".ps1"})]
         if not files:
@@ -95,6 +103,9 @@ def publish(root, repo, channel):
     # one failed transfer cannot leave several platforms without an index.
     for feed, combined in indexes.values():
         feed.write_text(json.dumps(combined, indent=2) + "\n")
+        if remote.get(feed.name, {}).get("digest") == "sha256:" + sha256(feed):
+            print("Unchanged", feed.name)
+            continue
         gh("release", "upload", tag, feed, "--repo", repo, "--clobber")
         print("Published", feed.name, "with", len(combined["Assets"]), "entries")
 
