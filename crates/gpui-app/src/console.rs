@@ -216,15 +216,36 @@ fn crash_hint(line: &str) -> Option<&'static str> {
     if line.contains("java.lang.OutOfMemoryError: Java heap space")
         || line.contains("java.lang.OutOfMemoryError: GC overhead limit exceeded")
     {
-        Some("Minecraft ran out of memory. Check this pack’s memory setting or remove recently added mods.")
+        Some("Minecraft ran out of memory. Open Edit pack → Memory and try Auto if you set a limit manually.")
     } else if line.contains("Could not reserve enough space for") {
-        Some("Java couldn’t reserve enough memory. Close other apps and try again.")
+        Some("Java couldn’t reserve enough memory. Close other apps or turn on Auto under Edit pack → Memory.")
     } else if line.contains("java.lang.UnsupportedClassVersionError") {
-        Some("This pack needs a different Java version. Check the Java location in Edit pack and make sure your mods match the pack.")
+        Some("Java couldn’t load this version of the game or a mod. Check Edit pack → Advanced options → Java location and undo recent mod changes.")
+    } else if line
+        .trim_end()
+        .ends_with("Could not find or load main class net.minecraft.client.main.Main")
+    {
+        Some("Java couldn’t find Minecraft’s game files. Open Edit pack → Repair or remove pack → Repair game files.")
+    } else if line.contains("Invalid maximum heap size:")
+        || line.contains("Invalid initial heap size:")
+    {
+        Some("Java rejected the memory setting. Turn on Auto under Edit pack → Memory and check Extra Java options for memory limits.")
+    } else if line.contains("Unrecognized VM option") || line.starts_with("Unrecognized option:") {
+        Some("Java rejected a startup option. Check Edit pack → Advanced options → Extra Java options and undo recent changes.")
+    } else if line.contains("DuplicateModsFoundException") || line.contains("Found duplicate mods:")
+    {
+        Some("The loader found duplicate mods. Open Edit pack and check for two copies of the same mod.")
+    } else if line.contains("Mod '")
+        && line.contains(" requires ")
+        && line.contains("which is missing!")
+    {
+        Some("A required mod is missing. Open Edit pack to check which mod you need or undo the last mod change.")
+    } else if line.contains("cannot access the file because it is being used by another process") {
+        Some("Another app is using a game file. Close other copies of Minecraft and any open pack files, then try again.")
     } else if line.contains("GLFW error 65542") || line.contains("GLFW error 65543") {
         Some("Minecraft couldn’t start its graphics. Check for a graphics driver update and try again.")
     } else if line.contains("Incompatible mods found!") || line.contains("Incompatible mod set!") {
-        Some("Some mods don’t work together. Check the log for mod names and undo recent changes.")
+        Some("Some mods don’t work together. Open Edit pack to check for conflicts and undo recent mod changes.")
     } else if line.contains("No space left on device")
         || line.contains("There is not enough space on the disk")
     {
@@ -1061,6 +1082,39 @@ mod tests {
             crash_hint("OutOfMemoryError: unable to create native thread"),
             None
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn crash_advice_is_specific_to_the_failure_and_never_repeats_log_input() {
+        for (line, next_step) in [
+            (
+                "Error: Could not find or load main class net.minecraft.client.main.Main",
+                "Repair game files",
+            ),
+            ("Unrecognized VM option 'private'", "Extra Java options"),
+            ("Invalid maximum heap size: -Xmxprivate", "Memory"),
+            ("DuplicateModsFoundException: private", "duplicate"),
+            (
+                "Mod 'private' requires version 2 of library, which is missing!",
+                "missing",
+            ),
+            (
+                "The process cannot access the file because it is being used by another process",
+                "Close",
+            ),
+        ] {
+            let advice = crash_hint(line).unwrap_or_else(|| panic!("no advice for {line}"));
+            assert!(advice.contains(next_step), "{advice}");
+            assert!(!advice.contains("private"));
+        }
+        for line in [
+            "ClassNotFoundException: org.example.SomeMod",
+            "Error: Could not find or load main class custom.bootstrap",
+            "Mod 'test' requires version 2 of library",
+            "Optional resource is missing!",
+        ] {
+            assert_eq!(crash_hint(line), None);
+        }
     }
 
     #[::core::prelude::v1::test]

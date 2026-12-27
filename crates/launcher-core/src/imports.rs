@@ -45,6 +45,9 @@ pub struct ImportSource {
     pub loader: Option<ModLoader>,
     pub loader_version: Option<String>,
     pub memory_mb: Option<u32>,
+    pub resolution: Option<shared::ProfileResolution>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub curseforge_files: BTreeMap<String, CurseForgeIdentity>,
     pub java_path: Option<String>,
     pub jvm_args: Vec<String>,
     pub icon_path: Option<String>,
@@ -145,6 +148,8 @@ fn base(path: &Path, format: ImportFormat) -> ImportSource {
         loader: None,
         loader_version: None,
         memory_mb: None,
+        resolution: None,
+        curseforge_files: Default::default(),
         java_path: None,
         jvm_args: vec![],
         icon_path: find_import_icon_path(path),
@@ -265,6 +270,19 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
         if let Some(name) = values.get("name") {
             s.name = (*name).into();
         }
+        if values.get("OverrideWindow") == Some(&"true")
+            && values.get("LaunchMaximized") != Some(&"true")
+        {
+            s.resolution = values
+                .get("MinecraftWinWidth")
+                .and_then(|w| w.parse().ok())
+                .zip(
+                    values
+                        .get("MinecraftWinHeight")
+                        .and_then(|h| h.parse().ok()),
+                )
+                .map(|(width, height)| shared::ProfileResolution { width, height });
+        }
         if values.get("OverrideMemory") == Some(&"true") {
             s.memory_mb = values.get("MaxMemAlloc").and_then(|v| v.parse().ok());
         }
@@ -329,6 +347,7 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
                 &["/baseModLoader/forgeVersion", "/baseModLoader/version"],
             ),
         );
+        s.curseforge_files = curseforge_files(&v);
         s.memory_mb = number(&v, &["/allocatedMemory"]).and_then(|n| n.try_into().ok());
         s.java_path = string(&v, &["/javaPath"]);
         args(&mut s, string(&v, &["/javaArgsOverride"]));
@@ -668,6 +687,9 @@ fn official_with_manifest(
                 path.join(dir)
             });
         }
+        s.resolution = p
+            .get("resolution")
+            .and_then(|r| serde_json::from_value(r.clone()).ok());
         s.java_path = string(p, &["/javaDir"]);
         args(&mut s, string(p, &["/javaArgs"]));
         s.last_played = string(p, &["/lastUsed"]);
@@ -1058,6 +1080,18 @@ fn collect_files(
     Ok(())
 }
 
+// Treat heap flags as settings. Passing them through would override automatic
+// memory selection and fail profile validation before the pack can be copied.
+fn heap_mb(value: &str) -> Option<u32> {
+    let value = value.to_ascii_lowercase();
+    let mb = if let Some(g) = value.strip_suffix('g') {
+        g.parse::<u32>().ok()?.checked_mul(1024)?
+    } else {
+        value.strip_suffix('m')?.parse().ok()?
+    };
+    (MIN_MEMORY_MB..=MAX_MEMORY_MB).contains(&mb).then_some(mb)
+}
+
 /// Dry run. No source or destination writes, network requests or account migration.
 /// Duplicate names allocate a new suffix, existing destination content is never merged.
 pub fn plan_import(
@@ -1083,7 +1117,18 @@ pub fn plan_import_in_batch(
     let name = request.name.trim();
     ensure!(!name.is_empty(), "Choose a name for the imported instance");
     ensure!(name.len() <= 200, "instance name is too long");
-    let source = request.source;
+    let mut source = request.source;
+    let mut heap = None;
+    source.jvm_args.retain(|arg| {
+        let arg = arg.trim();
+        if let Some(value) = arg.strip_prefix("-Xmx") {
+            heap = heap_mb(value);
+            false
+        } else {
+            !arg.starts_with("-Xms")
+        }
+    });
+    source.memory_mb = source.memory_mb.filter(|mb| *mb != 0).or(heap);
     let version = source.game_version.as_ref().filter(|v| !v.is_empty())
         .context("We couldn’t find this pack’s Minecraft version. Open it in the original launcher and try again.")?;
     let kind = source
@@ -1161,7 +1206,7 @@ pub fn plan_import_in_batch(
             f.relative_path
         );
     }
-    let profile = ProfileSummary {
+    let mut profile = ProfileSummary {
         id,
         name,
         loader: kind,
@@ -1175,6 +1220,16 @@ pub fn plan_import_in_batch(
         java_runtime_override_path: source.java_path.clone(),
     };
     validate_profiles(std::slice::from_ref(&profile))?;
+    if let Some(size) = source.resolution.clone() {
+        profile.resolution = Some(size);
+        if validate_profiles(std::slice::from_ref(&profile)).is_err() {
+            profile.resolution = None;
+            warnings.push(
+                "The original window size is unsupported. Minecraft will use its default size."
+                    .into(),
+            );
+        }
+    }
     if !profile.jvm_args.is_empty() || profile.java_runtime_override_path.is_some() {
         warnings.push(
             "This pack uses custom Java settings that can run programs. Check them before playing."
@@ -1466,9 +1521,12 @@ where
     progress("Identifying copied mods", 90)?;
     let mut warnings = plan.warnings.clone();
     // Identity resolution is best-effort and never changes copied mod bytes.
-    if let Err(error) = tokio::time::timeout(Duration::from_secs(8), resolve_imported_mods(&staged))
-        .await
-        .unwrap_or_else(|_| Err(anyhow!("Mod identity lookup timed out")))
+    if let Err(error) = tokio::time::timeout(
+        Duration::from_secs(8),
+        resolve_imported_mods(&staged, &plan.source.curseforge_files),
+    )
+    .await
+    .unwrap_or_else(|_| Err(anyhow!("Mod identity lookup timed out")))
     {
         warnings.push(format!("Mod identity lookup unavailable: {error}. Copied mods remain usable, but unresolved mods are not managed."));
     }
@@ -1700,9 +1758,68 @@ pub fn imported_loader_version(
     Ok(version)
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CurseForgeIdentity {
+    pub project_id: u64,
+    pub file_id: u64,
+}
+
+// Local launcher metadata is advisory. Never use these IDs as permission to
+// download or execute anything. Conflicting mappings are left unresolved.
+fn curseforge_files(instance: &Value) -> BTreeMap<String, CurseForgeIdentity> {
+    let mut files = BTreeMap::new();
+    let Some(addons) = instance.get("installedAddons").and_then(Value::as_array) else {
+        return BTreeMap::new();
+    };
+    for addon in addons {
+        let Some(project_id) = number(addon, &["/addonID"]).filter(|id| *id > 0) else {
+            continue;
+        };
+        let Some(file_id) = number(addon, &["/installedFile/id"]).filter(|id| *id > 0) else {
+            continue;
+        };
+        let Some(hashes) = addon
+            .pointer("/installedFile/hashes")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for hash in hashes {
+            let Some(value) = hash.get("value").and_then(Value::as_str) else {
+                continue;
+            };
+            if number(hash, &["/algo"]) != Some(1)
+                || value.len() != 40
+                || !value.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let id = CurseForgeIdentity {
+                project_id,
+                file_id,
+            };
+            files
+                .entry(value.to_ascii_lowercase())
+                .and_modify(|existing: &mut Option<CurseForgeIdentity>| {
+                    if existing.as_ref() != Some(&id) {
+                        *existing = None;
+                    }
+                })
+                .or_insert(Some(id));
+        }
+    }
+    files
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedModIdentity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curseforge: Option<CurseForgeIdentity>,
     pub relative_path: String,
     pub sha1: String,
     pub project_id: Option<String>,
@@ -1744,7 +1861,10 @@ pub fn load_imported_mod_identities(
     Ok(serde_json::from_value(json(p)?)?)
 }
 
-async fn resolve_imported_mods(stage: &Path) -> Result<()> {
+fn inventory_mods(
+    stage: &Path,
+    curseforge: &BTreeMap<String, CurseForgeIdentity>,
+) -> Result<Vec<ImportedModIdentity>> {
     let mut mods = vec![];
     if let Ok(entries) = fs::read_dir(stage.join("mods")) {
         for e in entries {
@@ -1766,9 +1886,11 @@ async fn resolve_imported_mods(stage: &Path) -> Result<()> {
                 }
                 hash.update(&bytes[..n]);
             }
+            let sha1 = format!("{:x}", hash.finalize());
             mods.push(ImportedModIdentity {
+                curseforge: curseforge.get(&sha1).cloned(),
                 relative_path: format!("mods/{name}"),
-                sha1: format!("{:x}", hash.finalize()),
+                sha1,
                 project_id: None,
                 version_id: None,
                 version_number: None,
@@ -1776,6 +1898,14 @@ async fn resolve_imported_mods(stage: &Path) -> Result<()> {
         }
     }
     mods.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(mods)
+}
+
+async fn resolve_imported_mods(
+    stage: &Path,
+    curseforge: &BTreeMap<String, CurseForgeIdentity>,
+) -> Result<()> {
+    let mut mods = inventory_mods(stage, curseforge)?;
     let path = stage.join("imported-mods.json");
     // Persist unresolved local inventory before any networking, including timeouts.
     fs::write(&path, serde_json::to_vec_pretty(&mods)?)?;

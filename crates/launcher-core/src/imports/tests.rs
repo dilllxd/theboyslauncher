@@ -533,6 +533,7 @@ fn loader_plan_precedence_and_corrupt_pin_never_falls_back() {
 #[test]
 fn mod_identity_must_match_exact_file_hash() {
     let mut mods = vec![ImportedModIdentity {
+        curseforge: None,
         relative_path: "mods/a.jar.disabled".into(),
         sha1: "abc".into(),
         project_id: None,
@@ -1022,4 +1023,87 @@ fn batch_reserves_unique_names_even_after_fifty_similar_packs() {
     assert_eq!(next.profile.name, "Winter Pack (51)");
     assert_eq!(next.profile.id, "winter-pack-51");
     assert_ne!(first.destination_path, next.destination_path);
+}
+
+#[test]
+fn official_heap_flags_and_window_size_survive_import_as_settings() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("source");
+    write(
+        &root,
+        "launcher_profiles.json",
+        r#"{"profiles":{"one":{"name":"Pack","lastVersionId":"1.20.1","javaArgs":"-Xms512M -Xmx6G -Dtest=true","resolution":{"width":1280,"height":720}}}}"#,
+    );
+    let src = inspect_source(&root).unwrap().remove(0);
+    let profile = plan(src, &dirs(t.path())).profile;
+    assert_eq!(profile.memory_mb, 6144);
+    assert_eq!(profile.jvm_args, ["-Dtest=true"]);
+    assert_eq!(
+        profile.resolution,
+        Some(shared::ProfileResolution {
+            width: 1280,
+            height: 720
+        })
+    );
+}
+
+#[test]
+fn explicit_prism_settings_win_and_invalid_windows_fall_back() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("source");
+    prism(&root);
+    for (width, expected) in [(1280, true), (10, false)] {
+        write(&root,"instance.cfg",format!("OverrideWindow=true\nMinecraftWinWidth={width}\nMinecraftWinHeight=720\nOverrideMemory=true\nMaxMemAlloc=6144\nOverrideJavaArgs=true\nJvmArgs=-Xmx3072m -Xms1G"));
+        let src = inspect_source(&root).unwrap().remove(0);
+        let p = plan(src, &dirs(t.path()));
+        assert_eq!(p.profile.memory_mb, 6144);
+        assert!(p.profile.jvm_args.is_empty());
+        assert_eq!(p.profile.resolution.is_some(), expected);
+        assert_eq!(
+            p.warnings.iter().any(|w| w.contains("window size")),
+            !expected
+        );
+    }
+    assert_eq!(heap_mb("3072m"), Some(3072));
+    assert_eq!(heap_mb("999999999G"), None);
+    assert_eq!(heap_mb("1m"), None);
+}
+
+#[test]
+fn curseforge_inventory_only_retains_unambiguous_exact_local_matches() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("source");
+    let addon = |bytes: &[u8], project: u64, algo: u8| {
+        serde_json::json!({
+            "addonID":project, "installedFile":{"id":44,"hashes":[
+                {"algo":algo,"value":format!("{:X}",Sha1::digest(bytes))}
+            ]}
+        })
+    };
+    let instance = serde_json::json!({"installedAddons":[
+        addon(b"matched",123,1),addon(b"matched",123,1),
+        addon(b"conflict",12,1),addon(b"conflict",13,1),addon(b"conflict",12,1),
+        addon(b"wrong algorithm",14,2)
+    ]});
+    write(&root, "minecraftinstance.json", instance.to_string());
+    let src = inspect_source(&root).unwrap().remove(0);
+    assert_eq!(src.curseforge_files.len(), 1);
+    let staged = t.path().join("staged");
+    write(&staged, "mods/a.jar.disabled", "matched");
+    write(&staged, "mods/b.jar", "changed");
+    let mods = inventory_mods(&staged, &src.curseforge_files).unwrap();
+    assert_eq!(
+        mods[0].curseforge,
+        Some(CurseForgeIdentity {
+            project_id: 123,
+            file_id: 44
+        })
+    );
+    assert!(mods[0].project_id.is_none());
+    assert!(mods[1].curseforge.is_none());
+    let old = serde_json::json!({"relativePath":"mods/old.jar","sha1":"000"});
+    assert!(serde_json::from_value::<ImportedModIdentity>(old)
+        .unwrap()
+        .curseforge
+        .is_none());
 }

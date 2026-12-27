@@ -8,6 +8,7 @@ mod create_pack;
 mod editor;
 mod effects;
 mod icons;
+mod import_batch;
 mod import_ui;
 mod import_view;
 mod input;
@@ -101,6 +102,8 @@ enum Act {
     ImportCancelCheck,
     ImportCheck,
     ImportRun,
+    ReviewImport(String),
+    DismissImports,
     ImportBack,
     ImportClose,
     Provider(usize),
@@ -180,6 +183,7 @@ struct Desktop {
     selected: usize,
     provider: usize,
     busy: bool,
+    import_batch: import_batch::Batch,
     install_foreground: Option<String>,
     pending_installs: std::collections::HashMap<String, ProfileSummary>,
     install_aliases: std::collections::HashMap<String, String>,
@@ -353,6 +357,7 @@ impl Desktop {
             selected: 0,
             provider: 0,
             busy: false,
+            import_batch: Default::default(),
             install_foreground: None,
             pending_installs: Default::default(),
             install_aliases: Default::default(),
@@ -469,6 +474,22 @@ impl Desktop {
                     app.preparations.insert(id.clone(), state);
                     app.install_foreground = Some(id);
                 }
+            }
+            if requested == "import-results" {
+                app.page = Page::Library;
+                app.import_batch
+                    .start(app.profiles.iter().take(3).map(|p| p.id.clone()));
+                for (p, state) in app.profiles.iter().zip([
+                    ("Ready to play".into(), Some(100), false),
+                    ("The download was interrupted.".into(), None, false),
+                    ("Copying files".into(), Some(40), true),
+                ]) {
+                    app.preparations.insert(p.id.clone(), state);
+                }
+                app.pack_details
+                    .entry(app.profiles[0].id.clone())
+                    .or_default()
+                    .imported_seconds = Some(18360);
             }
             if requested == "library-dev7" {
                 app.page = Page::Library;
@@ -757,6 +778,7 @@ impl Desktop {
             Message::InstallRegistered(old, profile) => {
                 let id = profile.id.clone();
                 self.pending_installs.remove(&old);
+                self.import_batch.registered(&old, &id);
                 if old != id {
                     self.install_aliases.insert(old.clone(), id.clone());
                     if let Some(state) = self.preparations.remove(&old) {
@@ -1305,6 +1327,13 @@ impl Desktop {
                     }
                 }
             }
+            Act::DismissImports => self.import_batch = Default::default(),
+            Act::ReviewImport(id) => {
+                if let Some(i) = self.profiles.iter().position(|p| p.id == id) {
+                    self.selected = i;
+                    self.install_foreground = Some(id);
+                }
+            }
             Act::ImportRun => {
                 if let Some(s) = self
                     .import
@@ -1324,6 +1353,8 @@ impl Desktop {
                         }
                     } else {
                         let plans = s.take_plans();
+                        self.import_batch
+                            .start(plans.iter().map(|p| p.profile.id.clone()));
                         self.dispatch(Command::ImportRun(plans), cx);
                     }
                 }

@@ -11,7 +11,7 @@ For a fresh checkout, read the [product guide](../README.md), [agent instruction
 | Store install or update | [Catalog and safety rules](STORE_CATALOG.md), `store.rs`, `store_update.rs` and `packwiz.rs` | [Pack installation](PACK_INSTALLATION.md), `preparation.rs` and core downloads. The bundled fallback lives in `crates/gpui-app/assets/catalog.json`. |
 | Edit a pack | `editor.rs`, `library.rs`, `mod_metadata.rs` and `ram.rs` | [Profiles](../crates/launcher-core/src/profiles.rs), Java selection and the [recovery journal](../crates/launcher-core/src/profiles/recovery.rs). |
 | Import | [Desktop startup](INTEGRATION.md), `import_ui.rs` and `import_view.rs` | [Core importers](../crates/launcher-core/src/imports), [format coverage](../verification/README.md) and [format notes](IMPORT_RESEARCH.md). |
-| Play, stop or share a log | `service.rs` and `console.rs` | [Core launch planning](../crates/launcher-core/src/lib.rs), [processes](../crates/launcher-core/src/processes.rs) and [redaction](../crates/tbl-log-redact). |
+| Play, stop or share a log | `service.rs` and `console.rs` | [Core launch planning](../crates/launcher-core/src/launch.rs), [processes](../crates/launcher-core/src/processes.rs) and [redaction](../crates/tbl-log-redact). |
 | Desktop update | [Installation and recovery](UPDATES.md) and [release runbook](RELEASE_RUNBOOK.md) | [Updater](../crates/launcher-update/src), [packaging tools](../tools) and [installer workflow](../.github/workflows/launcher-velopack.yml). Pack updates have their own records. |
 | Branding and windows | [Logo sources](../crates/gpui-app/assets/logo/README.md) and [Windows titlebar](WINDOWS_TITLEBAR.md) | `branding.rs`, `icons.rs`, `theme.rs`, `titlebar.rs` and the icon and manifest checks in `tools`. |
 

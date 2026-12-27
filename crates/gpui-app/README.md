@@ -8,7 +8,7 @@ The native desktop runs on GPUI. Start with [the project map](../../docs/README.
 cargo run --locked -p theboyslauncher-gpui --bin tbl-desktop -- --preview --page library
 ```
 
-`--preview` uses visibly labelled fictional library/search data and blocks every core operation. It never creates profiles, signs in, installs or launches anything. Screenshots use this flag. Motion capture helpers also accept `--preview-effect snow|boo|none`, `--preview-no-season` and `--preview-reduced-motion`. `--page home|library|library-edit|discover|pack-detail|install-progress|settings` selects the initial page. `--startup-report` prints milliseconds from main entry until GPUI's first subsequent frame callback.
+`--preview` uses visibly labelled fictional library/search data and blocks every core operation. It never creates profiles, signs in, installs or launches anything. Screenshots use this flag. Motion capture helpers also accept `--preview-effect snow|boo|none`, `--preview-no-season` and `--preview-reduced-motion`. `--page home|library|library-edit|discover|pack-detail|import-results|install-progress|settings` selects the initial page. `--startup-report` prints milliseconds from main entry until GPUI's first subsequent frame callback.
 
 The launcher uses the same data root, Microsoft app configuration and launcher-core as the TUI. To test without touching an existing installation, set `THEBOYS_LAUNCHER_ROOT_DIR` to a disposable directory. `THEBOYS_MICROSOFT_CLIENT_ID` can override the shared public OAuth client ID. Release builds embed the CurseForge key at compile time. Use an unkeyed local build for routine testing.
 

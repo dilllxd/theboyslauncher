@@ -211,10 +211,28 @@ pub struct Metadata {
 }
 #[derive(Default)]
 pub struct PackDetails {
+    pub imported_seconds: Option<u64>,
     icon: Option<PathBuf>,
     thumbnail: Option<PathBuf>,
     pub accent: Option<u32>,
     pub memory: crate::ram::Policy,
+}
+
+fn imported_seconds(root: &Path) -> Option<u64> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct History {
+        playtime_seconds: Option<u64>,
+    }
+    let path = child(root, Path::new("import-metadata.json")).ok()?;
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice::<History>(&bytes)
+        .ok()?
+        .playtime_seconds
 }
 
 impl PackDetails {
@@ -240,6 +258,7 @@ pub fn details_at(profiles_root: &Path, id: &str) -> Option<PackDetails> {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     Some(PackDetails {
+        imported_seconds: imported_seconds(&root),
         icon: metadata
             .icon
             .and_then(|icon| child(&root, Path::new(&icon)).ok()),
@@ -375,6 +394,21 @@ pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdatePro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_history_is_optional_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("import-metadata.json");
+        assert_eq!(imported_seconds(root.path()), None);
+        std::fs::write(&path, br#"{"playtimeSeconds":7260,"files":[]}"#).unwrap();
+        assert_eq!(imported_seconds(root.path()), Some(7260));
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(imported_seconds(root.path()), None);
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(5 * 1024 * 1024)
+            .unwrap();
+        assert_eq!(imported_seconds(root.path()), None);
+    }
     #[test]
     fn failed_mod_copies_leave_no_jar_and_retry_never_overwrites_another_mod() {
         use std::io::{Error, Read};

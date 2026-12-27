@@ -283,6 +283,7 @@ impl Desktop {
             let meta = [
                 c.game_version.clone().or_else(|| c.version_label.clone()),
                 c.loader.as_ref().map(|l| model::loader(l).to_string()),
+                crate::import_batch::playtime(c.playtime_seconds).map(|t| format!("{t} played")),
             ]
             .into_iter()
             .flatten()

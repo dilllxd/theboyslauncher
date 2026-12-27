@@ -931,6 +931,32 @@ impl Desktop {
                         )),
                 ),
         );
+        if let Some((summary, review)) = self.import_batch.summary(&self.preparations) {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .mb_3()
+                .child(div().flex_1().child(summary));
+            if let Some(id) = review {
+                row = row.child(self.button(
+                    "review-import",
+                    "Review",
+                    Act::ReviewImport(id),
+                    true,
+                    !self.busy,
+                    cx,
+                ));
+            }
+            page = page.child(row.child(self.button(
+                "dismiss-imports",
+                "Dismiss",
+                Act::DismissImports,
+                false,
+                true,
+                cx,
+            )));
+        }
         // A div border draws four masked copies of the whole list. A single
         // quad paints the fill and border together, including on long lists.
         let pack_list = div()
@@ -1024,7 +1050,17 @@ impl Desktop {
                 self.selected,
                 &p.id,
                 p.name.clone(),
-                model::last_played(p.last_played.as_deref()),
+                {
+                    let mut line = model::last_played(p.last_played.as_deref());
+                    if let Some(time) = import_batch::playtime(
+                        self.pack_details
+                            .get(&p.id)
+                            .and_then(|d| d.imported_seconds),
+                    ) {
+                        line.push_str(&format!(" · Played {time} before import"));
+                    }
+                    line
+                },
                 240.,
                 true,
             ))
@@ -1457,14 +1493,58 @@ impl Desktop {
                 true,
                 cx,
             )
-            .justify_start()
-            .text_color(rgb(RED)),
+            .justify_start(),
         );
         if self.danger {
-            danger=danger.child(muted("Repair checks Minecraft and loader files. Recovery keeps removed packs and worlds for 30 days."))
-                .child(div().flex().flex_wrap().gap_3()
-                    .child(self.button("danger-repair","Repair game files",Act::Prepare,false,!self.busy,cx))
-                    .child(self.button("danger-delete","Remove pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
+            let blocked = if self.is_running(&p.id) {
+                Some("Close Minecraft before changing this pack.")
+            } else if self
+                .preparations
+                .get(&p.id)
+                .is_some_and(|(_, _, active)| *active)
+            {
+                Some("Wait for installation to finish.")
+            } else if self.editor_dirty(cx) {
+                Some("Finish saving your changes first.")
+            } else {
+                None
+            };
+            let enabled = !self.busy && blocked.is_none();
+            if let Some(reason) = blocked {
+                danger = danger.child(muted(reason));
+            }
+            danger = danger
+                .child(muted(
+                    "Repair checks Java, Minecraft and the mod loader and downloads missing files.",
+                ))
+                .child(self.button(
+                    "danger-repair",
+                    "Repair game files",
+                    Act::Prepare,
+                    false,
+                    enabled,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(EDGE))
+                        .pt_4()
+                        .child(muted(
+                            "Removed packs and their worlds stay in Recovery for 30 days.",
+                        )),
+                )
+                .child(
+                    self.button(
+                        "danger-delete",
+                        "Remove pack…",
+                        Act::Delete,
+                        false,
+                        enabled,
+                        cx,
+                    )
+                    .text_color(rgb(RED)),
+                );
         }
         let files = match &self.mods {
             Load::Ready(files) => files.as_slice(),
