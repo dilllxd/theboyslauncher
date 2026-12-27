@@ -2,6 +2,7 @@
 import importlib.util
 import os
 import tempfile
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -53,6 +54,33 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("stable-osx-arm64", pack)
         self.assertEqual(Path(pack[pack.index("--icon") + 1]).name, "tbl.icns")
         self.assertTrue(pack[pack.index("--packDir") + 1].endswith(".app"))
+    def test_failed_ci_setup_blocks_packaging_while_cargo_is_running(self):
+        cargo_started = threading.Event()
+        setup_started = threading.Event()
+
+        def setup(command, *, check, env):
+            self.assertEqual(command, ["dotnet", "tool", "install", "--global", "vpk", "--version", release.VPK])
+            self.assertTrue(check)
+            self.assertNotIn("THEBOYS_CURSEFORGE_API_KEY", env)
+            self.assertNotIn("GH_TOKEN", env)
+            setup_started.set()
+            self.assertTrue(cargo_started.wait(5))
+            raise RuntimeError("setup failed")
+
+        def build(*args):
+            self.assertEqual(args[:2], ("cargo", "build"))
+            cargo_started.set()
+            self.assertTrue(setup_started.wait(5))
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(release, "ROOT", Path(temp)), \
+                patch.dict(os.environ, {"GH_TOKEN": "fixture", "THEBOYS_CURSEFORGE_API_KEY": "fixture"}), \
+                patch.object(release.subprocess, "run", side_effect=setup), \
+                patch.object(release, "run", side_effect=build) as command, \
+                patch("sys.argv", ["release", "1.0.0", "--install-vpk"]):
+            with self.assertRaisesRegex(RuntimeError, "setup failed"):
+                release.main()
+            command.assert_called_once()
+
     def test_rejects_prerelease_in_stable(self):
         with patch("sys.argv", ["release", "0.3.0-dev.1"]):
             with self.assertRaises(SystemExit):

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build/package locally by default. Publication requires --publish and GH_TOKEN."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import platform
@@ -19,10 +20,34 @@ VPK = "1.2.161"
 def run(*args):
     subprocess.run([str(a) for a in args], cwd=ROOT, check=True)
 
+def prepare_packages(channel, url, out, install_vpk):
+    if install_vpk:
+        # CI runners are disposable. Keep credentials out of the tool installer.
+        env = os.environ.copy()
+        for key in ("THEBOYS_CURSEFORGE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
+            env.pop(key, None)
+        subprocess.run(["dotnet", "tool", "install", "--global", "vpk", "--version", VPK],
+                       check=True, env=env)
+    # Only this channel/platform's previous full package is fetched, for delta generation.
+    # A missing feed is the first release. Other errors fail rather than silently disabling deltas.
+    request = urllib.request.Request(f"{url}/releases.{channel}.json", headers={"User-Agent": "TheBoysLauncher-release"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            json.load(response)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code != 404:
+            raise
+        print("No previous feed yet. This platform's first release will be full-only.")
+    else:
+        run("vpk", "download", "http", "--url", url, "--channel", channel, "--outputDir", out)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="SemVer, e.g. 0.2.0 or 0.3.0-dev.1")
     parser.add_argument("--channel", choices=["stable", "dev"], default="stable")
+    parser.add_argument("--install-vpk", action="store_true",
+                        help="Install the pinned Velopack CLI globally on a fresh CI runner")
     parser.add_argument("--publish", action="store_true", help="Upload to the public GitHub channel")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", args.version):
@@ -41,7 +66,11 @@ def main():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
     os.environ["TBL_RELEASE_VERSION"] = args.version
-    run("cargo", "build", "--locked", "--profile", "gpui-release", "-p", "theboyslauncher-gpui")
+    # Compilation and retrieval of the previous package are independent.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        previous = worker.submit(prepare_packages, channel, url, out, args.install_vpk)
+        run("cargo", "build", "--locked", "--profile", "gpui-release", "-p", "theboyslauncher-gpui")
+        previous.result()
     exe = "tbl-desktop.exe" if os_name == "win" else "tbl-desktop"
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     binary = target / "gpui-release" / exe
@@ -68,19 +97,6 @@ def main():
             applications = stage / "share/applications"
             applications.mkdir(parents=True, exist_ok=True)
             shutil.copy2(branding / "dev.dylan.TheBoysLauncher.desktop", applications)
-    # Only this channel/platform's previous full package is fetched, for delta generation.
-    # A missing feed is the first release. Other errors fail rather than silently disabling deltas.
-    request = urllib.request.Request(f"{url}/releases.{channel}.json", headers={"User-Agent": "TheBoysLauncher-release"})
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            json.load(response)
-    except urllib.error.HTTPError as error:
-        error.close()
-        if error.code != 404:
-            raise
-        print("No previous feed yet. This platform's first release will be full-only.")
-    else:
-        run("vpk", "download", "http", "--url", url, "--channel", channel, "--outputDir", out)
     icon = ROOT / "crates/gpui-app/assets/logo" / {"win": "tbl.ico", "linux": "tbl-256.png", "osx": "tbl.icns"}[os_name]
     run("vpk", "pack", "--packId", "TheBoysLauncher", "--packTitle", "TheBoysLauncher",
         "--packVersion", args.version, "--packDir", stage, "--mainExe", exe,

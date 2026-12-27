@@ -1,0 +1,29 @@
+name: Prepare installer dependencies
+description: Restore the native Rust dependencies for one optimized Cargo profile.
+inputs:
+  task:
+    required: true
+    description: Separate optimized tests (test) from abort-on-panic executables (build).
+  save:
+    required: true
+    description: Only save dependencies from jobs without a release key.
+outputs:
+  hit:
+    description: An exact cache match can skip an optional warmup.
+    value: ${{ steps.cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+      id: cache
+      with:
+        shared-key: gpui-installer-${{ inputs.task }}-v2
+        cache-bin: false
+        save-if: ${{ inputs.save == 'true' }}
+    - name: Linux desktop build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2 squashfs-tools
