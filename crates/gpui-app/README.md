@@ -12,6 +12,12 @@ cargo run --locked -p theboyslauncher-gpui --bin tbl-desktop -- --preview --page
 
 The launcher uses the same data root, Microsoft app configuration and launcher-core as the TUI. To test without touching an existing installation, set `THEBOYS_LAUNCHER_ROOT_DIR` to a disposable directory. `THEBOYS_MICROSOFT_CLIENT_ID` can override the shared public OAuth client ID. Release builds embed the CurseForge key at compile time. Use an unkeyed local build for routine testing.
 
+### First launch
+
+Use `--preview --page welcome` to try sign-in and copy sample packs into an in-memory Library. Sign-in is simulated. Use `welcome-found` or `welcome-empty` to start after sign-in with or without detected packs.
+
+`onboarding.rs` checks for a saved desktop or Library before the first read creates the default Latest Release profile. A successful first read with no saved account starts read-only discovery outside the sign-in worker. The pending flag survives restarting through pack selection. Opening the store, choosing Create a pack or queuing the first import completes setup. Existing users can always choose **Settings → Import packs**.
+
 ## Linux startup benchmark
 
 After building with `cargo build --locked --profile gpui-release -p theboyslauncher-gpui`, run `python3 crates/gpui-app/measure.py` from the repository root on a graphical desktop. It opens five preview processes in sequence and prints JSON. Use `--binary PATH` for a different build and `--idle-seconds 0` to skip CPU and memory sampling.

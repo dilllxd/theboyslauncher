@@ -50,6 +50,7 @@ impl Pack {
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     pub importer_checked: bool,
+    pub onboarding_pending: bool,
     pub modrinth: bool,
     pub curseforge: bool,
     pub reduce_motion: bool,

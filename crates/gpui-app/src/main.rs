@@ -16,6 +16,7 @@ mod library;
 mod mod_metadata;
 mod mod_options;
 mod model;
+mod onboarding;
 mod packwiz;
 mod path_display;
 mod ram;
@@ -105,6 +106,7 @@ enum Act {
     Provider(usize),
     Search,
     Login,
+    CancelLogin,
     CopySignInLink,
     Play,
     Prepare,
@@ -154,7 +156,8 @@ impl Modal {
 }
 
 struct Desktop {
-    auto_import: bool,
+    onboarding: onboarding::Flow,
+    cancel_login: Option<tokio::sync::oneshot::Sender<()>>,
     updater: Option<launcher_update::Updater>,
     update_state: launcher_update::State,
     confirm_stable: bool,
@@ -324,9 +327,10 @@ impl Desktop {
                 console.load_preview(w.strip_prefix("--preview-console=").unwrap_or(""));
             }
         }
-        let auto_import = !preview && !preferences.importer_checked;
+        let onboarding = onboarding::Flow::initial(config.as_deref(), &preferences);
         let mut app = Self {
-            auto_import,
+            onboarding,
+            cancel_login: None,
             updater,
             update_state,
             confirm_stable: false,
@@ -522,6 +526,9 @@ impl Desktop {
             }
             app.hits = Load::Ready(hits);
             app.status = "Preview only. Sample worlds are not installed.".into();
+        }
+        if preview && requested.starts_with("welcome") {
+            app.preview_welcome(requested);
         }
         // Start the local read on the worker while GPUI creates the window.
         // Catalog fetch and update health still wait for the first frame.
@@ -741,6 +748,9 @@ impl Desktop {
                     self.install_foreground = Some(id);
                 }
                 self.page = Page::Library;
+                if self.onboarding.importing() {
+                    self.finish_welcome();
+                }
                 self.import = None;
                 self.modal = None;
             }
@@ -790,14 +800,12 @@ impl Desktop {
                 self.status = model::clean(&text);
                 self.progress = percent;
             }
-            Message::ImportFound(found) => {
-                if self.auto_import {
-                    self.auto_import = false;
-                    if !found.is_empty() {
-                        self.page = Page::Library;
-                        self.import = Some(import_ui::State::new());
-                    }
+            Message::WelcomeSources(found) => {
+                if let onboarding::Flow::Welcome(sources) = &mut self.onboarding {
+                    *sources = Some(found);
                 }
+            }
+            Message::ImportFound(found) => {
                 if let Some(s) = self.import.as_mut() {
                     s.set_found(found);
                 }
@@ -806,6 +814,10 @@ impl Desktop {
                 if let Some(s) = self.import.as_mut() {
                     s.finish_check(plans, summary);
                 }
+            }
+            Message::AuthReceived => {
+                self.auth_url = None;
+                self.status = "Finishing sign-in…".into();
             }
             Message::AuthUrl(url) => self.auth_url = Some(url),
             Message::Done(result) => {
@@ -818,8 +830,13 @@ impl Desktop {
                 if let Some(s) = self.import.as_mut() {
                     match s.stage {
                         import_ui::Stage::Running => {
-                            s.stage = import_ui::Stage::Done;
-                            s.result = Some(result.clone());
+                            if let Err(error) = &result {
+                                s.stage = import_ui::Stage::Choose;
+                                s.notice = Some(model::clean(error));
+                            } else {
+                                s.stage = import_ui::Stage::Done;
+                                s.result = Some(result.clone());
+                            }
                         }
                         import_ui::Stage::Checking if result.is_err() => {
                             s.stage = import_ui::Stage::Choose;
@@ -854,20 +871,8 @@ impl Desktop {
                 } else if self.editor_dirty(cx) && self.editor_save_error.is_none() {
                     self.queue_autosave(cx);
                 }
-                // Discovery follows refresh rather than racing the single-flight
-                // service. Persist even an empty scan so later launches stay quiet.
-                if self.auto_import && !self.preferences.importer_checked {
-                    if self
-                        .preferences
-                        .change(|p| p.importer_checked = true, store::save_preferences)
-                        .is_ok()
-                    {
-                        self.dispatch(Command::ImportScan, cx);
-                        cx.notify();
-                        return;
-                    }
-                    self.auto_import = false;
-                }
+                self.cancel_login = None;
+                self.after_first_read();
             }
         }
         cx.notify();
@@ -1023,6 +1028,9 @@ impl Desktop {
             self.library_detail_y = 0.;
             self.recovery = None;
         }
+        if self.onboarding.welcoming() && matches!(action, Act::Page(Page::Discover) | Act::New) {
+            self.finish_welcome();
+        }
         match action {
             Act::ToggleMotion => {
                 self.change_preferences(|p| p.reduce_motion = !p.reduce_motion);
@@ -1169,8 +1177,17 @@ impl Desktop {
             Act::Login => {
                 if self.auth_url.is_some() {
                     self.open_browser();
-                } else {
-                    self.dispatch(Command::Login, cx);
+                } else if self.preview && self.onboarding.welcoming() {
+                    self.preview_welcome("welcome-found");
+                } else if !self.busy && !self.preview {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    self.cancel_login = Some(tx);
+                    self.dispatch(Command::Login(rx), cx);
+                }
+            }
+            Act::CancelLogin => {
+                if let Some(tx) = self.cancel_login.take() {
+                    let _ = tx.send(());
                 }
             }
             Act::Refresh => self.refresh_catalog(false),
@@ -1235,8 +1252,11 @@ impl Desktop {
             Act::OpenImport => {
                 if !self.busy {
                     self.page = Page::Library;
-                    self.import = Some(import_ui::State::new());
-                    if self.preview {
+                    let state = self.import.insert(import_ui::State::new());
+                    if let onboarding::Flow::Welcome(Some(found)) = &mut self.onboarding {
+                        state.set_found(std::mem::take(found));
+                        self.onboarding = onboarding::Flow::Importing;
+                    } else if self.preview {
                         self.import_fixture("library-import");
                     } else {
                         self.dispatch(Command::ImportScan, cx);
@@ -1278,7 +1298,7 @@ impl Desktop {
                     if !list.is_empty() && s.stage == import_ui::Stage::Choose {
                         let cancel = s.start_check();
                         if self.preview {
-                            self.import_fixture("library-import-preview");
+                            self.import_fixture("interactive-review");
                         } else {
                             self.dispatch(Command::ImportCheck(list, cancel), cx);
                         }
@@ -1294,7 +1314,14 @@ impl Desktop {
                     s.stage = import_ui::Stage::Running;
                     if self.preview {
                         self.status = "Preview only. No files changed.".into();
-                        s.stage = import_ui::Stage::Preview;
+                        if self.onboarding.importing() {
+                            self.profiles
+                                .extend(s.take_plans().into_iter().map(|p| p.profile));
+                            self.import = None;
+                            self.finish_welcome();
+                        } else {
+                            s.stage = import_ui::Stage::Preview;
+                        }
                     } else {
                         let plans = s.take_plans();
                         self.dispatch(Command::ImportRun(plans), cx);
@@ -1312,6 +1339,14 @@ impl Desktop {
             }
             Act::ImportClose => {
                 if !self.busy || self.preview {
+                    if self.onboarding.importing() {
+                        let found = self
+                            .import
+                            .take()
+                            .map(|state| state.rows.into_iter().map(|row| row.src).collect());
+                        self.onboarding = onboarding::Flow::Welcome(found);
+                        self.page = Page::Home;
+                    }
                     self.import = None;
                 }
             }
@@ -1963,6 +1998,15 @@ impl Desktop {
 mod views;
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // When a setup step replaces its focused button, keep Tab working without a click.
+        if self.onboarding.welcoming() || self.onboarding.importing() {
+            let root = self.root_focus.clone();
+            window.on_next_frame(move |window, cx| {
+                if !root.contains_focused(window, cx) {
+                    window.focus(&root);
+                }
+            });
+        }
         // A failed first read already has a persistent retry card on Library.
         if self.library_loaded || self.page != Page::Library || self.modal.is_some() {
             self.sync_status_toast(cx);

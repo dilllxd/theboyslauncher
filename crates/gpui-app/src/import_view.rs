@@ -65,7 +65,7 @@ impl Desktop {
         use launcher_core::imports::{FullImportPlan, ImportFile, ImportSource};
         let src = |name: &str, fmt: &str, v: &str, loader: &str| -> ImportSource {
             serde_json::from_value(serde_json::json!({
-                "id": name, "format": fmt, "path": format!("/home/dylan/.local/share/{fmt}/instances/{name}"),
+                "id": name, "format": fmt, "path": format!("/home/alex/.local/share/{fmt}/instances/{name}"),
                 "gameDir": "/x", "name": name, "gameVersion": v, "loader": loader, "jvmArgs": [], "warnings": []
             })).expect("fixture source")
         };
@@ -78,9 +78,11 @@ impl Desktop {
         let Some(st) = self.import.as_mut() else {
             return;
         };
-        st.set_found(found);
-        st.rows[0].checked = true;
-        st.rows[1].checked = true;
+        if requested != "interactive-review" {
+            st.set_found(found);
+            st.rows[0].checked = true;
+            st.rows[1].checked = true;
+        }
         if requested == "library-import" {
             return;
         }
@@ -104,12 +106,12 @@ impl Desktop {
             files1.push(f(&format!("resourcepacks/p{i}.zip"), 14_000_000));
         }
         files1.push(f("options.txt", 4_000));
-        let mk = |i: usize, files: Vec<ImportFile>, warnings: Vec<String>| {
+        let mk = |source: ImportSource, files: Vec<ImportFile>, warnings: Vec<String>| {
             let mut profile = model::sample_profiles()[0].clone();
-            profile.name = st_name(i);
+            profile.name = source.name.clone();
             let total = files.iter().map(|x| x.bytes).sum();
             FullImportPlan {
-                source: st_src(i),
+                source,
                 profile,
                 destination_path: "/dst".into(),
                 files,
@@ -118,27 +120,36 @@ impl Desktop {
                 warnings,
             }
         };
-        fn st_name(i: usize) -> String {
-            ["Create Above and Beyond", "Vanilla survival"][i].into()
-        }
-        fn st_src(i: usize) -> ImportSource {
-            serde_json::from_value(serde_json::json!({"id": i.to_string(), "format": "prism", "path": "/p", "gameDir": "/p", "name": st_name(i), "jvmArgs": [], "warnings": []})).expect("src")
-        }
         let files2 = vec![
             f("saves/Survival/level.dat", 300_000_000),
             f("options.txt", 4_000),
         ];
-        let p1 = mk(
-            0,
-            files1,
-            vec!["Launch hooks and account details are never copied.".into()],
-        );
-        let p2 = mk(1, files2, vec![]);
+        let plans: iu::Plans = st
+            .selected()
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut plan = if i == 0 {
+                    mk(
+                        row.src.clone(),
+                        std::mem::take(&mut files1),
+                        vec!["Launch hooks and account details are never copied.".into()],
+                    )
+                } else {
+                    mk(row.src.clone(), files2.clone(), vec![])
+                };
+
+                plan.profile.id = format!("preview-{i}");
+                if let Some(version) = &row.src.game_version {
+                    plan.profile.game_version = version.clone();
+                }
+                if let Some(loader) = &row.src.loader {
+                    plan.profile.loader = loader.clone();
+                }
+                (row.src.name.clone(), Ok(plan))
+            })
+            .collect();
         st.start_check();
-        let plans = vec![
-            ("Create Above and Beyond".into(), Ok(p1)),
-            ("Vanilla survival".into(), Ok(p2)),
-        ];
         let summary = iu::summarize(&plans);
         st.finish_check(plans, summary);
         if requested == "library-import-running" {
@@ -180,7 +191,9 @@ impl Desktop {
         let safe = panel().px_5().py_4().flex().items_center().gap_4().bg(rgb(SELECT))
             .child(chip("Copy only"))
             .child(div().flex_1().child(muted("Your original files are never changed or moved. Choose a folder or a .mrpack or .zip export.")));
-        page = page.child(safe.flex_shrink_0());
+        if !self.onboarding.importing() {
+            page = page.child(safe.flex_shrink_0());
+        }
         // Only the choose list scrolls inside a fixed frame; other stages scroll as one block.
         let scroll_body = |c: Div| {
             div()
