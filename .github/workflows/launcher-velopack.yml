@@ -90,7 +90,7 @@ jobs:
       - name: Verify desktop, updater and launcher core
         if: matrix.task == 'test'
         run: >-
-          cargo test --locked --profile gpui-release
+          cargo test --locked --profile gpui-test
           -p theboyslauncher-gpui -p launcher-update -p launcher-core
           --lib --bins -- --test-threads=1
       - name: Build and package unsigned installers
