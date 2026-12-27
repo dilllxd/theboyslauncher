@@ -29,6 +29,36 @@ struct PreparationRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discovery_origin: Option<(String, String)>,
     pending: bool,
+    // The profile and recipe are separate atomic writes. A retry must still
+    // prepare the intended versions if the app stopped between those writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store_target: Option<StoreTarget>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoreTarget {
+    game_version: String,
+    loader: ModLoader,
+    pack_version: Option<String>,
+}
+
+impl StoreTarget {
+    fn from_profile(profile: &ProfileSummary) -> Self {
+        Self {
+            game_version: profile.game_version.clone(),
+            loader: profile.loader.clone(),
+            pack_version: profile.installed_pack_version.clone(),
+        }
+    }
+
+    fn apply(&self, mut profile: ProfileSummary) -> ProfileSummary {
+        profile.game_version.clone_from(&self.game_version);
+        profile.loader.clone_from(&self.loader);
+        profile
+            .installed_pack_version
+            .clone_from(&self.pack_version);
+        profile
+    }
 }
 
 #[derive(Default)]
@@ -729,6 +759,7 @@ impl Service {
                 loader: plan.source.loader_version.clone(),
                 files: None,
                 store: None,
+                store_target: None,
                 discovery_origin: None,
                 pending: true,
             },
@@ -758,6 +789,7 @@ impl Service {
             }
         );
         let mut reservation = None;
+        let target = StoreTarget::from_profile(&resolved.profile);
         if let Some(old) = existing {
             if let Some(message) =
                 crate::store_update::apply_blocked(&self.processes.list()?, &old.id, &old.name)
@@ -767,13 +799,7 @@ impl Service {
             }
             self.ensure_stopped(&old.id)?;
             // Keep personal options while updating source-controlled metadata.
-            let game_version = resolved.profile.game_version.clone();
-            let loader = resolved.profile.loader.clone();
-            let version = resolved.profile.installed_pack_version.clone();
-            resolved.profile = old;
-            resolved.profile.game_version = game_version;
-            resolved.profile.loader = loader;
-            resolved.profile.installed_pack_version = version;
+            resolved.profile = target.apply(old);
             let saved = crate::ram::load(&pack.entry.id);
             resolved.policy.manual_mb = saved.manual_mb;
         } else {
@@ -792,6 +818,7 @@ impl Service {
                 loader: resolved.loader_version,
                 files: Some(resolved.files),
                 store: Some((pack, resolved.policy, resolved.mods)),
+                store_target: Some(target),
                 discovery_origin: None,
                 pending: true,
             },
@@ -937,6 +964,13 @@ impl Service {
     }
     async fn prepare_recipe(&self, p: &ProfileSummary) -> Result<()> {
         let mut recipe = self.mark_pending(&p.id)?;
+        let recovered;
+        let p = if let Some(target) = recipe.store_target.take() {
+            recovered = target.apply(p.clone());
+            &recovered
+        } else {
+            p
+        };
         self.phase(20, 40, "Preparing pack files");
         if recipe.store.is_none() {
             if let Some(files) = &recipe.files {
@@ -1411,6 +1445,7 @@ impl Service {
                 loader,
                 files: Some(files),
                 store: None,
+                store_target: None,
                 discovery_origin,
                 pending: true,
             },
@@ -1691,6 +1726,7 @@ mod tests {
 
     fn origin_recipe(origin: Option<(&str, &str)>) -> PreparationRecipe {
         PreparationRecipe {
+            store_target: None,
             loader: None,
             files: None,
             store: None,

@@ -611,3 +611,25 @@ async fn account_picker_and_refresh_follow_the_same_active_account() {
         );
     }
 }
+
+#[tokio::test]
+async fn interrupted_store_recipe_recovers_versions_without_resetting_player_options() {
+    let app = Fixture::new().await;
+    let mut profile = create_profile();
+    let mut next = profile.clone();
+    next.loader = ModLoader::Fabric;
+    next.game_version = "1.21.1".into();
+    next.installed_pack_version = Some("v2".into());
+    let recipe = PreparationRecipe {
+        pending: true,
+        store_target: Some(StoreTarget::from_profile(&next)),
+        ..Default::default()
+    };
+    app.service.save_recipe(&profile.id, &recipe).unwrap();
+    // Simulate the older profile still being on disk, with a later personal edit.
+    profile.memory_mb = 6144;
+    let retry = app.service.mark_pending(&profile.id).unwrap();
+    let recovered = retry.store_target.unwrap().apply(profile);
+    next.memory_mb = 6144;
+    assert_eq!(recovered, next);
+}
