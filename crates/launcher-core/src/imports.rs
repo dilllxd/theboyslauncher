@@ -1,6 +1,7 @@
 //! Read-only launcher discovery and transactional, copy-only instance import.
 //! Source launch hooks are never executed. Imported jars/worlds remain untrusted.
 use super::*;
+use crate::profiles::{load_profiles_from_path, profile_data_root};
 use rusqlite::{Connection, OpenFlags};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1115,7 +1116,7 @@ pub fn plan_import(
         warnings,
     })
 }
-fn absolute_resolved(path: &Path) -> Result<PathBuf> {
+pub(super) fn absolute_resolved(path: &Path) -> Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {

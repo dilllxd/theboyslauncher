@@ -441,7 +441,7 @@ pub fn required_java_major_for_minecraft(game_version: &str) -> u32 {
 
     let base = game_version.split('-').next().unwrap_or(game_version);
     let parts = base.split('.').collect::<Vec<_>>();
-    let major = parts.get(0).and_then(|value| value.parse::<u32>().ok());
+    let major = parts.first().and_then(|value| value.parse::<u32>().ok());
     let minor = parts.get(1).and_then(|value| value.parse::<u32>().ok());
     let patch = parts
         .get(2)
