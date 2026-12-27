@@ -58,10 +58,42 @@ jobs:
               libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev \
               libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev
           ) </dev/null >"$RUNNER_TEMP/desktop.log" 2>&1 &
+      # PRs only read caches. Let rustup update stable during checkout and
+      # restore, then let Cargo check the restored build fingerprints.
+      - name: Start Windows Rust update
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          (
+            trap 'echo "$?" > "$RUNNER_TEMP/rust.status"' EXIT
+            rustup toolchain install stable --profile minimal --no-self-update
+          ) </dev/null >"$RUNNER_TEMP/rust.log" 2>&1 &
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Restore latest Windows dependencies
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.NATIVE_CACHE_PATHS }}
+          key: native-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: native-v1-${{ matrix.os }}-${{ runner.arch }}-
+      - name: Finish Windows Rust update
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        id: windows
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          until [[ -s "$RUNNER_TEMP/rust.status" ]]; do sleep 0.5; done
+          cat "$RUNNER_TEMP/rust.log"
+          if [[ $(cat "$RUNNER_TEMP/rust.status") == 0 ]]; then
+            rustc +stable -V
+            echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      # Use the normal installer on Linux, trusted cache writes and retries.
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.windows.outputs.ready != 'true'
         id: rust
         with:
           components: ${{ runner.os == 'Linux' && 'rustfmt' || '' }}
@@ -69,6 +101,7 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - name: Restore native dependencies
+        if: runner.os != 'Windows' || github.event_name != 'pull_request'
         id: deps
         uses: actions/cache/restore@v4
         with:
