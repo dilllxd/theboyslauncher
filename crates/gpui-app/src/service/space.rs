@@ -1,4 +1,4 @@
-//! Early space checks are lower bounds. A provider may omit file sizes and
+//! Early space checks are estimates. A provider may omit file sizes and
 //! another process can consume space between this check and the final write.
 use anyhow::{ensure, Result};
 use shared::DownloadItem;
@@ -12,13 +12,22 @@ fn available(destination: &Path) -> Option<u64> {
 fn check(needed: u64, free: u64) -> Result<()> {
     ensure!(
         needed <= free,
-        "There isn’t enough space. Free up at least {} and try again.",
+        "There isn’t enough space. Free up about {} and try again.",
         crate::import_ui::bytes(needed - free)
     );
     Ok(())
 }
 
-pub(super) fn copying(destination: &Path, bytes: u64) -> Result<()> {
+// Folder imports stage one copy. Archives also freeze the original and
+// extract into a separate tree before copying verified files into staging.
+// The index includes metadata but cannot account for later remote downloads.
+fn import_bytes(source: u64, expanded: Option<u64>) -> u64 {
+    source.saturating_add(expanded.unwrap_or_default().saturating_mul(2))
+}
+
+pub(super) fn importing(plan: &launcher_core::imports::FullImportPlan) -> Result<()> {
+    let destination = Path::new(&plan.destination_path);
+    let bytes = import_bytes(plan.total_bytes, plan.archive_contents.map(|a| a.bytes));
     if let Some(free) = available(destination) {
         check(bytes, free)?;
     }
@@ -56,6 +65,13 @@ fn check_downloads(items: &[DownloadItem], free: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estimate_peak_import_space() {
+        assert_eq!(import_bytes(25, None), 25);
+        assert_eq!(import_bytes(25, Some(100)), 225);
+        assert_eq!(import_bytes(25, Some(u64::MAX)), u64::MAX);
+    }
 
     #[test]
     fn count_only_missing_bytes_on_a_nearly_full_drive() {

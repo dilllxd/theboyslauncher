@@ -692,10 +692,7 @@ impl Service {
     }
     async fn import_one(&self, plan: &core::imports::FullImportPlan) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
-        space::copying(
-            std::path::Path::new(&plan.destination_path),
-            plan.total_bytes,
-        )?;
+        space::importing(plan)?;
         self.phase(0, 20, "Copying pack files");
         let mut reported: Option<(String, u8, std::time::Instant)> = None;
         let report = core::imports::execute_import_with_progress(plan, &dirs, |step, percent| {
