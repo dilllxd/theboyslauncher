@@ -167,7 +167,7 @@ pub enum Message {
     ImportFound(Vec<launcher_core::imports::ImportSource>),
     ImportPlans(crate::import_ui::Plans, crate::import_ui::Summary),
     UpdateTick,
-    GameStarted(String),
+    GameStarted(String, uuid::Uuid),
     LogShared(Result<String, String>),
     PreparationStarted(String),
     Preparation(String, String, Option<u8>, bool),
@@ -1335,7 +1335,7 @@ impl Service {
             let _ = self.processes.stop(child.id);
             bail!("Launcher is closing");
         }
-        self.send(Message::GameStarted(p.id.clone()))?;
+        self.send(Message::GameStarted(p.id.clone(), child.id))?;
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let running = self
             .processes
@@ -1344,7 +1344,7 @@ impl Service {
             .any(|x| x.id == child.id && x.state == ManagedProcessState::Running);
         ensure!(
             running,
-            "Minecraft closed during startup. Check Java and pack settings."
+            "Minecraft closed during startup. Open the game log for details."
         );
         core::mark_profile_launched(&p.id)?;
         Ok(())

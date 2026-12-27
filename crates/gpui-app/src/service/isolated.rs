@@ -458,6 +458,10 @@ async fn interrupted_http_downloads_publish_only_the_complete_retry() {
             .await
             .unwrap()
             .unwrap();
+        assert!(app.rx.try_iter().any(|message| matches!(message,
+            Message::Preparation(id, text, Some(_), true)
+                if id == pending.id && text.starts_with(kind) && text.contains("0 of 1") && !text.contains("http://")
+        )));
         s.cancel_preparation(&pending.id);
         assert!(first.wait().await.is_err());
         let _ = release_tx.send(());

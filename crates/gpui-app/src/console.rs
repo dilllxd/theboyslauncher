@@ -198,9 +198,13 @@ impl State {
         if !crashed(process) || (self.crash_hint.is_some() && !fresh) {
             return false;
         }
-        let hint = self.lines.iter().rev().take(256)
+        let hint = self
+            .lines
+            .iter()
+            .rev()
+            .take(256)
             .find_map(|line| crash_hint(&line.text))
-            .unwrap_or("Minecraft closed unexpectedly. Check the last few lines below or share the log for help.");
+            .unwrap_or("Minecraft closed unexpectedly. Check the log or share it for help.");
         let changed = self.crash_hint != Some(hint);
         self.crash_hint = Some(hint);
         changed
@@ -220,7 +224,7 @@ fn crash_hint(line: &str) -> Option<&'static str> {
     } else if line.contains("GLFW error 65542") || line.contains("GLFW error 65543") {
         Some("Minecraft couldn’t start its graphics. Check for a graphics driver update and try again.")
     } else if line.contains("Incompatible mods found!") || line.contains("Incompatible mod set!") {
-        Some("Some mods don’t work together. Check the list below and undo recent mod changes.")
+        Some("Some mods don’t work together. Check the log for mod names and undo recent changes.")
     } else if line.contains("No space left on device")
         || line.contains("There is not enough space on the disk")
     {
@@ -250,6 +254,26 @@ pub fn crashed(process: &ManagedProcessSummary) -> bool {
     process.state == ManagedProcessState::Exited
         && !process.stop_requested
         && process.exit_code.is_some_and(|c| c != 0)
+}
+
+/// Only the run named by the current status can finish it. A different pack's
+/// log may be visible, and a refresh or sign-in can replace the status meanwhile.
+pub(super) fn exit_status(
+    processes: &[ManagedProcessSummary],
+    id: uuid::Uuid,
+    status: &str,
+) -> Option<(&'static str, bool)> {
+    if !status.ends_with(" is running") && status != "Stopping Minecraft…" {
+        return None;
+    }
+    let process = processes
+        .iter()
+        .find(|p| p.id == id && p.state == ManagedProcessState::Exited)?;
+    if crashed(process) {
+        Some(("Minecraft closed unexpectedly.", true))
+    } else {
+        Some(("Minecraft closed.", false))
+    }
 }
 
 fn report_for(process: &ManagedProcessSummary) -> Option<Crash> {
@@ -979,6 +1003,32 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_quick_exit_replaces_only_its_own_running_or_stopping_status() {
+        let mut failed = summary(0, &[]);
+        failed.state = ManagedProcessState::Exited;
+        failed.exit_code = Some(1);
+        let mut other = summary(0, &[]);
+        other.id = uuid::Uuid::new_v4();
+        other.command.env[0].value = "other".into();
+        let (id, other_id) = (failed.id, other.id);
+        let mut runs = [other, failed];
+        assert_eq!(exit_status(&runs, id, "Starting game"), None);
+        assert_eq!(
+            exit_status(&runs, id, "Winter is running"),
+            Some(("Minecraft closed unexpectedly.", true))
+        );
+        assert_eq!(exit_status(&runs, other_id, "Other is running"), None);
+        runs[0].state = ManagedProcessState::Exited;
+        runs[0].stop_requested = true;
+        runs[0].exit_code = Some(1);
+        assert_eq!(
+            exit_status(&runs, other_id, "Stopping Minecraft…"),
+            Some(("Minecraft closed.", false))
+        );
+        assert_eq!(exit_status(&runs, id, "Library refreshed"), None);
     }
 
     #[::core::prelude::v1::test]

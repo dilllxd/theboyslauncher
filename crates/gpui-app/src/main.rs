@@ -209,6 +209,7 @@ struct Desktop {
     stop_target: Option<(String, Vec<String>)>,
     running_ids: Vec<String>,
     game_wake: Option<Task<()>>,
+    status_process: Option<uuid::Uuid>,
     console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
@@ -405,6 +406,7 @@ impl Desktop {
             stop_target: None,
             running_ids: vec![],
             game_wake: None,
+            status_process: None,
             console,
             burst_play: None,
             effect_nonce: 0,
@@ -540,47 +542,46 @@ impl Desktop {
         }
         app
     }
+    fn schedule_game_poll(&mut self, cx: &mut Context<Self>) {
+        self.game_wake = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |app, cx| app.poll_games(false, cx));
+        }));
+    }
+
     // A registry snapshot clones retained logs, including logs from previous runs.
     // Poll only while a game is active, with a final read for buffered output.
     fn poll_games(&mut self, launched: bool, cx: &mut Context<Self>) {
         let Ok(processes) = self.service.processes.list() else {
+            // A transient error reading process status must not strand the Stop button.
+            self.schedule_game_poll(cx);
             return;
         };
         let old_hint = self.console.crash_hint;
         let changed = self.console_sync(&processes);
         let ids = store_update::running_profiles(&processes);
         if launched || !ids.is_empty() || !self.running_ids.is_empty() {
-            self.game_wake = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(500))
-                    .await;
-                let _ = this.update(cx, |app, cx| app.poll_games(false, cx));
-            }));
+            self.schedule_game_poll(cx);
         }
-        if ids == self.running_ids {
-            if launched || old_hint != self.console.crash_hint || (changed && self.console.open) {
-                cx.notify();
-            }
-            return;
-        }
-        let running_status_finished = self.profiles.iter().any(|p| {
-            self.running_ids.contains(&p.id)
-                && !ids.contains(&p.id)
-                && (self.status == format!("{} is running", p.name)
-                    || self.status == "Stopping Minecraft…")
-        });
+        let mut redraw = launched
+            || ids != self.running_ids
+            || old_hint != self.console.crash_hint
+            || (changed && self.console.open);
         self.running_ids = ids;
-        if running_status_finished {
-            let crashed = self.console.crash_hint.is_some();
-            self.status = if crashed {
-                "Minecraft closed unexpectedly."
-            } else {
-                "Minecraft closed."
-            }
-            .into();
-            self.error = crashed;
+        if let Some((status, error)) = self
+            .status_process
+            .and_then(|id| console::exit_status(&processes, id, &self.status))
+        {
+            self.status_process = None;
+            self.status = status.into();
+            self.error = error;
+            redraw = true;
         }
-        cx.notify();
+        if redraw {
+            cx.notify();
+        }
     }
 
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
@@ -600,7 +601,8 @@ impl Desktop {
                 }
             }
             Message::LogShared(result) => self.console_shared(result, cx),
-            Message::GameStarted(id) => {
+            Message::GameStarted(id, process_id) => {
+                self.status_process = Some(process_id);
                 // A pack can fail before the first poll, so select it immediately.
                 let name = self
                     .profiles
@@ -815,6 +817,11 @@ impl Desktop {
                 self.auth_url = None;
                 self.error = result.is_err();
                 self.status = model::clean(&result.unwrap_or_else(|e| e));
+                // The game may have exited while the launch worker refreshed the library.
+                // Its last scheduled poll could already have run before this message.
+                if self.status_process.is_some() && !self.error {
+                    self.poll_games(false, cx);
+                }
                 if let Some(fingerprint) = self.editor_saving.take() {
                     if self.error {
                         self.editor_save_error = Some(self.status.clone());
@@ -891,6 +898,7 @@ impl Desktop {
             self.status = "Please wait for the current task to finish.".into();
         } else {
             self.busy = true;
+            self.status_process = None;
             self.error = false;
             self.progress = None;
             if matches!(command, Command::Search(..)) {
@@ -1193,7 +1201,10 @@ impl Desktop {
                             && store_update::owns_running_process(&process, &profile_id)
                         {
                             self.status = match self.service.processes.stop(process.id) {
-                                Ok(_) => "Stopping Minecraft…".into(),
+                                Ok(_) => {
+                                    self.status_process = Some(process.id);
+                                    "Stopping Minecraft…".into()
+                                }
                                 Err(_) => "Could not stop the game.".into(),
                             };
                         }
