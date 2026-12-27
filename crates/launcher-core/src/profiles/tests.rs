@@ -998,6 +998,32 @@ fn concurrent_profile_creations_keep_every_pack() {
 
 #[cfg(unix)]
 #[test]
+fn linked_library_cannot_delete_worlds_in_another_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = test_directories(root.path());
+    let path = root.path().join("profiles.json");
+    let pack = winterpack_profile_fixture();
+    save_profiles_to_path(&path, std::slice::from_ref(&pack)).unwrap();
+    let other = root.path().join("other");
+    let world = other.join(&pack.id).join("level.dat");
+    fs::create_dir_all(world.parent().unwrap()).unwrap();
+    fs::write(&world, b"keep").unwrap();
+    fs::create_dir_all(&dirs.data_dir).unwrap();
+    std::os::unix::fs::symlink(other, profile_data_root(&dirs)).unwrap();
+    assert!(delete_profile_at_path(
+        &path,
+        DeleteProfileRequest {
+            id: pack.id.clone()
+        },
+        &dirs
+    )
+    .is_err());
+    assert_eq!(fs::read(world).unwrap(), b"keep");
+    assert_eq!(load_profiles_from_path(&path).unwrap(), [pack]);
+}
+
+#[cfg(unix)]
+#[test]
 fn linked_pack_cannot_delete_a_sibling_and_failed_copies_leave_no_folder() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();

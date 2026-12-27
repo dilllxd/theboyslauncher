@@ -318,14 +318,21 @@ fn delete_profile_at_path(
             profiles.insert(index, deleted);
             save_profiles_to_path(path, &profiles)
                 .context("Could not restore the pack to the library after deletion failed")?;
-            return Err(error.into());
+            return Err(error).context(
+                "Couldn’t finish deleting this pack. Some files may already have been removed.",
+            );
         }
     }
     Ok(deleted)
 }
 
 fn reserve_profile_directory(directories: &LauncherDirectories, dir: &Path) -> Result<()> {
-    fs::create_dir_all(profile_data_root(directories))?;
+    let root = profile_data_root(directories);
+    fs::create_dir_all(&root)?;
+    ensure!(
+        fs::symlink_metadata(&root)?.is_dir(),
+        "Linked pack folders are not supported."
+    );
     // A previous installation may still have worlds here, even without a catalog entry.
     fs::create_dir(dir).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => {
@@ -390,6 +397,7 @@ fn existing_profile_directory(
     // Containment alone would allow a link pointing to a different managed pack.
     ensure!(
         metadata.is_dir()
+            && fs::symlink_metadata(profile_data_root(directories))?.is_dir()
             && path.canonicalize()?
                 == profile_data_root(directories)
                     .canonicalize()?
