@@ -2,15 +2,35 @@
 use anyhow::Result;
 use shared::{ManagedProcessState, ManagedProcessSummary, ProfileSummary};
 
-pub fn owns_running_process(process: &ManagedProcessSummary, pack_id: &str) -> bool {
-    matches!(
-        process.state,
-        ManagedProcessState::Running | ManagedProcessState::StopRequested
-    ) && process
+pub fn profile_of(process: &ManagedProcessSummary) -> Option<&str> {
+    process
         .command
         .env
         .iter()
-        .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == pack_id)
+        .find(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID")
+        .map(|e| e.value.as_str())
+}
+
+fn running_profile(process: &ManagedProcessSummary) -> Option<&str> {
+    match process.state {
+        ManagedProcessState::Running | ManagedProcessState::StopRequested => profile_of(process),
+        ManagedProcessState::Exited => None,
+    }
+}
+
+pub fn running_profiles(processes: &[ManagedProcessSummary]) -> Vec<String> {
+    let mut ids: Vec<_> = processes
+        .iter()
+        .filter_map(running_profile)
+        .map(str::to_owned)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+pub fn owns_running_process(process: &ManagedProcessSummary, pack_id: &str) -> bool {
+    running_profile(process) == Some(pack_id)
 }
 
 pub fn stop_targets(processes: &[ManagedProcessSummary], pack_id: &str) -> Vec<String> {
@@ -114,6 +134,22 @@ mod tests {
         installed.installed_pack_version = Some("2.0".into());
         assert!(!check(&pack, &installed).await.unwrap());
         server.await.unwrap();
+    }
+
+    #[test]
+    fn running_packs_stay_busy_until_exit_and_appear_only_once() {
+        let mut unrelated = process("missing", ManagedProcessState::Running);
+        unrelated.command.env.clear();
+        let stopping = process("winter", ManagedProcessState::StopRequested);
+        assert!(owns_running_process(&stopping, "winter"));
+        let rows = [
+            stopping,
+            process("summer", ManagedProcessState::Running),
+            process("summer", ManagedProcessState::Running),
+            process("spring", ManagedProcessState::Exited),
+            unrelated,
+        ];
+        assert_eq!(running_profiles(&rows), ["summer", "winter"]);
     }
 
     #[test]

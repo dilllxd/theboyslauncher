@@ -549,21 +549,18 @@ impl Desktop {
             }
             Message::LogShared(result) => self.console_shared(result, cx),
             Message::GameTick => {
-                if self.console_sync() && self.console.open {
-                    cx.notify();
-                }
-                let mut ids: Vec<String> = self
-                    .profiles
-                    .iter()
-                    .filter(|p| self.is_running(&p.id))
-                    .map(|p| p.id.clone())
-                    .collect();
-                ids.sort();
-                if ids == self.running_ids {
+                // The registry snapshot includes game logs. Share one copy per tick,
+                // regardless of the number of packs installed.
+                let Ok(processes) = self.service.processes.list() else {
                     return;
-                }
-                if self.console.pack.is_none() {
-                    self.console_sync();
+                };
+                let changed = self.console_sync(&processes);
+                let ids = store_update::running_profiles(&processes);
+                if ids == self.running_ids {
+                    if changed && self.console.open {
+                        cx.notify();
+                    }
+                    return;
                 }
                 let running_status_finished = self.profiles.iter().any(|p| {
                     self.running_ids.contains(&p.id)
@@ -578,9 +575,12 @@ impl Desktop {
                 }
             }
             Message::UpdateTick => {
-                if let Some(u) = &self.updater {
-                    self.update_state = u.snapshot();
+                let Some(u) = &self.updater else { return };
+                let next = u.snapshot();
+                if self.update_state == next {
+                    return;
                 }
+                self.update_state = next;
             }
             Message::StoreChecked(pack, available) => {
                 if available {
@@ -825,33 +825,28 @@ impl Desktop {
         cx.notify();
     }
     fn is_running(&self, id: &str) -> bool {
-        self.service
-            .processes
-            .list()
-            .unwrap_or_default()
-            .iter()
-            .any(|p| {
-                matches!(
-                    p.state,
-                    ManagedProcessState::Running | ManagedProcessState::StopRequested
-                ) && p
-                    .command
-                    .env
-                    .iter()
-                    .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == id)
-            })
+        self.running_ids.iter().any(|running| running == id)
+    }
+    fn working(&self) -> bool {
+        self.busy || self.preparations.values().any(|(_, _, active)| *active)
     }
     fn active(&self) -> bool {
-        self.busy
-            || self.preparations.values().any(|(_, _, active)| *active)
-            || self.profiles.iter().any(|p| self.is_running(&p.id))
+        self.working() || !self.running_ids.is_empty()
+    }
+    // Recheck the registry at the moment of a destructive action. Render paths
+    // only use the most recent tick, which can lag a new game by half a second.
+    fn active_now(&self) -> bool {
+        self.working()
+            || self.service.processes.list().map_or(true, |rows| {
+                rows.iter().any(|p| p.state != ManagedProcessState::Exited)
+            })
     }
     fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editor_dirty(cx) {
             self.flush_editor(cx);
             cx.notify();
             false
-        } else if self.active() {
+        } else if self.active_now() {
             self.modal = Some(Modal::Quit);
             window.focus(&self.root_focus);
             cx.notify();
@@ -942,7 +937,7 @@ impl Desktop {
             Act::ShowRequired => self.show_required = !self.show_required,
             Act::Danger => self.danger = !self.danger,
             Act::Uninstall => {
-                if self.active() || self.update_state.working {
+                if self.active_now() || self.update_state.working {
                     return;
                 }
                 window.focus(&self.root_focus);
@@ -952,7 +947,7 @@ impl Desktop {
                 if self.update_state.working {
                     self.error = true;
                     self.status = "Wait for the update to finish.".into();
-                } else if self.active() || java_running() {
+                } else if self.active_now() || java_running() {
                     self.error = true;
                     self.status = "Finish playing before uninstalling.".into();
                 } else if self.preview {
@@ -1003,7 +998,7 @@ impl Desktop {
             }
             Act::RestartUpdate => {
                 if let Some(u) = &self.updater {
-                    if let Err(e) = u.apply(self.active() || java_running()) {
+                    if let Err(e) = u.apply(self.active_now() || java_running()) {
                         self.status = e.to_string();
                         self.error = true;
                     }
@@ -1110,13 +1105,8 @@ impl Desktop {
                 }
                 if let Some((profile_id, ids)) = target {
                     for process in self.service.processes.list().unwrap_or_default() {
-                        if matches!(
-                            process.state,
-                            ManagedProcessState::Running | ManagedProcessState::StopRequested
-                        ) && ids.contains(&process.id.to_string())
-                            && process.command.env.iter().any(|e| {
-                                e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == profile_id
-                            })
+                        if ids.contains(&process.id.to_string())
+                            && store_update::owns_running_process(&process, &profile_id)
                         {
                             self.status = match self.service.processes.stop(process.id) {
                                 Ok(_) => "Stopping Minecraft…".into(),

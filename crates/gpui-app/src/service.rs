@@ -479,7 +479,6 @@ impl Service {
                 Ok(format!("{} is ready", p.name))
             }
             Command::Play(p) => {
-                self.ensure_stopped(&p)?;
                 self.play(&p).await?;
                 self.snapshot()?;
                 Ok(format!("{} is running", p.name))
@@ -1050,12 +1049,11 @@ impl Service {
     }
     fn ensure_stopped(&self, p: &ProfileSummary) -> Result<()> {
         ensure!(
-            !self.processes.list()?.iter().any(|x| x
-                .command
-                .env
+            !self
+                .processes
+                .list()?
                 .iter()
-                .any(|v| v.key == "THEBOYSLAUNCHER_PROFILE_ID" && v.value == p.id)
-                && x.state == ManagedProcessState::Running),
+                .any(|x| crate::store_update::owns_running_process(x, &p.id)),
             "Close Minecraft before changing this pack"
         );
         Ok(())
