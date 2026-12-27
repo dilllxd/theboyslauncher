@@ -4278,7 +4278,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "toml 0.8.23",
- "tracing",
  "uuid",
  "windows-sys 0.61.2",
  "zip 2.4.2",
