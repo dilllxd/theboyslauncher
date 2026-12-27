@@ -6,6 +6,15 @@ use crate::{
 use shared::{ImportPlanItem, ImportPlanItemKind, ImportPlanRequest, ServerLaunchTarget};
 use std::env;
 
+fn test_directories(root: &Path) -> LauncherDirectories {
+    LauncherDirectories {
+        data_dir: display_path(&root.join("data")),
+        config_dir: display_path(root),
+        cache_dir: display_path(root),
+        log_dir: display_path(root),
+    }
+}
+
 #[test]
 fn profiles_seed_to_json_when_missing() {
     let root = tempfile::tempdir().expect("tempdir should be available");
@@ -667,12 +676,7 @@ fn duplicate_profile_copies_managed_data_as_independent_profile() {
             id: "winterpack".to_owned(),
             name: None,
         },
-        &LauncherDirectories {
-            data_dir: display_path(&data_dir),
-            config_dir: display_path(root.path()),
-            cache_dir: display_path(root.path()),
-            log_dir: display_path(root.path()),
-        },
+        &test_directories(root.path()),
     )
     .expect("profile should duplicate");
     let profiles = load_profiles_from_path(&profiles_path).expect("profiles should load");
@@ -700,12 +704,7 @@ fn duplicate_profile_copies_managed_data_as_independent_profile() {
 fn duplicate_profile_rejects_blank_missing_or_unsafe_ids() {
     let root = tempfile::tempdir().expect("tempdir should be available");
     let profiles_path = root.path().join("profiles.json");
-    let directories = LauncherDirectories {
-        data_dir: display_path(&root.path().join("data")),
-        config_dir: display_path(root.path()),
-        cache_dir: display_path(root.path()),
-        log_dir: display_path(root.path()),
-    };
+    let directories = test_directories(root.path());
     load_profiles_from_path(&profiles_path).expect("profiles should seed");
 
     assert!(duplicate_profile_at_path(
@@ -787,12 +786,7 @@ fn delete_profile_removes_catalog_entry_and_managed_profile_directory_only() {
         DeleteProfileRequest {
             id: "winterpack".to_owned(),
         },
-        &LauncherDirectories {
-            data_dir: display_path(&data_dir),
-            config_dir: display_path(root.path()),
-            cache_dir: display_path(root.path()),
-            log_dir: display_path(root.path()),
-        },
+        &test_directories(root.path()),
     )
     .expect("profile should delete");
     let profiles = load_profiles_from_path(&profiles_path).expect("profiles should load");
@@ -809,12 +803,7 @@ fn delete_profile_removes_catalog_entry_and_managed_profile_directory_only() {
 fn delete_profile_rejects_blank_missing_or_unsafe_ids() {
     let root = tempfile::tempdir().expect("tempdir should be available");
     let profiles_path = root.path().join("profiles.json");
-    let directories = LauncherDirectories {
-        data_dir: display_path(&root.path().join("data")),
-        config_dir: display_path(root.path()),
-        cache_dir: display_path(root.path()),
-        log_dir: display_path(root.path()),
-    };
+    let directories = test_directories(root.path());
     load_profiles_from_path(&profiles_path).expect("profiles should seed");
 
     assert!(delete_profile_at_path(
@@ -1005,4 +994,66 @@ fn concurrent_profile_creations_keep_every_pack() {
     });
     let profiles = load_profiles_from_path(&path).unwrap();
     assert_eq!(profiles.len(), writers + demo_profiles().len());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_pack_cannot_delete_a_sibling_and_failed_copies_leave_no_folder() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = test_directories(root.path());
+    let path = root.path().join("profiles.json");
+    let pack = winterpack_profile_fixture();
+    save_profiles_to_path(&path, std::slice::from_ref(&pack)).unwrap();
+    let sibling = profile_data_dir(&dirs, "other").unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(sibling.join("world.dat"), b"keep").unwrap();
+    let source = profile_data_dir(&dirs, &pack.id).unwrap();
+    symlink(&sibling, &source).unwrap();
+    assert!(delete_profile_at_path(
+        &path,
+        DeleteProfileRequest {
+            id: pack.id.clone()
+        },
+        &dirs
+    )
+    .is_err());
+    assert_eq!(fs::read(sibling.join("world.dat")).unwrap(), b"keep");
+    fs::remove_file(&source).unwrap();
+    fs::create_dir(&source).unwrap();
+    symlink(&sibling, source.join("link")).unwrap();
+    assert!(duplicate_profile_at_path(
+        &path,
+        DuplicateProfileRequest {
+            id: pack.id.clone(),
+            name: None
+        },
+        &dirs
+    )
+    .is_err());
+    assert!(!profile_data_dir(&dirs, "winterpack-copy").unwrap().exists());
+    assert_eq!(load_profiles_from_path(&path).unwrap(), [pack]);
+}
+
+#[test]
+fn duplicate_without_source_data_does_not_adopt_unregistered_worlds() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = test_directories(root.path());
+    let path = root.path().join("profiles.json");
+    let pack = winterpack_profile_fixture();
+    save_profiles_to_path(&path, std::slice::from_ref(&pack)).unwrap();
+    let existing = profile_data_dir(&dirs, "winterpack-copy").unwrap();
+    fs::create_dir_all(&existing).unwrap();
+    fs::write(existing.join("world.dat"), b"keep").unwrap();
+    assert!(duplicate_profile_at_path(
+        &path,
+        DuplicateProfileRequest {
+            id: pack.id.clone(),
+            name: None
+        },
+        &dirs
+    )
+    .is_err());
+    assert_eq!(fs::read(existing.join("world.dat")).unwrap(), b"keep");
+    assert_eq!(load_profiles_from_path(&path).unwrap(), [pack]);
 }

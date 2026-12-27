@@ -39,14 +39,7 @@ pub fn create_profile_with_loader_version(
     if let Some(version) = loader_version {
         ensure_safe_path_segment(version, "loader version")?;
     }
-    fs::create_dir_all(profile_data_root(&directories))?;
-    // A previous installation may still have worlds here, even without a catalog entry.
-    fs::create_dir(&dir).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => {
-            anyhow!("A folder for this pack already exists. Choose a different pack name.")
-        }
-        _ => anyhow!(e).context("Could not create the pack folder"),
-    })?;
+    reserve_profile_directory(&directories, &dir)?;
 
     let metadata = dir.join("import-metadata.json");
     let mut wrote_pin = false;
@@ -313,9 +306,7 @@ fn duplicate_profile_at_path(
     profiles.push(duplicate.clone());
     profiles.sort_by_cached_key(|profile| profile.name.to_lowercase());
     if let Err(error) = save_profiles_to_path(path, &profiles) {
-        if copied_data_dir {
-            let _ = remove_profile_data_dir(directories, &duplicate.id);
-        }
+        let _ = fs::remove_dir_all(copied_data_dir);
         return Err(error);
     }
     Ok(duplicate)
@@ -333,57 +324,49 @@ fn delete_profile_at_path(
         .position(|profile| profile.id == request.id)
         .ok_or_else(|| anyhow!("profile '{}' was not found", request.id))?;
     let deleted = profiles.remove(index);
-    remove_profile_data_dir(directories, &deleted.id)?;
-
+    let directory = existing_profile_directory(directories, &deleted.id)?;
+    // A full disk or read-only catalog must never cost the user their worlds.
     save_profiles_to_path(path, &profiles)?;
+    if let Some(directory) = directory {
+        if let Err(error) = fs::remove_dir_all(directory) {
+            profiles.insert(index, deleted);
+            save_profiles_to_path(path, &profiles)
+                .context("Could not restore the pack to the library after deletion failed")?;
+            return Err(error.into());
+        }
+    }
     Ok(deleted)
+}
+
+fn reserve_profile_directory(directories: &LauncherDirectories, dir: &Path) -> Result<()> {
+    fs::create_dir_all(profile_data_root(directories))?;
+    // A previous installation may still have worlds here, even without a catalog entry.
+    fs::create_dir(dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            anyhow!("A folder for this pack already exists. Choose a different pack name.")
+        }
+        _ => anyhow!(e).context("Could not create the pack folder"),
+    })
 }
 
 fn copy_profile_data_dir(
     directories: &LauncherDirectories,
     source_profile_id: &str,
     destination_profile_id: &str,
-) -> Result<bool> {
-    let source_dir = profile_data_dir(directories, source_profile_id)?;
-    let destination_dir = profile_data_dir(directories, destination_profile_id)?;
-    if !source_dir.exists() {
-        return Ok(false);
+) -> Result<PathBuf> {
+    let destination = profile_data_dir(directories, destination_profile_id)?;
+    let source = existing_profile_directory(directories, source_profile_id)?;
+    reserve_profile_directory(directories, &destination)?;
+    if let Some(source) = source {
+        if let Err(error) = copy_dir_recursive(&source, &destination) {
+            let _ = fs::remove_dir_all(&destination);
+            return Err(error);
+        }
     }
-    ensure!(
-        source_dir.is_dir(),
-        "profile data path is not a directory: {}",
-        display_path(&source_dir)
-    );
-    ensure!(
-        !destination_dir.exists(),
-        "duplicate profile data directory already exists: {}",
-        display_path(&destination_dir)
-    );
-    let profile_root = profile_data_root(directories);
-    fs::create_dir_all(&profile_root)?;
-    let canonical_profile_root = profile_root.canonicalize().with_context(|| {
-        format!(
-            "profile data root is missing: {}",
-            display_path(&profile_root)
-        )
-    })?;
-    let canonical_source_dir = source_dir.canonicalize().with_context(|| {
-        format!(
-            "profile data directory could not be resolved safely: {}",
-            display_path(&source_dir)
-        )
-    })?;
-    ensure!(
-        canonical_source_dir != canonical_profile_root
-            && path_starts_with(&canonical_source_dir, &canonical_profile_root),
-        "profile data directory is outside the managed profiles root"
-    );
-    copy_dir_recursive(&canonical_source_dir, &destination_dir)?;
-    Ok(true)
+    Ok(destination)
 }
 
 fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<()> {
-    fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -394,6 +377,7 @@ fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<()> {
         );
         let target = destination.join(entry.file_name());
         if file_type.is_dir() {
+            fs::create_dir(&target)?;
             copy_dir_recursive(&entry.path(), &target)?;
         } else if file_type.is_file() {
             fs::copy(entry.path(), target)?;
@@ -407,36 +391,26 @@ fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn remove_profile_data_dir(directories: &LauncherDirectories, profile_id: &str) -> Result<bool> {
-    let profile_dir = profile_data_dir(directories, profile_id)?;
-    if !profile_dir.exists() {
-        return Ok(false);
-    }
+fn existing_profile_directory(
+    directories: &LauncherDirectories,
+    profile_id: &str,
+) -> Result<Option<PathBuf>> {
+    let path = profile_data_dir(directories, profile_id)?;
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    // Containment alone would allow a link pointing to a different managed pack.
     ensure!(
-        profile_dir.is_dir(),
-        "profile data path is not a directory: {}",
-        display_path(&profile_dir)
+        metadata.is_dir()
+            && path.canonicalize()?
+                == profile_data_root(directories)
+                    .canonicalize()?
+                    .join(profile_id),
+        "The pack folder has been moved or linked to another location."
     );
-    let profile_root = profile_data_root(directories);
-    let canonical_profile_root = profile_root.canonicalize().with_context(|| {
-        format!(
-            "profile data root is missing: {}",
-            display_path(&profile_root)
-        )
-    })?;
-    let canonical_profile_dir = profile_dir.canonicalize().with_context(|| {
-        format!(
-            "profile data directory could not be resolved safely: {}",
-            display_path(&profile_dir)
-        )
-    })?;
-    ensure!(
-        canonical_profile_dir != canonical_profile_root
-            && path_starts_with(&canonical_profile_dir, &canonical_profile_root),
-        "profile data directory is outside the managed profiles root"
-    );
-    fs::remove_dir_all(&canonical_profile_dir)?;
-    Ok(true)
+    Ok(Some(path))
 }
 
 pub(super) fn profile_data_dir(
