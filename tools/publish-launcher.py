@@ -26,15 +26,12 @@ def merged_feed(previous, current):
 def gh(*args):
     return subprocess.check_output(["gh", *map(str, args)], text=True)
 
-def already_uploaded(path, asset):
-    # A matching filename or size alone cannot establish that a rolling asset is current.
-    if not asset or asset.get("size") != path.stat().st_size or not asset.get("digest"):
-        return False
+def sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
-    return asset["digest"] == "sha256:" + digest.hexdigest()
+    return digest.hexdigest()
 
 
 def publish(root, repo, channel):
@@ -50,7 +47,8 @@ def publish(root, repo, channel):
     if not feeds:
         raise ValueError("No platform feeds found")
     # Preflight every platform before changing any rolling release assets.
-    uploads = {}
+    staged = set()
+    pending = []
     indexes = {}
     for feed in feeds:
         current = json.loads(feed.read_text())
@@ -67,23 +65,30 @@ def publish(root, repo, channel):
         # Historical packages may exist only on GitHub. A staged file takes
         # precedence because --clobber would replace a published copy.
         sizes = {name: asset.get("size") for name, asset in remote.items()}
+        hashes = {}
         for path in files:
-            if path.name in uploads:
+            if path.name in staged:
                 raise ValueError(f"Duplicate release asset {path.name}")
-            uploads[path.name] = path
+            staged.add(path.name)
             sizes[path.name] = path.stat().st_size
+            hashes[path.name] = sha256(path)
+            existing = remote.get(path.name, {})
+            if (existing.get("size") != sizes[path.name] or
+                    existing.get("digest") != "sha256:" + hashes[path.name]):
+                pending.append(path)
         for asset in combined["Assets"]:
             name = asset["FileName"]
             if not name.endswith(".nupkg") or name not in sizes:
                 raise ValueError(f"Missing package {name} referenced by {feed.name}")
             if "Size" in asset and sizes[name] != asset["Size"]:
                 raise ValueError(f"Package size mismatch for {name} in {feed.name}")
+            if name in hashes and "SHA256" in asset and hashes[name] != asset["SHA256"].lower():
+                raise ValueError(f"Package hash mismatch for {name} in {feed.name}")
         if feed.name in indexes:
             raise ValueError(f"Duplicate platform feed {feed.name}")
         indexes[feed.name] = (feed, combined)
 
     # gh uploads a batch concurrently. Only advance feeds once all platforms succeed.
-    pending = [path for name, path in uploads.items() if not already_uploaded(path, remote.get(name))]
     if pending:
         gh("release", "upload", tag, *pending, "--repo", repo, "--clobber")
     # --clobber deletes before replacing. Keep feed replacements sequential so

@@ -25,7 +25,7 @@ class FeedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publisher.merged_feed({"Assets": []}, feed)
 
-    def test_missing_or_truncated_package_blocks_every_platform_before_upload(self):
+    def test_missing_or_corrupt_package_blocks_every_platform_before_upload(self):
         with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
             gh.return_value = '{"prerelease":true,"assets":[]}'
             for target in ("dev-linux-x64", "dev-win-x64"):
@@ -34,12 +34,13 @@ class FeedTests(unittest.TestCase):
                 package = platform / f"TheBoysLauncher-5.0.0-dev.10-{target}-full.nupkg"
                 package.write_bytes(b"full")
                 feed = platform / f"releases.{target}.json"
-                feed.write_text(json.dumps({"Assets": [{"FileName": package.name, "Size": 4}]}))
+                feed.write_text(json.dumps({"Assets": [{"FileName": package.name, "Size": 4,
+                    "SHA256": hashlib.sha256(b"full").hexdigest().upper()}]}))
 
             # The last platform still has an installer, but lacks a valid package.
             (platform / "Setup.exe").touch()
             package.unlink()
-            for contents in (None, b"cut"):
+            for contents in (None, b"cut", b"fake"):
                 if contents:
                     package.write_bytes(contents)
                 with self.assertRaisesRegex(ValueError, package.name):
