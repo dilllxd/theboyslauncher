@@ -941,7 +941,7 @@ impl Service {
         self.phase(20, 40, "Preparing pack files");
         if recipe.store.is_none() {
             if let Some(files) = &recipe.files {
-                self.downloads(files).await?;
+                self.downloads(files, "Pack").await?;
             }
         }
         self.prepare_inner(p, recipe.loader.as_deref()).await?;
@@ -1129,20 +1129,31 @@ impl Service {
         );
         Ok(())
     }
-    async fn downloads(&self, plan: &DownloadPlan) -> Result<()> {
+    async fn downloads(&self, plan: &DownloadPlan, subject: &str) -> Result<()> {
         space::downloads(&plan.items)?;
-        let log = core::LauncherEventLog::new();
+        let mut last_update: Option<std::time::Instant> = None;
         core::execute_download_plan_with_event_callback(plan, |event| {
             ensure!(
                 !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
                 "Launcher is closing"
             );
-            let percent = event.progress_percent;
-            // Core normalizes raw artifact events into player-facing categories.
-            let rows = log.record_event(event)?;
-            if let Some(row) = rows.last() {
-                self.note(row.message.clone(), percent);
-            }
+            // Thousands of cached files can be verified in less than one frame.
+            // Always check cancellation and deliver transitions, but skip redundant redraws.
+            let message = match event.kind {
+                LauncherEventKind::Queued | LauncherEventKind::Planning => return Ok(()),
+                LauncherEventKind::Downloading => {
+                    if last_update.is_some_and(|at| at.elapsed() < Duration::from_millis(125)) {
+                        return Ok(());
+                    }
+                    last_update = Some(std::time::Instant::now());
+                    // Live core progress contains counts and a category, never a file URL.
+                    format!("{subject} · {}", event.message)
+                }
+                LauncherEventKind::Verifying => format!("Checking {subject} files"),
+                LauncherEventKind::Completed => format!("{subject} files are ready"),
+                LauncherEventKind::Failed => format!("Couldn’t prepare {subject} files"),
+            };
+            self.note(message, event.progress_percent);
             Ok(())
         })
         .await?;
@@ -1171,7 +1182,7 @@ impl Service {
             .with_context(||format!("Install Java {required} and retry, or open Edit pack → Advanced → Java location."))?;
         let request = core::java_runtime_request_from_manifest_entry(&entry);
         let plan = core::build_managed_java_runtime_download_plan(request, dirs)?;
-        self.downloads(&plan).await?;
+        self.downloads(&plan, "Java").await?;
         core::execute_managed_java_runtime_install(&plan)?;
         ensure!(
             ready(),
@@ -1192,7 +1203,7 @@ impl Service {
         self.java(p, &dirs).await?;
         self.phase(55, 75, "Preparing Minecraft");
         let vanilla = core::build_vanilla_download_plan(Some(&p.game_version), &dirs).await?;
-        self.downloads(&vanilla).await?;
+        self.downloads(&vanilla, "Minecraft").await?;
         core::extract_native_libraries_from_download_plan(&vanilla)?;
         if p.loader != ModLoader::Vanilla {
             self.phase(75, 82, "Preparing mod loader");
@@ -1201,13 +1212,13 @@ impl Service {
                 loader_version,
                 &dirs,
             )?;
-            self.downloads(&loader).await?;
+            self.downloads(&loader, "Mod loader").await?;
             core::extract_modloader_installer_metadata_for_profile(p, &loader, &dirs)?;
             if let Some(deps) =
                 core::build_modloader_dependency_download_plan_for_profile(p, &dirs)?
             {
                 self.phase(82, 87, "Downloading mod loader files");
-                self.downloads(&deps).await?;
+                self.downloads(&deps, "Mod loader").await?;
             }
             self.phase(87, 90, "Finishing mod loader setup");
             core::execute_modloader_installer_processors_for_profile_with_event_callback(
@@ -1355,7 +1366,7 @@ impl Service {
         };
         let _archive_guard = PendingArchive(archive.clone());
         self.phase(0, 10, "Downloading pack archive");
-        self.downloads(&download).await?;
+        self.downloads(&download, "Pack archive").await?;
         self.install_archive(
             &archive,
             &hit.title,

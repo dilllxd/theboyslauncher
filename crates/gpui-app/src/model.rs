@@ -65,9 +65,18 @@ pub fn initial(name: Option<&str>) -> String {
         .unwrap_or_else(|| "?".into())
 }
 pub type Preparation = (String, Option<u8>, bool);
+pub fn install_label(percent: Option<u8>) -> String {
+    match percent {
+        Some(value) => format!("Installing {value}%"),
+        None => "Installing…".into(),
+    }
+}
 pub fn install_line((text, percent, active): &Preparation) -> Option<String> {
     if *active {
-        Some(format!("Installing {}%. {text}", percent.unwrap_or(0)))
+        Some(match percent {
+            Some(value) => format!("Installing {value}%. {text}"),
+            None => text.clone(),
+        })
     } else if text.is_empty() || text == "Ready to play" {
         None
     } else {
@@ -290,6 +299,11 @@ mod tests {
             None
         );
         assert_eq!(install_line(&(String::new(), None, false)), None);
+        assert_eq!(install_label(None), "Installing…");
+        assert_eq!(
+            install_line(&("Checking files".into(), None, true)).as_deref(),
+            Some("Checking files")
+        );
         assert_eq!(
             install_line(&("Downloading".into(), Some(42), true)).as_deref(),
             Some("Installing 42%. Downloading")

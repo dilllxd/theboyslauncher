@@ -101,7 +101,7 @@ impl Desktop {
                         .border_1()
                         .border_color(rgb(EDGE))
                         .cursor_pointer()
-                        .child("Cancel download")
+                        .child("Cancel installation")
                         .on_click(cx.listener(move |app, _, _, cx| {
                             let service = app.service.clone();
                             let id = cancel_id.clone();
@@ -121,7 +121,7 @@ impl Desktop {
                         .border_1()
                         .border_color(rgb(EDGE))
                         .cursor_pointer()
-                        .child("Retry download")
+                        .child("Retry installation")
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned()
                             {
@@ -130,21 +130,68 @@ impl Desktop {
                         })),
                 );
             }
-            layer = layer.bg(rgba(0x000000bb)).occlude().flex().items_center().justify_center().child(
-                div().w(px(560.)).p_7().rounded_xl().bg(rgb(PANEL)).border_1().border_color(rgb(EDGE))
-                    .flex().flex_col().gap_5()
-                    .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD)
-                        .child(if active { format!("Preparing {name}") } else if ready { format!("{name} is ready") } else { "Installation paused".into() }))
-                    .when(!ready, |d| d.child(div().text_color(rgb(MUTED)).child(text.clone())))
-                    .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).child(format!("{}%", percent.unwrap_or(0))))
-                    .child(div().h(px(6.)).w_full().rounded_full().bg(rgb(EDGE))
-                        .child(div().h_full().rounded_full().bg(rgb(accent)).w(relative(percent.unwrap_or(0) as f32 / 100.))))
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(if active {
-                        "Minecraft, Java, the mod loader and pack files are being prepared. You can keep using the launcher while this finishes."
-                    } else if ready { install_ready_hint(self.account.is_some()) }
-                    else { "Retry to finish setting up this pack. You can play once the installation completes." }))
-                    .child(buttons)
-            );
+            let title = if active {
+                format!("Preparing {name}")
+            } else if ready {
+                format!("{name} is ready")
+            } else {
+                format!("{name} isn’t ready yet")
+            };
+            let hint = if active {
+                "You can keep using the launcher. Play will be available when setup finishes."
+            } else if ready {
+                install_ready_hint(self.account.is_some())
+            } else {
+                "Retry to finish setting up this pack."
+            };
+            let card = div()
+                .w(px(560.))
+                .p_7()
+                .rounded_xl()
+                .bg(rgb(PANEL))
+                .border_1()
+                .border_color(rgb(EDGE))
+                .flex()
+                .flex_col()
+                .gap_5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .when_some(percent.filter(|_| active), |row, value| {
+                            row.child(
+                                div()
+                                    .text_size(px(22.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(format!("{value}%")),
+                            )
+                        }),
+                )
+                .when_some(percent.filter(|_| active), |card, value| {
+                    card.child(crate::views::progress_bar(value, accent))
+                })
+                .when(!ready, |card| card.child(div().child(text)))
+                .when(!hint.is_empty(), |card| {
+                    card.child(div().text_sm().text_color(rgb(MUTED)).child(hint))
+                })
+                .child(buttons);
+            layer = layer
+                .bg(rgba(0x000000bb))
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(card);
         }
         layer
     }

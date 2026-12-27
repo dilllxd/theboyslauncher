@@ -452,7 +452,7 @@ async fn interrupted_http_downloads_publish_only_the_complete_retry() {
         let pending = Service::pending_profile(format!("http-{kind}"), "HTTP fixture".into());
         let first_plan = plan.clone();
         let first = s.start_job(&pending, move |service| async move {
-            service.downloads(&first_plan).await
+            service.downloads(&first_plan, kind).await
         });
         tokio::time::timeout(Duration::from_secs(5), body_rx)
             .await
@@ -463,7 +463,7 @@ async fn interrupted_http_downloads_publish_only_the_complete_retry() {
         let _ = release_tx.send(());
         assert!(!destination.exists());
         s.start_job(&pending, move |service| async move {
-            service.downloads(&plan).await
+            service.downloads(&plan, kind).await
         })
         .wait()
         .await

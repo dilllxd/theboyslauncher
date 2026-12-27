@@ -36,7 +36,7 @@ fn unclipped_panel() -> Div {
     d.style().overflow.y = Some(Overflow::Visible);
     d
 }
-fn progress_bar(percent: u8) -> Div {
+pub(super) fn progress_bar(percent: u8, accent: u32) -> Div {
     let percent = percent.min(100);
     div()
         .w_full()
@@ -49,7 +49,7 @@ fn progress_bar(percent: u8) -> Div {
                 .h_full()
                 .w(relative(percent as f32 / 100.))
                 .rounded_full()
-                .bg(rgb(LIME)),
+                .bg(rgb(accent)),
         )
 }
 
@@ -320,10 +320,7 @@ impl Desktop {
             .child(if running {
                 "Stop".to_owned()
             } else if installing {
-                format!(
-                    "Installing {}%",
-                    installation.and_then(|(_, p, _)| *p).unwrap_or(0)
-                )
+                model::install_label(installation.and_then(|(_, p, _)| *p))
             } else if unfinished {
                 "Installation incomplete".into()
             } else if signed_in {
@@ -364,16 +361,8 @@ impl Desktop {
                     .max_w(px(340.))
                     .child(label),
             );
-            if *active {
-                control = control.child(
-                    div().h(px(3.)).w_full().rounded_full().bg(rgb(EDGE)).child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(accent))
-                            .w(relative(percent.unwrap_or(12) as f32 / 100.)),
-                    ),
-                );
+            if let Some(percent) = percent.filter(|_| *active) {
+                control = control.child(progress_bar(percent, accent).h(px(3.)));
             }
         }
         if unfinished && !installing {
@@ -699,27 +688,13 @@ impl Desktop {
                                             .truncate()
                                             .child(line),
                                     );
-                                    if *active {
-                                        d.child(
-                                            div()
+                                    d.when_some(percent.filter(|_| *active), |row, value| {
+                                        row.child(
+                                            progress_bar(value, self.pack_accent(&p.id))
                                                 .mt_1()
-                                                .h(px(3.))
-                                                .w_full()
-                                                .rounded_full()
-                                                .bg(rgb(EDGE))
-                                                .child(
-                                                    div()
-                                                        .h_full()
-                                                        .rounded_full()
-                                                        .bg(rgb(self.pack_accent(&p.id)))
-                                                        .w(relative(
-                                                            percent.unwrap_or(0) as f32 / 100.,
-                                                        )),
-                                                ),
+                                                .h(px(3.)),
                                         )
-                                    } else {
-                                        d
-                                    }
+                                    })
                                 },
                             ),
                     ),
@@ -1946,7 +1921,7 @@ impl Desktop {
                         .when_some(self.update_state.download_percent, |d, pct| d.child(
                             div().flex().flex_col().gap_2()
                                 .child(div().flex().justify_between().text_xs().child(div().child("Downloading update")).child(div().text_color(rgb(MUTED)).child(format!("{}%", pct.min(100)))))
-                                .child(progress_bar(pct))))
+                                .child(progress_bar(pct, LIME))))
                         .when(self.updater.is_some() || self.preview, |d| {
                             let label = if self.update_state.channel == launcher_update::Channel::Dev {
                                 "Get early updates (dev) · On"
@@ -2087,7 +2062,7 @@ impl Desktop {
                                     .child(div().child("Downloading update"))
                                     .child(div().child(format!("{}%", pct.min(100)))),
                             )
-                            .child(progress_bar(pct)),
+                            .child(progress_bar(pct, LIME)),
                     )
                 },
             )
