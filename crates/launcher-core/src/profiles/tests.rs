@@ -1,12 +1,12 @@
 use super::*;
 use crate::{
-    build_import_plan, execute_import_plan, imports,
+    build_import_plan, display_path, execute_import_plan, imports,
     tests::{seed_profiles_for_current_env, winterpack_profile_fixture, LauncherDirEnvGuard},
 };
 use shared::{ImportPlanItem, ImportPlanItemKind, ImportPlanRequest, ServerLaunchTarget};
 use std::env;
 
-fn test_directories(root: &Path) -> LauncherDirectories {
+pub(super) fn test_directories(root: &Path) -> LauncherDirectories {
     LauncherDirectories {
         data_dir: display_path(&root.join("data")),
         config_dir: display_path(root),

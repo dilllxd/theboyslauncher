@@ -637,3 +637,32 @@ async fn interrupted_store_recipe_recovers_versions_without_resetting_player_opt
     next.memory_mb = 6144;
     assert_eq!(recovered, next);
 }
+
+#[tokio::test]
+async fn removing_a_pack_keeps_it_recoverable_after_restart() -> Result<()> {
+    let app = Fixture::new().await;
+    let profile = create_profile();
+    let live = crate::library::profile_root(&profile.id)?;
+    std::fs::create_dir_all(live.join("saves/Island"))?;
+    std::fs::write(live.join("saves/Island/level.dat"), b"keep")?;
+    app.service
+        .execute(Command::Delete(profile.clone()))
+        .await?;
+    assert!(!live.exists());
+    let restarted = Service::new(app.service.tx.clone());
+    restarted.execute(Command::Recovery).await?;
+    let removed = app
+        .rx
+        .try_iter()
+        .find_map(|m| match m {
+            Message::Recovery(mut items) => items.pop(),
+            _ => None,
+        })
+        .context("removed pack should appear in Recovery")?;
+    assert_eq!(removed.kind, core::recovery::Kind::Pack);
+    restarted.execute(Command::Restore(removed)).await?;
+    assert_eq!(std::fs::read(live.join("saves/Island/level.dat"))?, b"keep");
+    assert!(core::load_profiles()?.contains(&profile));
+    assert!(core::recovery::entries()?.is_empty());
+    Ok(())
+}

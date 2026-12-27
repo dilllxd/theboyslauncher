@@ -50,6 +50,7 @@ use java::{
     select_java_executable_for_profile_launch,
 };
 use processes::process_spawn_args;
+pub use profiles::recovery;
 pub use profiles::{
     archive_profile, create_profile, create_profile_with_loader_version, delete_profile,
     duplicate_profile, load_profiles, mark_profile_launched, persist_installed_pack_profile,

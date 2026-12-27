@@ -1,10 +1,10 @@
 //! Profile catalog persistence, validation and managed pack directories.
 use crate::{
-    current_unix_seconds, default_settings, demo_profiles, display_path, ensure_safe_path_segment,
+    current_unix_seconds, default_settings, demo_profiles, ensure_safe_path_segment,
     launcher_config_dir, prepare_launcher_directories, profile_id_from_name,
     server_launch_arguments, storage::write_private_file_atomic,
 };
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use shared::{
     ArchiveProfileRequest, CreateProfileRequest, DeleteProfileRequest, DuplicateProfileRequest,
     ImportPlan, LauncherDirectories, ModLoader, ProfileResolution, ProfileSummary,
@@ -16,11 +16,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod recovery;
 #[cfg(test)]
 mod tests;
 
 pub fn load_profiles() -> Result<Vec<ProfileSummary>> {
-    load_profiles_from_path(&profiles_path()?)
+    let catalog = profiles_path()?;
+    recovery::recover_if_needed(&catalog)?;
+    load_profiles_from_path(&catalog)
 }
 
 pub fn create_profile(request: CreateProfileRequest) -> Result<ProfileSummary> {
@@ -310,19 +313,9 @@ fn delete_profile_at_path(
         .position(|profile| profile.id == request.id)
         .ok_or_else(|| anyhow!("profile '{}' was not found", request.id))?;
     let deleted = profiles.remove(index);
-    let directory = existing_profile_directory(directories, &deleted.id)?;
-    // A full disk or read-only catalog must never cost the user their worlds.
-    save_profiles_to_path(path, &profiles)?;
-    if let Some(directory) = directory {
-        if let Err(error) = fs::remove_dir_all(directory) {
-            profiles.insert(index, deleted);
-            save_profiles_to_path(path, &profiles)
-                .context("Could not restore the pack to the library after deletion failed")?;
-            return Err(error).context(
-                "Couldn’t finish deleting this pack. Some files may already have been removed.",
-            );
-        }
-    }
+    recovery::remove_pack(directories, &deleted, || {
+        save_profiles_to_path(path, &profiles)
+    })?;
     Ok(deleted)
 }
 
@@ -351,7 +344,7 @@ fn copy_profile_data_dir(
     let source = existing_profile_directory(directories, source_profile_id)?;
     reserve_profile_directory(directories, &destination)?;
     if let Some(source) = source {
-        if let Err(error) = copy_dir_recursive(&source, &destination) {
+        if let Err(error) = copy_checked(&source, &destination, &mut || Ok(())) {
             let _ = fs::remove_dir_all(&destination);
             return Err(error);
         }
@@ -359,25 +352,25 @@ fn copy_profile_data_dir(
     Ok(destination)
 }
 
-fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<()> {
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        ensure!(
-            !file_type.is_symlink(),
-            "profile data copy does not support symbolic links: {}",
-            display_path(&entry.path())
-        );
-        let target = destination.join(entry.file_name());
-        if file_type.is_dir() {
-            fs::create_dir(&target)?;
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            fs::copy(entry.path(), target)?;
+fn copy_checked(from: &Path, to: &Path, check: &mut impl FnMut() -> Result<()>) -> Result<()> {
+    for item in fs::read_dir(from)? {
+        check()?;
+        let item = item?;
+        let kind = item.file_type()?;
+        let dest = to.join(item.file_name());
+        if kind.is_dir() {
+            fs::create_dir(&dest)?;
+            copy_checked(&item.path(), &dest, check)?;
         } else {
-            bail!(
-                "profile data copy does not support special file: {}",
-                display_path(&entry.path())
+            ensure!(
+                kind.is_file(),
+                "A linked or special file prevents a safe copy."
+            );
+            let before = item.metadata()?;
+            let bytes = fs::copy(item.path(), &dest)?;
+            ensure!(
+                bytes == before.len() && item.metadata()?.modified()? == before.modified()?,
+                "A file changed during copying. Close Minecraft and retry."
             );
         }
     }

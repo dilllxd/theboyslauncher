@@ -7,6 +7,7 @@ mod console;
 mod create_pack;
 mod editor;
 mod effects;
+mod icons;
 mod import_ui;
 mod import_view;
 mod input;
@@ -27,6 +28,7 @@ mod toast;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
+use launcher_core::recovery;
 use model::{Load, Page};
 use service::{Command, Message, Service};
 use shared::*;
@@ -35,7 +37,7 @@ use std::sync::Arc;
 use theme::{BG, EDGE, MUTED, PANEL, TEXT};
 const LIME: u32 = theme::ACCENT;
 const RED: u32 = 0xffa3a3;
-const SELECT: u32 = 0x333333;
+const SELECT: u32 = theme::SELECTED;
 
 #[derive(Clone, PartialEq)]
 enum Act {
@@ -55,6 +57,8 @@ enum Act {
     Duplicate,
     Delete,
     ConfirmDelete,
+    Recovery,
+    Restore(uuid::Uuid),
     OpenFolder,
     StoreDetail(usize),
     StoreInstall,
@@ -157,10 +161,12 @@ struct Desktop {
     root_focus: FocusHandle,
     memory_focus: FocusHandle,
     page_scroll: ScrollHandle,
+    library_detail_y: f32,
     started: std::time::Instant,
     startup_report: bool,
     first_frame_queued: bool,
     library_loaded: bool,
+    recovery: Option<Vec<recovery::Entry>>,
     page: Page,
     profiles: Vec<ProfileSummary>,
     hits: Load<Vec<DiscoverModpackSearchResult>>,
@@ -200,7 +206,6 @@ struct Desktop {
     mod_generation: u64,
     memory_policy: ram::Policy,
     machine: ram::Machine,
-    illustrations: [Arc<Image>; 2],
     app_mark: Arc<Image>,
     pack_details: std::collections::HashMap<String, library::PackDetails>,
     store_pending: Option<(store::Pack, bool)>,
@@ -328,10 +333,12 @@ impl Desktop {
             root_focus: cx.focus_handle(),
             memory_focus: cx.focus_handle().tab_stop(true),
             page_scroll: ScrollHandle::new(),
+            library_detail_y: 0.,
             started,
             startup_report: args.iter().any(|a| a == "--startup-report"),
             first_frame_queued: false,
             library_loaded: preview,
+            recovery: None,
             page,
             profiles: vec![],
             hits: Load::Ready(Vec::new()),
@@ -390,16 +397,6 @@ impl Desktop {
                 ImageFormat::Png,
                 branding::SMALL_PNG.to_vec(),
             )),
-            illustrations: [
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Jpeg,
-                    include_bytes!("../assets/winter.jpg").to_vec(),
-                )),
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Jpeg,
-                    include_bytes!("../assets/dylan.jpg").to_vec(),
-                )),
-            ],
             pack_details: Default::default(),
             store_pending: None,
             store_changes: String::new(),
@@ -431,8 +428,12 @@ impl Desktop {
             task: None,
         };
         cx.observe(&app.search, |_, _, cx| cx.notify()).detach();
-        cx.observe(&app.library_search, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe(&app.library_search, |app, _, cx| {
+            app.library_detail_y = 0.;
+            app.page_scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        })
+        .detach();
         for field in &app.edit_fields {
             cx.observe(field, |app, _, cx| app.queue_autosave(cx))
                 .detach();
@@ -447,12 +448,21 @@ impl Desktop {
             if !args.iter().any(|a| a == "--preview-signed-out") {
                 app.account = Some("Preview".into());
             }
-            if requested == "install-complete" {
+            if matches!(
+                requested,
+                "install-complete" | "install-progress" | "install-retry"
+            ) {
                 app.page = Page::Library;
                 if let Some(p) = app.profiles.get(1) {
                     let id = p.id.clone();
-                    app.preparations
-                        .insert(id.clone(), ("Ready to play".into(), Some(100), false));
+                    let state = match requested {
+                        "install-progress" => {
+                            ("Downloading Minecraft files".into(), Some(62), true)
+                        }
+                        "install-retry" => ("The download was interrupted.".into(), None, false),
+                        _ => ("Ready to play".into(), Some(100), false),
+                    };
+                    app.preparations.insert(id.clone(), state);
                     app.install_foreground = Some(id);
                 }
             }
@@ -588,6 +598,11 @@ impl Desktop {
 
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
+            Message::Recovery(items) => {
+                if self.recovery.is_some() {
+                    self.recovery = Some(items);
+                }
+            }
             Message::ModsChanged(id) => {
                 if self.editing.as_deref() == Some(id.as_str()) {
                     self.request_mods(cx);
@@ -1005,6 +1020,8 @@ impl Desktop {
             Act::Page(_) | Act::Back | Act::StoreDetail(_) | Act::OpenProfile(_) | Act::EditProfile
         ) {
             self.page_scroll.set_offset(point(px(0.), px(0.)));
+            self.library_detail_y = 0.;
+            self.recovery = None;
         }
         match action {
             Act::ToggleMotion => {
@@ -1109,7 +1126,10 @@ impl Desktop {
                 self.editing = None;
                 self.detail = None;
             }
-            Act::Select(i) => self.selected = i,
+            Act::Select(i) => {
+                self.selected = i;
+                self.library_detail_y = (-f32::from(self.page_scroll.offset().y) - 96.).max(0.);
+            }
             Act::Provider(i) => {
                 self.provider = i;
                 self.hits = Load::Ready(Vec::new());
@@ -1369,6 +1389,18 @@ impl Desktop {
                     self.dispatch(Command::Duplicate(p.clone()), cx);
                 }
             }
+            Act::Recovery => {
+                if !self.busy {
+                    self.page_scroll.set_offset(point(px(0.), px(0.)));
+                    self.recovery = Some(vec![]);
+                    self.dispatch(Command::Recovery, cx);
+                }
+            }
+            Act::Restore(key) => {
+                if let Some(item) = self.recovery.iter().flatten().find(|item| item.key == key) {
+                    self.dispatch(Command::Restore(item.clone()), cx);
+                }
+            }
             Act::Delete => {
                 if self.editor_dirty(cx) {
                     self.flush_editor(cx);
@@ -1550,15 +1582,15 @@ impl Desktop {
             .justify_center()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(if primary { LIME } else { EDGE }))
-            .bg(rgb(if primary { LIME } else { PANEL }))
+            .border_color(rgb(if primary { LIME } else { theme::DIVIDER }))
+            .bg(rgb(if primary { LIME } else { theme::RAISED }))
             .text_color(rgb(if primary { BG } else { TEXT }))
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .when(!enabled, |d| {
                 d.text_color(rgb(MUTED))
                     .bg(rgb(PANEL))
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(theme::DIVIDER))
             })
             .when(enabled, |d| {
                 d.cursor_pointer()
@@ -1831,9 +1863,9 @@ impl Desktop {
                 "Stop Minecraft",
             ),
             Modal::Delete => (
-                "Delete this pack?".into(),
-                "This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.",
-                "Delete pack",
+                "Remove this pack?".into(),
+                "You can restore this pack and its worlds from Library → Recovery for 30 days. After that, they’re permanently deleted.",
+                "Remove pack",
             ),
             Modal::Uninstall => (
                 "Uninstall the launcher?".into(),
@@ -2015,7 +2047,8 @@ fn main() {
             .build()
             .expect("background runtime"),
     );
-    Application::new().run(move |cx: &mut App| {
+    let application = Application::new().with_assets(icons::Icons);
+    application.run(move |cx: &mut App| {
         input::bind(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
