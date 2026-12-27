@@ -4,6 +4,8 @@ mod events;
 pub mod imports;
 mod java;
 mod processes;
+mod storage;
+use storage::{write_file_atomic, write_private_file_atomic};
 
 pub use accounts::{
     clear_minecraft_session, list_minecraft_accounts, load_minecraft_session,
@@ -273,7 +275,57 @@ pub fn repair_profile(profile_id: &str) -> Result<ActionReceipt> {
 }
 
 pub fn create_profile(request: CreateProfileRequest) -> Result<ProfileSummary> {
-    create_profile_at_path(&profiles_path()?, request)
+    create_profile_with_loader_version(request, None)
+}
+
+/// Reserve a new folder and save its loader pin before advertising the pack in the library.
+pub fn create_profile_with_loader_version(
+    request: CreateProfileRequest,
+    loader_version: Option<&str>,
+) -> Result<ProfileSummary> {
+    let catalog = profiles_path()?;
+    let directories = prepare_launcher_directories()?;
+    let id = profile_id_from_name(&request.name);
+    let dir = profile_data_dir(&directories, &id)?;
+    if let Some(version) = loader_version {
+        ensure_safe_path_segment(version, "loader version")?;
+    }
+    fs::create_dir_all(profile_data_root(&directories))?;
+    // A previous installation may still have worlds here, even without a catalog entry.
+    fs::create_dir(&dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            anyhow!("A folder for this pack already exists. Choose a different pack name.")
+        }
+        _ => anyhow!(e).context("Could not create the pack folder"),
+    })?;
+
+    let metadata = dir.join("import-metadata.json");
+    let mut wrote_pin = false;
+    let result = (|| {
+        if let Some(version) = loader_version {
+            let mut pin = tempfile::NamedTempFile::new_in(&dir)?;
+            serde_json::to_writer_pretty(
+                &mut pin,
+                &serde_json::json!({
+                    "loader": request.loader,
+                    "gameVersion": request.game_version.trim(),
+                    "loaderVersion": version,
+                }),
+            )?;
+            pin.persist_noclobber(&metadata)
+                .context("Could not save the loader version")?;
+            wrote_pin = true;
+        }
+        create_profile_at_path(&catalog, request)
+    })();
+    if result.is_err() {
+        if wrote_pin {
+            let _ = fs::remove_file(metadata);
+        }
+        // Never recursively delete a folder that another process could have populated.
+        let _ = fs::remove_dir(dir);
+    }
+    result
 }
 
 pub fn update_profile(request: UpdateProfileRequest) -> Result<ProfileSummary> {
@@ -10658,29 +10710,8 @@ pub fn write_download_item_bytes(item: &DownloadItem, bytes: &[u8]) -> Result<Do
 
     validate_download_bytes(item, bytes)?;
 
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "failed to create download destination directory {}",
-                display_path(parent)
-            )
-        })?;
-    }
-
-    let temp_path = destination.with_extension("download");
-    fs::write(&temp_path, bytes).with_context(|| {
-        format!(
-            "failed to write temporary download file {}",
-            display_path(&temp_path)
-        )
-    })?;
-    replace_file_with_temporary(&temp_path, &destination).with_context(|| {
-        format!(
-            "failed to replace download destination {} with {}",
-            display_path(&destination),
-            display_path(&temp_path)
-        )
-    })?;
+    write_file_atomic(&destination, bytes)
+        .with_context(|| format!("failed to save download to {}", display_path(&destination)))?;
     Ok(DownloadOutcome::Downloaded)
 }
 
@@ -11382,123 +11413,9 @@ fn load_profiles_from_path(path: &Path) -> Result<Vec<ProfileSummary>> {
     Ok(profiles)
 }
 
-fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("secure file path must include a parent directory"))?;
-    fs::create_dir_all(parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| anyhow!("secure file path must include a valid file name"))?;
-    let temporary_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
-    fs::write(&temporary_path, bytes)?;
-    set_private_file_permissions(&temporary_path)?;
-    replace_file_with_temporary(&temporary_path, path).map_err(|error| {
-        let _ = fs::remove_file(&temporary_path);
-        error
-    })?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn set_private_file_permissions(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn set_private_file_permissions(path: &Path) -> Result<()> {
-    set_windows_owner_only_file_dacl(path)
-}
-
-#[cfg(all(not(unix), not(windows)))]
-fn set_private_file_permissions(path: &Path) -> Result<()> {
-    let _ = fs::metadata(path)?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn set_windows_owner_only_file_dacl(path: &Path) -> Result<()> {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{
-        Foundation::{GetLastError, LocalFree},
-        Security::{
-            Authorization::{
-                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-            },
-            SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR,
-        },
-    };
-
-    let mut path_wide = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let mut sddl_wide = OsStr::new("D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let mut security_descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    let converted = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl_wide.as_mut_ptr(),
-            SDDL_REVISION_1,
-            &mut security_descriptor,
-            ptr::null_mut(),
-        )
-    };
-    if converted == 0 {
-        return Err(anyhow!(
-            "failed to build private Windows file security descriptor: {}",
-            unsafe { GetLastError() }
-        ));
-    }
-
-    let result = unsafe {
-        SetFileSecurityW(
-            path_wide.as_mut_ptr(),
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            security_descriptor,
-        )
-    };
-    let last_error = unsafe { GetLastError() };
-    unsafe {
-        LocalFree(security_descriptor);
-    }
-    ensure!(
-        result != 0,
-        "failed to apply private Windows file permissions to {}: {}",
-        display_path(path),
-        last_error
-    );
-    Ok(())
-}
-
-#[cfg(windows)]
-fn replace_file_with_temporary(temporary_path: &Path, destination: &Path) -> Result<()> {
-    if destination.exists() {
-        fs::remove_file(destination)?;
-    }
-    fs::rename(temporary_path, destination)?;
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn replace_file_with_temporary(temporary_path: &Path, destination: &Path) -> Result<()> {
-    fs::rename(temporary_path, destination)?;
-    Ok(())
-}
-
 fn save_profiles_to_path(path: &Path, profiles: &[ProfileSummary]) -> Result<Vec<ProfileSummary>> {
     validate_profiles(profiles)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_vec_pretty(profiles)?)?;
+    write_private_file_atomic(path, &serde_json::to_vec_pretty(profiles)?)?;
     Ok(profiles.to_vec())
 }
 
@@ -11880,6 +11797,21 @@ fn imported_profile_from_plan(plan: &ImportPlan) -> ProfileSummary {
     }
 }
 
+pub const MIN_MEMORY_MB: u32 = 512;
+pub const MAX_MEMORY_MB: u32 = 32 * 1024;
+
+fn validate_profile_memory(memory_mb: u32) -> Result<()> {
+    ensure!(
+        memory_mb >= MIN_MEMORY_MB,
+        "profile memory must be at least {MIN_MEMORY_MB} MB"
+    );
+    ensure!(
+        memory_mb <= MAX_MEMORY_MB,
+        "profile memory must be {MAX_MEMORY_MB} MB or lower"
+    );
+    Ok(())
+}
+
 fn validate_profiles(profiles: &[ProfileSummary]) -> Result<()> {
     let mut ids = BTreeMap::new();
     for profile in profiles {
@@ -11890,14 +11822,7 @@ fn validate_profiles(profiles: &[ProfileSummary]) -> Result<()> {
             !profile.game_version.trim().is_empty(),
             "profile game version is required"
         );
-        ensure!(
-            profile.memory_mb >= 512,
-            "profile memory must be at least 512 MB"
-        );
-        ensure!(
-            profile.memory_mb <= 32768,
-            "profile memory must be 32768 MB or lower"
-        );
+        validate_profile_memory(profile.memory_mb)?;
         validate_jvm_args(&profile.jvm_args)?;
         if let Some(resolution) = profile.resolution.as_ref() {
             validate_profile_resolution(resolution)?;
@@ -11926,14 +11851,7 @@ fn validate_create_profile_request(request: &CreateProfileRequest) -> Result<()>
         !request.game_version.trim().is_empty(),
         "profile game version is required"
     );
-    ensure!(
-        request.memory_mb >= 512,
-        "profile memory must be at least 512 MB"
-    );
-    ensure!(
-        request.memory_mb <= 32768,
-        "profile memory must be 32768 MB or lower"
-    );
+    validate_profile_memory(request.memory_mb)?;
     Ok(())
 }
 
@@ -11963,11 +11881,7 @@ fn validate_update_profile_request(request: &UpdateProfileRequest) -> Result<()>
         );
     }
     if let Some(memory_mb) = request.memory_mb {
-        ensure!(memory_mb >= 512, "profile memory must be at least 512 MB");
-        ensure!(
-            memory_mb <= 32768,
-            "profile memory must be 32768 MB or lower"
-        );
+        validate_profile_memory(memory_mb)?;
     }
     if let Some(jvm_args) = request.jvm_args.as_ref() {
         validate_jvm_args(jvm_args)?;
@@ -12078,16 +11992,13 @@ fn validate_profile_resolution(resolution: &ProfileResolution) -> Result<()> {
 
 fn save_settings_to_path(path: &Path, settings: &LauncherSettings) -> Result<LauncherSettings> {
     validate_settings(settings)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_vec_pretty(settings)?)?;
+    write_private_file_atomic(path, &serde_json::to_vec_pretty(settings)?)?;
     Ok(settings.clone())
 }
 
 fn validate_settings(settings: &LauncherSettings) -> Result<()> {
     ensure!(
-        settings.min_memory_mb >= 512,
+        settings.min_memory_mb >= MIN_MEMORY_MB,
         "minimum memory must be at least 512 MB"
     );
     ensure!(
@@ -12095,7 +12006,7 @@ fn validate_settings(settings: &LauncherSettings) -> Result<()> {
         "maximum memory must be greater than or equal to minimum memory"
     );
     ensure!(
-        settings.max_memory_mb <= 32768,
+        settings.max_memory_mb <= MAX_MEMORY_MB,
         "maximum memory must be 32768 MB or lower"
     );
     ensure!(
@@ -22247,6 +22158,54 @@ version = "safeVersion"
     }
 
     #[test]
+    fn create_profile_preserves_unregistered_world_folder() {
+        let _env = LauncherDirEnvGuard::isolated();
+        let root = tempfile::tempdir().unwrap();
+        env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", root.path());
+        let existing = root.path().join("data/profiles/creative-night");
+        fs::create_dir_all(existing.join("saves")).unwrap();
+        let world = existing.join("saves/world.dat");
+        fs::write(&world, b"existing world").unwrap();
+        let before = load_profiles().unwrap();
+        let request = CreateProfileRequest {
+            name: "Creative Night".into(),
+            loader: ModLoader::Fabric,
+            game_version: "1.21.8".into(),
+            memory_mb: 4096,
+        };
+        assert!(create_profile(request).is_err());
+        assert_eq!(load_profiles().unwrap(), before);
+        assert_eq!(fs::read(world).unwrap(), b"existing world");
+    }
+
+    #[test]
+    fn create_profile_pins_loader_and_discards_only_failed_reservations() {
+        let _env = LauncherDirEnvGuard::isolated();
+        let root = tempfile::tempdir().unwrap();
+        env::set_var("THEBOYS_LAUNCHER_ROOT_DIR", root.path());
+        let dirs = prepare_launcher_directories().unwrap();
+        let request = CreateProfileRequest {
+            name: "Fresh Pack".into(),
+            loader: ModLoader::Fabric,
+            game_version: "1.21.8".into(),
+            memory_mb: 4096,
+        };
+        let catalog = profiles_path().unwrap();
+        fs::write(&catalog, b"damaged").unwrap();
+        assert!(create_profile_with_loader_version(request.clone(), Some("0.16.10")).is_err());
+        assert!(!root.path().join("data/profiles/fresh-pack").exists());
+        assert_eq!(fs::read(&catalog).unwrap(), b"damaged");
+        fs::write(&catalog, b"[]").unwrap();
+        let pack = create_profile_with_loader_version(request, Some("0.16.10")).unwrap();
+        assert_eq!(
+            imports::imported_loader_version(&pack, &dirs)
+                .unwrap()
+                .as_deref(),
+            Some("0.16.10")
+        );
+    }
+
+    #[test]
     fn create_profile_persists_sorted_profile() {
         let root = tempfile::tempdir().expect("tempdir should be available");
         let path = root.path().join("profiles.json");
@@ -24600,8 +24559,11 @@ version = "safeVersion"
             destination: display_path(&destination),
         };
 
+        let neighbor = destination.with_extension("download");
+        fs::write(&neighbor, b"unrelated").unwrap();
         let outcome = write_download_item_bytes(&item, bytes).expect("stale file should replace");
 
+        assert_eq!(fs::read(neighbor).unwrap(), b"unrelated");
         assert_eq!(outcome, DownloadOutcome::Downloaded);
         assert_eq!(
             fs::read(&destination).expect("destination should read"),

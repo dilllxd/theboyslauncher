@@ -6,7 +6,7 @@ use crate::service::Message;
 use crate::theme::{BG, EDGE, MUTED, PANEL, TEXT};
 use crate::{ram, Desktop, LIME, RED, SELECT};
 use gpui::{prelude::*, *};
-use shared::{CreateProfileRequest, DeleteProfileRequest, ModLoader, ProfileSummary};
+use shared::{CreateProfileRequest, ModLoader, ProfileSummary};
 use std::{cell::Cell, rc::Rc};
 
 pub const LOADERS: [(&str, ModLoader); 5] = [
@@ -46,7 +46,7 @@ pub enum Op {
 }
 pub enum Event {
     Versions(Result<(String, Vec<McVersion>), String>),
-    Loaders(u64, Vec<Load<Vec<String>>>),
+    Loader(u64, ModLoader, Load<Vec<String>>),
     Created(Result<(ProfileSummary, Message), String>),
 }
 pub struct Form {
@@ -192,8 +192,32 @@ pub fn meta_list(json: &serde_json::Value, flag_stable: bool) -> Vec<String> {
         stable_first(versions.into_iter().map(|(v, _)| v).collect())
     }
 }
+// A failed refresh must never turn a modded pack into Vanilla or silently
+// replace an explicit version with the first recommendation.
+fn loader_pin<'a>(
+    loader: &ModLoader,
+    versions: &'a [String],
+    picked: Option<&str>,
+) -> Result<Option<&'a str>, &'static str> {
+    if *loader == ModLoader::Vanilla {
+        return Ok(None);
+    }
+    if versions.is_empty() {
+        return Err("This loader is unavailable. Choose another loader or Minecraft version.");
+    }
+    match picked {
+        None => Ok(Some(&versions[0])),
+        Some(pin) => versions
+            .iter()
+            .find(|v| v.as_str() == pin)
+            .map(|v| Some(v.as_str()))
+            .ok_or("This loader version is no longer available. Choose another version."),
+    }
+}
+
 pub fn manual_max(total_mb: u32) -> u32 {
-    (total_mb.max(4096) / 256 * 256).clamp(4096, 131072)
+    // The launcher core accepts at most 32 GiB for a new profile.
+    (total_mb / 256 * 256).clamp(4096, launcher_core::MAX_MEMORY_MB)
 }
 
 // ---- network ----------------------------------------------------------------
@@ -275,30 +299,12 @@ pub fn create_blocking(
     request: CreateProfileRequest,
     loader_version: Option<String>,
 ) -> Result<(ProfileSummary, Message), String> {
-    let p = launcher_core::create_profile(request).map_err(|e| e.to_string())?;
-    if let Some(version) = loader_version {
-        let pin = (|| -> anyhow::Result<()> {
-            let dirs = launcher_core::prepare_launcher_directories()?;
-            let dir = std::path::PathBuf::from(&dirs.data_dir)
-                .join("profiles")
-                .join(&p.id);
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(
-                dir.join("import-metadata.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "loader": p.loader, "gameVersion": p.game_version, "loaderVersion": version
-                }))?,
-            )?;
-            Ok(())
-        })();
-        if let Err(e) = pin {
-            let _ = launcher_core::delete_profile(DeleteProfileRequest { id: p.id.clone() });
-            return Err(format!("Could not save the loader version: {e}"));
-        }
-    }
+    let settings = launcher_core::load_settings().map_err(|e| e.to_string())?;
+    let p = launcher_core::create_profile_with_loader_version(request, loader_version.as_deref())
+        .map_err(|e| e.to_string())?;
     let snapshot = Message::Snapshot(
         launcher_core::load_profiles().map_err(|e| e.to_string())?,
-        launcher_core::load_settings().map_err(|e| e.to_string())?,
+        settings,
         launcher_core::load_minecraft_session()
             .ok()
             .flatten()
@@ -353,11 +359,16 @@ impl Form {
             _ => &[],
         }
     }
+    fn pin(&self) -> Result<Option<&str>, &'static str> {
+        loader_pin(
+            &self.loader,
+            self.loader_versions(),
+            self.loader_version.as_deref(),
+        )
+    }
+
     pub fn ready(&self) -> bool {
-        !self.creating
-            && self.mc.is_some()
-            && (self.loader == ModLoader::Vanilla
-                || (self.loader_version.is_some() && self.supported(&self.loader)))
+        !self.creating && self.mc.is_some() && self.pin().is_ok()
     }
 }
 
@@ -391,27 +402,19 @@ impl Desktop {
         let generation = self.pack.generation;
         self.pack.loaders = LOADERS.iter().map(|_| Load::Loading).collect();
         self.pack.loaders[0] = Load::Ready(Vec::new());
-        let tx = self.pack.tx.clone();
-        let mc = mc.to_owned();
-        self.runtime.spawn(async move {
-            let (f, g, n, q) = tokio::join!(
-                fetch_loader(ModLoader::Fabric, mc.clone()),
-                fetch_loader(ModLoader::Forge, mc.clone()),
-                fetch_loader(ModLoader::Neoforge, mc.clone()),
-                fetch_loader(ModLoader::Quilt, mc.clone())
-            );
-            let wrap = |r: Result<Vec<String>, String>| match r {
-                Ok(v) => Load::Ready(v),
-                Err(e) => Load::Failed(e),
-            };
-            // Slot order follows LOADERS: None, Fabric, Forge, NeoForge, Quilt.
-            let _ = tx
-                .send(Event::Loaders(
-                    generation,
-                    vec![Load::Ready(Vec::new()), wrap(f), wrap(g), wrap(n), wrap(q)],
-                ))
-                .await;
-        });
+        self.pack.loader_open = false;
+        // A slow metadata service must not delay the other loader choices.
+        for (_, loader) in LOADERS.into_iter().skip(1) {
+            let tx = self.pack.tx.clone();
+            let mc = mc.to_owned();
+            self.runtime.spawn(async move {
+                let result = match fetch_loader(loader.clone(), mc).await {
+                    Ok(versions) => Load::Ready(versions),
+                    Err(e) => Load::Failed(e),
+                };
+                let _ = tx.send(Event::Loader(generation, loader, result)).await;
+            });
+        }
     }
     pub fn pack_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
@@ -424,14 +427,11 @@ impl Desktop {
                 }
             }
             Event::Versions(Err(e)) => self.pack.versions = Load::Failed(e),
-            Event::Loaders(generation, loaders) => {
-                if generation == self.pack.generation {
-                    self.pack.loaders = loaders;
-                    if !self.pack.supported(&self.pack.loader) {
-                        self.pack.loader = ModLoader::Vanilla;
-                    }
-                    self.pack.loader_version = self.pack.loader_versions().first().cloned();
+            Event::Loader(generation, loader, result) => {
+                if generation != self.pack.generation {
+                    return;
                 }
+                self.pack.loaders[slot(&loader)] = result;
             }
             Event::Created(Ok((profile, snapshot))) => {
                 self.pack.creating = false;
@@ -459,9 +459,11 @@ impl Desktop {
             }
             Op::PickMc(id) => {
                 p.mc_open = false;
-                p.mc = Some(id.clone());
-                p.loader_version = None;
-                self.pack_fetch_loaders(&id);
+                if p.mc.as_ref() != Some(&id) {
+                    p.mc = Some(id.clone());
+                    p.loader_version = None;
+                    self.pack_fetch_loaders(&id);
+                }
             }
             Op::Snapshots => {
                 p.snapshots = !p.snapshots;
@@ -482,10 +484,12 @@ impl Desktop {
             }
             Op::Loader(l) => {
                 if p.supported(&l) {
-                    p.loader = l;
+                    if p.loader != l {
+                        p.loader = l;
+                        p.loader_version = None;
+                    }
                     p.loader_open = false;
                     p.mc_open = false;
-                    p.loader_version = p.loader_versions().first().cloned();
                 }
             }
             Op::ToggleLoaderVersion => {
@@ -529,11 +533,14 @@ impl Desktop {
             self.status = "Minecraft versions are still loading.".into();
             return;
         };
-        if !self.pack.ready() {
-            self.error = true;
-            self.status = "Pick a loader version first.".into();
-            return;
-        }
+        let pin = match self.pack.pin() {
+            Ok(pin) => pin.map(str::to_owned),
+            Err(message) => {
+                self.error = true;
+                self.status = message.into();
+                return;
+            }
+        };
         if self.preview {
             self.status = "Preview only. Open without --preview to use your real library.".into();
             return;
@@ -543,9 +550,6 @@ impl Desktop {
         } else {
             self.pack.manual_mb
         };
-        let pin = (self.pack.loader != ModLoader::Vanilla)
-            .then(|| self.pack.loader_version.clone())
-            .flatten();
         let request = CreateProfileRequest {
             name,
             loader: self.pack.loader.clone(),
@@ -846,10 +850,17 @@ impl Desktop {
                 }
             }
         }
-        if p.loader != ModLoader::Vanilla {
+        if p.loader != ModLoader::Vanilla
+            && !matches!(p.loaders.get(slot(&p.loader)), Some(Load::Loading))
+        {
+            if let Err(message) = p.pin() {
+                loader = loader.child(self.pack_note(message, RED));
+            }
+        }
+        if p.loader != ModLoader::Vanilla && p.supported(&p.loader) {
             let versions = p.loader_versions();
-            let current = p.loader_version.clone().unwrap_or_default();
-            let hint = (versions.first() == Some(&current)).then_some("Recommended");
+            let current = p.loader_version.as_ref().unwrap_or(&versions[0]);
+            let hint = (versions.first() == Some(current)).then_some("Recommended");
             loader = loader.child(self.pack_picker_row(
                 "pack-lv",
                 format!("{} {}", crate::model::loader(&p.loader), current),
@@ -864,7 +875,7 @@ impl Desktop {
                     .take(60)
                     .enumerate()
                     .map(|(i, v)| {
-                        let selected = p.loader_version.as_deref() == Some(v.as_str());
+                        let selected = current == v;
                         div()
                             .id(SharedString::from(format!("lv-{v}")))
                             .h(px(36.))
@@ -1140,8 +1151,20 @@ mod tests {
         assert!(filter_versions(&all, true, "zzz").is_empty());
     }
     #[test]
+    fn loader_retries_preserve_explicit_pins_and_block_unavailable_versions() {
+        let loader = ModLoader::Fabric;
+        let versions = vec!["0.18.1".into(), "0.16.10".into()];
+        let picked = Some("0.16.10");
+        assert_eq!(loader_pin(&loader, &versions, None), Ok(Some("0.18.1")));
+        assert!(loader_pin(&loader, &[], picked).is_err());
+        assert_eq!(loader_pin(&loader, &versions, picked), Ok(picked));
+        assert!(loader_pin(&loader, &versions[..1], picked).is_err());
+        assert_eq!(loader_pin(&ModLoader::Vanilla, &[], None), Ok(None));
+    }
+    #[test]
     fn slider_range_tracks_machine() {
         assert_eq!(manual_max(0), 4096);
         assert_eq!(manual_max(32768), 32768);
+        assert_eq!(manual_max(65536), 32768);
     }
 }

@@ -462,6 +462,63 @@ fn mod_identity_must_match_exact_file_hash() {
     assert_eq!(mods[0].project_id.as_deref(), Some("p"));
 }
 #[cfg(unix)]
+#[test]
+fn linked_mods_and_world_data_cannot_produce_an_incomplete_import() {
+    use std::os::unix::fs::symlink;
+
+    for relative in [
+        "mods",
+        "mods/example.jar",
+        "saves/World/region",
+        "saves/World/level.dat",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("ModrinthApp/profiles/Example");
+        write(
+            &root,
+            "profile.json",
+            r#"{"metadata":{"name":"Example","game_version":"1.20.1","loader":"fabric","loader_version":{"id":"0.16.14"}}}"#,
+        );
+        write(&root, "options.txt", "keep");
+        let source = inspect_source(&root.join("profile.json"))
+            .unwrap()
+            .remove(0);
+        let link = root.join(relative);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let outside = temp.path().join("store");
+        write(&outside, "content", "original");
+        let target = if link.extension().is_some() {
+            outside.join("content")
+        } else {
+            outside.clone()
+        };
+        symlink(&target, &link).unwrap();
+        let request = FullImportRequest {
+            name: source.name.clone(),
+            source,
+            mode: ImportMode::Copy,
+        };
+        let dirs = dirs(temp.path());
+        let error = plan_import(request.clone(), &dirs).unwrap_err().to_string();
+        assert!(error.contains(relative), "{error}");
+        assert!(!error.contains(&display_path(temp.path())));
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read(outside.join("content")).unwrap(), b"original");
+        assert!(!temp.path().join("destination").exists());
+
+        fs::remove_file(&link).unwrap();
+        let local = if link.extension().is_some() {
+            relative.to_owned()
+        } else {
+            format!("{relative}/content")
+        };
+        write(&root, &local, "local");
+        let preview = plan_import(request, &dirs).unwrap();
+        assert!(preview.files.iter().any(|f| f.relative_path == local));
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn symlinks_are_skipped_and_replaced_source_file_rejected() {
     use std::os::unix::fs::symlink;

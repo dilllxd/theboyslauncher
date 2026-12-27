@@ -13,13 +13,12 @@ use shared::{
     ProcessStartResult,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
@@ -372,8 +371,7 @@ struct ManagedProcess {
     stop_requested: bool,
     started_at_unix_seconds: u64,
     exited_at_unix_seconds: Option<u64>,
-    output: Arc<Mutex<Vec<ProcessOutputLine>>>,
-    total_output_line_count: Arc<AtomicU64>,
+    output: Arc<Mutex<ProcessOutput>>,
     lifecycle: Arc<Mutex<ProcessLifecycleSnapshot>>,
 }
 
@@ -412,12 +410,17 @@ impl ProcessRegistry {
 
         #[cfg(windows)]
         let (mut child, job) = spawn_windows_managed_process(&mut command)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Give each launch its own group before the wrapper can spawn Java.
+            command.process_group(0);
+        }
         #[cfg(not(windows))]
         let mut child = command.spawn()?;
         let process_id = child.id();
         let id = Uuid::new_v4();
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let total_output_line_count = Arc::new(AtomicU64::new(0));
+        let output = Arc::new(Mutex::new(ProcessOutput::default()));
         let started_at_unix_seconds = current_unix_seconds();
         let lifecycle = Arc::new(Mutex::new(ProcessLifecycleSnapshot {
             state: ManagedProcessState::Running,
@@ -435,7 +438,6 @@ impl ProcessRegistry {
                     command: spec.clone(),
                     started_at_unix_seconds,
                     output: Arc::clone(&output),
-                    total_output_line_count: Arc::clone(&total_output_line_count),
                     lifecycle: Arc::clone(&lifecycle),
                     subscribers: Arc::clone(&self.subscribers),
                 },
@@ -451,7 +453,6 @@ impl ProcessRegistry {
                     command: spec.clone(),
                     started_at_unix_seconds,
                     output: Arc::clone(&output),
-                    total_output_line_count: Arc::clone(&total_output_line_count),
                     lifecycle: Arc::clone(&lifecycle),
                     subscribers: Arc::clone(&self.subscribers),
                 },
@@ -468,7 +469,6 @@ impl ProcessRegistry {
             started_at_unix_seconds,
             exited_at_unix_seconds: None,
             output,
-            total_output_line_count,
             lifecycle,
         };
         let summary = managed.summary(id, process_id);
@@ -839,6 +839,26 @@ fn resume_windows_game_thread(process_id: u32) -> Result<()> {
 
 #[cfg(not(windows))]
 fn terminate_child_process(child: &mut Child) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let leader = libc::pid_t::try_from(child.id())?;
+        // The registry holds the unreaped Child and its lock until wait(), so this
+        // PID cannot be recycled. Never target a group inferred from a stale ID,
+        // the launcher's own group, or a group the child joined after starting.
+        // SAFETY: getpgid/getpgrp take no pointers. killpg is called only with
+        // the verified positive ID assigned by process_group(0) at spawn.
+        unsafe {
+            if leader > 1 && leader != libc::getpgrp() && libc::getpgid(leader) == leader {
+                if libc::killpg(leader, libc::SIGKILL) == 0 {
+                    return Ok(());
+                }
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
     child.kill()?;
     Ok(())
 }
@@ -861,12 +881,11 @@ impl ManagedProcess {
             .exited_at_unix_seconds
             .unwrap_or_else(current_unix_seconds)
             .max(self.started_at_unix_seconds);
-        let output = self
+        let (total_output_line_count, output) = self
             .output
             .lock()
-            .map(|output| output.clone())
+            .map(|output| output.snapshot())
             .unwrap_or_default();
-        let total_output_line_count = self.total_output_line_count.load(Ordering::Relaxed);
         let dropped_output_line_count = total_output_line_count.saturating_sub(output.len() as u64);
         ManagedProcessSummary {
             id,
@@ -1033,13 +1052,32 @@ fn is_sensitive_process_env_key(key: &str) -> bool {
         || normalized.contains("credential")
 }
 
+#[derive(Default)]
+struct ProcessOutput {
+    total: u64,
+    lines: VecDeque<ProcessOutputLine>,
+}
+
+impl ProcessOutput {
+    fn push(&mut self, line: ProcessOutputLine) {
+        if self.lines.len() == PROCESS_OUTPUT_CAPACITY {
+            self.lines.pop_front();
+        }
+        self.total += 1;
+        self.lines.push_back(line);
+    }
+
+    fn snapshot(&self) -> (u64, Vec<ProcessOutputLine>) {
+        (self.total, self.lines.iter().cloned().collect())
+    }
+}
+
 struct ProcessUpdateContext {
     id: Uuid,
     process_id: u32,
     command: ProcessCommandSpec,
     started_at_unix_seconds: u64,
-    output: Arc<Mutex<Vec<ProcessOutputLine>>>,
-    total_output_line_count: Arc<AtomicU64>,
+    output: Arc<Mutex<ProcessOutput>>,
     lifecycle: Arc<Mutex<ProcessLifecycleSnapshot>>,
     subscribers: Arc<Mutex<Vec<Sender<ManagedProcessSummary>>>>,
 }
@@ -1049,20 +1087,37 @@ where
     R: Read + Send + 'static,
 {
     std::thread::spawn(move || {
-        for line in BufReader::new(reader).lines().map_while(Result::ok) {
-            let total_output_line_count = context
-                .total_output_line_count
-                .fetch_add(1, Ordering::Relaxed)
-                + 1;
-            let output_snapshot = if let Ok(mut output) = context.output.lock() {
+        let mut reader = BufReader::new(reader);
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+                if bytes.last() == Some(&b'\r') {
+                    bytes.pop();
+                }
+            }
+            // A mod or native library may print local-encoding bytes. Keep draining
+            // the pipe so later diagnostics still reach the console.
+            let line = String::from_utf8_lossy(&bytes).into_owned();
+            let (total_output_line_count, output_snapshot) = {
+                let Ok(mut output) = context.output.lock() else {
+                    break;
+                };
                 output.push(ProcessOutputLine {
                     stream: stream.clone(),
                     line,
                 });
-                trim_process_output(&mut output, PROCESS_OUTPUT_CAPACITY);
-                output.clone()
-            } else {
-                break;
+                // The native desktop polls the registry. Only live subscribers need
+                // a full history and command snapshot for each incoming line.
+                if !context.subscribers.lock().is_ok_and(|s| !s.is_empty()) {
+                    continue;
+                }
+                output.snapshot()
             };
             let dropped_output_line_count =
                 total_output_line_count.saturating_sub(output_snapshot.len() as u64);
@@ -1102,13 +1157,6 @@ fn broadcast_process_summary(
         .map_err(|_| anyhow!("process registry subscriber list is poisoned"))?;
     subscribers.retain(|subscriber| subscriber.send(summary.clone()).is_ok());
     Ok(())
-}
-
-fn trim_process_output(output: &mut Vec<ProcessOutputLine>, capacity: usize) {
-    if output.len() > capacity {
-        let overflow = output.len() - capacity;
-        output.drain(0..overflow);
-    }
 }
 
 #[cfg(test)]

@@ -974,9 +974,23 @@ fn collect_files(
             continue;
         }
         if ty.is_symlink() {
+            let path = p.strip_prefix(root)?;
+            // Skipping even one region or mod can make a world unsafe to open.
+            // Never follow source links, including Modrinth content-store links.
+            let folder = path
+                .iter()
+                .next()
+                .and_then(|part| part.to_str())
+                .unwrap_or("");
+            if folder.eq_ignore_ascii_case("mods") || folder.eq_ignore_ascii_case("saves") {
+                bail!(
+                    "This pack uses linked mods or world files. Make a separate copy with the actual files in place of links, then import that copy. Found a link at {}.",
+                    path.display()
+                );
+            }
             warnings.push(format!(
                 "Skipped symbolic link {}. Copy its target into the instance first if needed.",
-                p.display()
+                path.display()
             ));
             continue;
         }

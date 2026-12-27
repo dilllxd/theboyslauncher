@@ -43,56 +43,6 @@ pub fn default_settings() -> LauncherSettings {
         java_runtime_override_path: None,
     }
 }
-#[allow(dead_code)] // kept for legacy settings tests; the UI has no settings text fields
-pub struct SettingsDraft {
-    values: [String; 3],
-}
-#[allow(dead_code)]
-impl From<&LauncherSettings> for SettingsDraft {
-    fn from(s: &LauncherSettings) -> Self {
-        Self::new([
-            s.offline_username.clone(),
-            s.max_memory_mb.to_string(),
-            s.java_runtime_override_path.clone().unwrap_or_default(),
-        ])
-    }
-}
-fn memory(s: &str) -> Result<u32, String> {
-    let value = s
-        .trim()
-        .parse::<u32>()
-        .map_err(|_| "Memory must be a number in MB.")?;
-    if !(512..=131072).contains(&value) {
-        return Err("Memory must be between 512 and 131072 MB.".into());
-    }
-    Ok(value)
-}
-#[allow(dead_code)]
-impl SettingsDraft {
-    pub fn new(values: [String; 3]) -> Self {
-        Self { values }
-    }
-    pub fn values(self) -> [String; 3] {
-        self.values
-    }
-    pub fn apply(self, old: &LauncherSettings) -> Result<LauncherSettings, String> {
-        let [name, ram, java] = self.values;
-        let name = name.trim();
-        if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
-            return Err("Enter a player name of 1 to 64 characters.".into());
-        }
-        let mut s = old.clone();
-        s.offline_username = name.into();
-        s.max_memory_mb = memory(&ram)?;
-        s.min_memory_mb = s.min_memory_mb.min(s.max_memory_mb);
-        s.java_runtime_override_path = if java.trim().is_empty() {
-            None
-        } else {
-            Some(java.trim().into())
-        };
-        Ok(s)
-    }
-}
 pub fn loader(l: &ModLoader) -> &'static str {
     match l {
         ModLoader::Vanilla => "Vanilla",
@@ -214,35 +164,6 @@ pub fn last_played(value: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn settings_roundtrip_keeps_unrelated_fields() {
-        let old = default_settings();
-        let saved = SettingsDraft::from(&old).apply(&old).unwrap();
-        assert_eq!(saved, old);
-    }
-    #[test]
-    fn settings_validate_memory_and_name() {
-        for invalid in ["511", "131073", "-1", "oops", "4294967296"] {
-            assert!(
-                SettingsDraft::new(["Player".into(), invalid.into(), "".into()])
-                    .apply(&default_settings())
-                    .is_err()
-            );
-        }
-        assert!(SettingsDraft::new([" ".into(), "4096".into(), "".into()])
-            .apply(&default_settings())
-            .is_err());
-    }
-    #[test]
-    fn settings_clamp_minimum_and_clear_java() {
-        let mut old = default_settings();
-        old.java_runtime_override_path = Some("/java".into());
-        let saved = SettingsDraft::new(["Alex".into(), "512".into(), " ".into()])
-            .apply(&old)
-            .unwrap();
-        assert_eq!(saved.min_memory_mb, 512);
-        assert_eq!(saved.java_runtime_override_path, None);
-    }
     #[test]
     fn external_text_removes_controls_and_bidi() {
         assert_eq!(clean("abc\n\u{202e}def"), "abcdef");
