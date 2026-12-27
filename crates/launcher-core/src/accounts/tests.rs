@@ -243,14 +243,17 @@ fn stored_minecraft_accounts_fall_back_to_legacy_session_file() {
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].account_id, "legacy-account");
     assert!(accounts[0].active);
+
+    fs::write(&accounts_path, "{}").unwrap();
+    let fallback = list_minecraft_accounts_from_paths(&session_path, &accounts_path).unwrap();
+    assert_eq!(fallback, accounts);
+    clear_active_minecraft_session_at_paths(&session_path, &accounts_path).unwrap();
+    assert!(!session_path.exists());
+    assert!(!accounts_path.exists());
 }
 
-#[test]
-fn adding_account_keeps_legacy_session_and_removing_active_switches() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let sp = root.path().join("minecraft-session.json");
-    let ap = root.path().join("minecraft-accounts.json");
-    let mk = |name: &str, id: &str, uuid: &str| StoredMinecraftSession {
+fn account(name: &str, id: &str, uuid: &str) -> StoredMinecraftSession {
+    StoredMinecraftSession {
         session: MinecraftSession {
             username: name.to_owned(),
             uuid: Uuid::parse_str(uuid).expect("uuid"),
@@ -263,9 +266,36 @@ fn adding_account_keeps_legacy_session_and_removing_active_switches() {
         microsoft_user_id: Some(format!("ms-{id}")),
         microsoft_scopes: Some("XboxLive.signin offline_access".to_owned()),
         stored_at_unix_seconds: 1_000,
-    };
-    let old = mk("OldMain", "old", "12345678-1234-5678-9234-567812345678");
-    let new = mk("NewAlt", "new", "22345678-1234-5678-9234-567812345678");
+    }
+}
+
+#[test]
+fn blocked_legacy_file_keeps_the_selected_account_and_list_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let sp = root.path().join("minecraft-session.json");
+    let ap = root.path().join("minecraft-accounts.json");
+    let old = account("OldMain", "old", "12345678-1234-5678-9234-567812345678");
+    let new = account("NewAlt", "new", "22345678-1234-5678-9234-567812345678");
+    save_minecraft_session_to_paths(&sp, &ap, old).unwrap();
+    save_minecraft_session_to_paths(&sp, &ap, new).unwrap();
+    let before = fs::read(&ap).unwrap();
+    fs::remove_file(&sp).unwrap();
+    fs::create_dir(&sp).unwrap();
+    assert!(select_minecraft_account_at_paths(&sp, &ap, "old").is_err());
+    assert!(fs::read(&ap).unwrap() == before);
+    assert!(remove_minecraft_account_at_paths(&sp, &ap, "new").is_err());
+    assert!(fs::read(&ap).unwrap() == before);
+    assert!(clear_active_minecraft_session_at_paths(&sp, &ap).is_err());
+    assert!(fs::read(&ap).unwrap() == before);
+}
+
+#[test]
+fn adding_account_keeps_legacy_session_and_removing_active_switches() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let sp = root.path().join("minecraft-session.json");
+    let ap = root.path().join("minecraft-accounts.json");
+    let old = account("OldMain", "old", "12345678-1234-5678-9234-567812345678");
+    let new = account("NewAlt", "new", "22345678-1234-5678-9234-567812345678");
     save_minecraft_session_to_path(&sp, old.clone()).expect("legacy");
     save_minecraft_session_to_paths(&sp, &ap, new.clone()).expect("add");
     let list = list_minecraft_accounts_from_paths(&sp, &ap).expect("list");

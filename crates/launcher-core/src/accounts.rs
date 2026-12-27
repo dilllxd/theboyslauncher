@@ -85,6 +85,19 @@ struct StoredMinecraftAccountsDocument {
     accounts: Vec<StoredMinecraftSession>,
 }
 
+impl StoredMinecraftAccountsDocument {
+    fn active_session(&self) -> Option<&StoredMinecraftSession> {
+        self.active_account_id
+            .as_deref()
+            .and_then(|id| {
+                self.accounts
+                    .iter()
+                    .find(|session| stored_session_account_id(session) == id)
+            })
+            .or_else(|| self.accounts.first())
+    }
+}
+
 pub(super) fn stored_session_account_id(session: &StoredMinecraftSession) -> String {
     session
         .account_id
@@ -132,22 +145,10 @@ pub(super) fn load_active_minecraft_session_from_paths(
     session_path: &Path,
     accounts_path: &Path,
 ) -> Result<Option<StoredMinecraftSession>> {
-    if let Some(document) = load_minecraft_accounts_document_from_path(accounts_path)? {
-        if let Some(active_account_id) = document.active_account_id.as_deref() {
-            if let Some(session) = document
-                .accounts
-                .iter()
-                .find(|session| stored_session_account_id(session) == active_account_id)
-            {
-                return Ok(Some(session.clone()));
-            }
-        }
-        if let Some(session) = document.accounts.first() {
-            return Ok(Some(session.clone()));
-        }
-    }
-
-    load_minecraft_session_from_path(session_path)
+    Ok(
+        load_accounts_with_legacy_fallback(session_path, accounts_path)?
+            .and_then(|document| document.active_session().cloned()),
+    )
 }
 
 pub(super) fn save_minecraft_session_to_paths(
@@ -185,33 +186,21 @@ fn clear_active_minecraft_session_at_paths(
     session_path: &Path,
     accounts_path: &Path,
 ) -> Result<()> {
-    let active_account_id = load_active_minecraft_session_from_paths(session_path, accounts_path)?
-        .map(|session| stored_session_account_id(&session));
-    if let Some(active_account_id) = active_account_id {
-        if let Some(mut document) = load_minecraft_accounts_document_from_path(accounts_path)? {
-            document
-                .accounts
-                .retain(|session| stored_session_account_id(session) != active_account_id);
-            document.active_account_id = document.accounts.first().map(stored_session_account_id);
-            if document.accounts.is_empty() {
-                if accounts_path.exists() {
-                    fs::remove_file(accounts_path)?;
-                }
-            } else {
-                save_minecraft_accounts_document_to_path(accounts_path, &document)?;
-            }
-            if let Some(next_session) = document.accounts.first() {
-                save_minecraft_session_to_path(session_path, next_session.clone())?;
-                return Ok(());
-            }
-        }
+    if let Some(session) = load_active_minecraft_session_from_paths(session_path, accounts_path)? {
+        remove_minecraft_account_at_paths(
+            session_path,
+            accounts_path,
+            &stored_session_account_id(&session),
+        )?;
+        return Ok(());
     }
-
     clear_minecraft_session_at_path(session_path)
 }
 
 fn migrate_legacy_minecraft_session(session_path: &Path, accounts_path: &Path) -> Result<()> {
-    if load_minecraft_accounts_document_from_path(accounts_path)?.is_some() {
+    if load_minecraft_accounts_document_from_path(accounts_path)?
+        .is_some_and(|doc| !doc.accounts.is_empty())
+    {
         return Ok(());
     }
     if let Some(session) = load_minecraft_session_from_path(session_path)? {
@@ -226,33 +215,34 @@ fn migrate_legacy_minecraft_session(session_path: &Path, accounts_path: &Path) -
     Ok(())
 }
 
+fn load_accounts_with_legacy_fallback(
+    session_path: &Path,
+    accounts_path: &Path,
+) -> Result<Option<StoredMinecraftAccountsDocument>> {
+    if let Some(document) = load_minecraft_accounts_document_from_path(accounts_path)?
+        .filter(|doc| !doc.accounts.is_empty())
+    {
+        return Ok(Some(document));
+    }
+    Ok(
+        load_minecraft_session_from_path(session_path)?.map(|session| {
+            StoredMinecraftAccountsDocument {
+                active_account_id: Some(stored_session_account_id(&session)),
+                accounts: vec![session],
+            }
+        }),
+    )
+}
+
 pub(super) fn list_minecraft_accounts_from_paths(
     session_path: &Path,
     accounts_path: &Path,
 ) -> Result<Vec<StoredMinecraftAccountSummary>> {
-    let document = load_minecraft_accounts_document_from_path(accounts_path)?.or_else(|| {
-        load_minecraft_session_from_path(session_path)
-            .ok()
-            .flatten()
-            .map(|session| StoredMinecraftAccountsDocument {
-                active_account_id: Some(stored_session_account_id(&session)),
-                accounts: vec![session],
-            })
-    });
+    let document = load_accounts_with_legacy_fallback(session_path, accounts_path)?;
     let Some(document) = document else {
         return Ok(Vec::new());
     };
-    let active_account_id = document
-        .active_account_id
-        .as_deref()
-        .filter(|active_id| {
-            document
-                .accounts
-                .iter()
-                .any(|session| stored_session_account_id(session) == *active_id)
-        })
-        .map(str::to_owned)
-        .or_else(|| document.accounts.first().map(stored_session_account_id));
+    let active_account_id = document.active_session().map(stored_session_account_id);
     Ok(document
         .accounts
         .into_iter()
@@ -286,8 +276,10 @@ pub(super) fn select_minecraft_account_at_paths(
         .cloned()
         .ok_or_else(|| anyhow!("Minecraft account '{account_id}' was not found"))?;
     document.active_account_id = Some(account_id.to_owned());
-    save_minecraft_accounts_document_to_path(accounts_path, &document)?;
+    // The account list is authoritative. Commit it last so a failed legacy
+    // write cannot change the account used by the next launch.
     save_minecraft_session_to_path(session_path, session.clone())?;
+    save_minecraft_accounts_document_to_path(accounts_path, &document)?;
     Ok(session)
 }
 
@@ -298,16 +290,7 @@ fn remove_minecraft_account_at_paths(
 ) -> Result<Option<StoredMinecraftSession>> {
     let account_id = account_id.trim();
     ensure!(!account_id.is_empty(), "Minecraft account id is required");
-    let mut document = load_minecraft_accounts_document_from_path(accounts_path)?
-        .or_else(|| {
-            load_minecraft_session_from_path(session_path)
-                .ok()
-                .flatten()
-                .map(|session| StoredMinecraftAccountsDocument {
-                    active_account_id: Some(stored_session_account_id(&session)),
-                    accounts: vec![session],
-                })
-        })
+    let mut document = load_accounts_with_legacy_fallback(session_path, accounts_path)?
         .ok_or_else(|| anyhow!("no stored Minecraft accounts are available"))?;
     let original_len = document.accounts.len();
     document
@@ -318,47 +301,18 @@ fn remove_minecraft_account_at_paths(
         "Minecraft account '{account_id}' was not found"
     );
 
-    if document.accounts.is_empty() {
+    let Some(active_session) = document.active_session().cloned() else {
+        // Clearing the list first would expose the legacy session on restart.
+        clear_minecraft_session_at_path(session_path)?;
         if accounts_path.exists() {
             fs::remove_file(accounts_path)?;
         }
-        clear_minecraft_session_at_path(session_path)?;
         return Ok(None);
-    }
-
-    let active_removed = document.active_account_id.as_deref() == Some(account_id);
-    if active_removed
-        || document
-            .active_account_id
-            .as_deref()
-            .is_none_or(|active_id| {
-                !document
-                    .accounts
-                    .iter()
-                    .any(|session| stored_session_account_id(session) == active_id)
-            })
-    {
-        document.active_account_id = document.accounts.first().map(stored_session_account_id);
-    }
-    let active_session = document
-        .active_account_id
-        .as_deref()
-        .and_then(|active_id| {
-            document
-                .accounts
-                .iter()
-                .find(|session| stored_session_account_id(session) == active_id)
-        })
-        .cloned()
-        .or_else(|| document.accounts.first().cloned());
+    };
+    document.active_account_id = Some(stored_session_account_id(&active_session));
+    save_minecraft_session_to_path(session_path, active_session.clone())?;
     save_minecraft_accounts_document_to_path(accounts_path, &document)?;
-    if let Some(session) = active_session {
-        save_minecraft_session_to_path(session_path, session.clone())?;
-        Ok(Some(session))
-    } else {
-        clear_minecraft_session_at_path(session_path)?;
-        Ok(None)
-    }
+    Ok(Some(active_session))
 }
 
 pub(super) fn save_minecraft_session_to_path(
