@@ -1,6 +1,13 @@
 name: Native desktop
 
 on:
+  # PR caches are isolated. Seed shared dependencies when their inputs change.
+  push:
+    branches: [integrate]
+    paths:
+      - ".github/workflows/native-pr.yml"
+      - "Cargo.lock"
+      - "**/Cargo.toml"
   pull_request:
     paths:
       - ".github/workflows/native-pr.yml"
@@ -17,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-pr-${{ github.event.pull_request.number }}
+  group: native-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -41,6 +48,9 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/integrate' }}
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
