@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -69,6 +70,32 @@ class FeedTests(unittest.TestCase):
             publisher.publish(Path(root), "owner/repo", "dev")
             self.assertEqual([a["FileName"] for a in json.loads(feed.read_text())["Assets"]],
                              [old, new.name])
+
+    def test_cross_platform_upload_skips_only_confirmed_copies_then_publishes_feeds(self):
+        with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
+            feeds = set()
+            packages = {}
+            assets = []
+            for name in ("linux", "windows", "mac"):
+                folder = Path(root) / name
+                folder.mkdir()
+                package = folder / f"{name}.nupkg"
+                package.write_bytes(b"new")
+                packages[name] = package
+                feed = folder / f"releases.{name}.json"
+                feed.write_text(json.dumps({"Assets": [{"FileName": package.name, "Size": 3}]}))
+                feeds.add(feed)
+                asset = {"name": package.name, "size": 3, "state": "uploaded"}
+                if name != "mac":
+                    data = b"new" if name == "linux" else b"old"
+                    asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+                assets.append(asset)
+
+            gh.side_effect = [json.dumps({"prerelease": True, "assets": assets}), "", ""]
+            publisher.publish(Path(root), "owner/repo", "dev")
+            _, uploads, indexes = gh.call_args_list
+            self.assertEqual(set(uploads.args[3:-3]), {packages["windows"], packages["mac"]})
+            self.assertEqual(set(indexes.args[3:-3]), feeds)
 
     def test_package_batch_must_succeed_before_feed_upload(self):
         with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
