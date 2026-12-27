@@ -20,6 +20,7 @@ authors = ["TheBoysLauncher"]
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
+gpui = { version = "=0.2.2", default-features = false }
 hmac = "0.12"
 md-5 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }
@@ -56,3 +57,14 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 incremental = false
+
+# Keep release optimizations for installer checks, but let rustc compile our
+# test code in parallel without linking every test binary with ThinLTO.
+[profile.gpui-test]
+inherits = "gpui-release"
+lto = "off"
+codegen-units = 8
+
+# Keep cached dependencies compact.
+[profile.gpui-test.package."*"]
+codegen-units = 1

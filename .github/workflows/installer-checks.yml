@@ -1,7 +1,14 @@
 name: Installer checks
 on:
+  push:
+    branches: [integrate]
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - ".github/actions/installer-rust/**"
   pull_request:
     paths:
+      - ".github/actions/installer-rust/**"
       - ".github/workflows/installer-checks.yml"
       - ".github/workflows/launcher-velopack.yml"
       - ".github/workflows/v4-release-channels.yml"
@@ -12,6 +19,7 @@ permissions:
   contents: read
 jobs:
   offline:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,3 +27,37 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s tools -p 'test_*launcher.py'
       - run: python3 -m unittest discover -s tools -p test_windows_manifest.py
+
+  # Only dependency changes need this work. Never package or use release keys here.
+  warm:
+    if: github.event_name == 'push' && github.repository == 'dilllxd/theboyslauncher'
+    concurrency:
+      group: installer-deps-${{ matrix.os }}-${{ matrix.task }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-22.04]
+        task: [test, build]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_GPUI_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/installer-rust
+        id: rust
+        with:
+          task: ${{ matrix.task }}
+          save: 'true'
+      - name: Compile shipping dependencies
+        if: steps.rust.outputs.hit != 'true' && matrix.task == 'build'
+        run: cargo build --locked --profile gpui-release -p theboyslauncher-gpui
+      - name: Compile test dependencies
+        if: steps.rust.outputs.hit != 'true' && matrix.task == 'test'
+        run: >-
+          cargo test --locked --profile gpui-test --no-run
+          -p theboyslauncher-gpui -p launcher-update -p launcher-core --lib --bins
