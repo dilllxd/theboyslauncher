@@ -232,3 +232,25 @@ fn expiration_ignores_incomplete_and_unrecognized_folders() -> Result<()> {
     assert!(f.live.join("saves/Home/level.dat").exists());
     Ok(())
 }
+
+#[test]
+fn recover_mod_preserves_leading_spaces_without_accepting_paths() -> Result<()> {
+    let f = Fixture::new()?;
+    let mods = directory(f.live.join("mods"))?;
+    for name in [" example.jar", " other.jar.disabled"] {
+        fs::write(mods.join(name), b"original")?;
+        remove_mod_at(&f.dirs, &f.pack, name)?;
+        assert!(!mods.join(name).exists());
+        restore_at(&f.catalog, &f.dirs, &f.first()?)?;
+        assert_eq!(fs::read(mods.join(name))?, b"original");
+    }
+    for invalid in [
+        "../escape.jar",
+        r"..\escape.jar",
+        "C:escape.jar",
+        "mod.jar ",
+    ] {
+        assert!(jar_name(invalid).is_err());
+    }
+    Ok(())
+}
