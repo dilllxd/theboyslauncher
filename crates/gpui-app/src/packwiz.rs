@@ -504,6 +504,8 @@ mod tests {
                     Err(e) => panic!("{e}"),
                 }
             };
+            // Windows can inherit the nonblocking listener mode.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
