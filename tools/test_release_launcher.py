@@ -39,7 +39,8 @@ class ReleaseTests(unittest.TestCase):
             return commands
     def test_local_windows_never_publishes(self):
         commands = self.simulate("Windows", "AMD64", "stable", "0.2.0")
-        self.assertEqual(commands[0][:2], ["cargo", "build"])
+        self.assertEqual(commands[0], ["cargo", "build", "--locked", "--profile", "gpui-release",
+                                       "-p", "theboyslauncher-gpui"])
         pack = next(c for c in commands if c[:2] == ["vpk", "pack"])
         self.assertIn("stable-win-x64", pack)
         self.assertIn("BestSpeed", pack)
@@ -48,6 +49,12 @@ class ReleaseTests(unittest.TestCase):
     def test_dev_linux_feed_is_separate(self):
         commands = self.simulate("Linux", "x86_64", "dev", "0.3.0-dev.1")
         self.assertIn("dev-linux-x64", commands[1])
+        build = commands[0]
+        self.assertEqual(build[build.index("--profile") + 1], "gpui-release")
+        self.assertEqual({build[i+1] for i, arg in enumerate(build) if arg == "--config"},
+                         {f"profile.gpui-release.package.{name}.codegen-units=8"
+                          for name in ("launcher-core", "launcher-update", "theboyslauncher-gpui")}
+                         | {'profile.gpui-release.package.theboyslauncher-gpui.strip="symbols"'})
     def test_mac_uses_prebuilt_app_bundle(self):
         commands = self.simulate("Darwin", "arm64", "stable", "0.2.0")
         pack = next(c for c in commands if c[:2] == ["vpk", "pack"])
