@@ -12,9 +12,16 @@ use std::{
     time::Duration,
 };
 pub use uninstall::uninstall;
-use velopack::{sources::HttpSource, UpdateCheck, UpdateManager, UpdateOptions, VelopackAsset};
+use velopack::{
+    sources::HttpSource, HttpOptions, UpdateCheck, UpdateManager, UpdateOptions, VelopackAsset,
+};
 
 pub const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+// Velopack defaults to no timeout. A stalled check holds both operation locks,
+// but the larger package transfers need more time than a small release list.
+const FEED_TIMEOUT_MS: u64 = 30_000;
+const PACKAGE_TIMEOUT_MS: u64 = 10 * 60_000;
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
@@ -60,6 +67,27 @@ impl Channel {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => self,
             Err(_) => Self::Stable,
         }
+    }
+
+    fn manager(self, timeout_ms: u64) -> Result<UpdateManager, &'static str> {
+        let url = format!(
+            "https://github.com/dilllxd/theboyslauncher/releases/download/launcher-{}",
+            self.name()
+        );
+        let source = HttpSource::new_with_options(
+            url,
+            HttpOptions {
+                TimeoutMilliseconds: timeout_ms,
+                ..Default::default()
+            },
+        );
+        UpdateManager::new(source, Some(self.options()), None).map_err(|_| {
+            if cfg!(target_os = "linux") {
+                "Can't find the launcher installation. Open TheBoysLauncher from its AppImage to get updates."
+            } else {
+                "Can't find the launcher installation. Open the installed launcher to get updates."
+            }
+        })
     }
 
     pub fn options(self) -> UpdateOptions {
@@ -191,17 +219,6 @@ impl Updater {
             operation: Arc::new(Mutex::new(())),
         })
     }
-    fn manager(&self, channel: Channel) -> Result<UpdateManager> {
-        let url = format!(
-            "https://github.com/dilllxd/theboyslauncher/releases/download/launcher-{}",
-            channel.name()
-        );
-        Ok(UpdateManager::new(
-            HttpSource::new(&url),
-            Some(channel.options()),
-            None,
-        )?)
-    }
     pub fn snapshot(&self) -> State {
         self.state.lock().unwrap().clone()
     }
@@ -278,14 +295,9 @@ impl Updater {
             s.text = "Checking for launcher updates…".into();
         }
         let result = (|| -> Result<bool, &'static str> {
-            let manager = self.manager(channel).map_err(|_| {
-                if cfg!(target_os = "linux") {
-                    "Can't find the launcher installation. Open TheBoysLauncher from its AppImage to get updates."
-                } else {
-                    "Can't find the launcher installation. Open the installed launcher to get updates."
-                }
-            })?;
-            if let Some(info) = available_release(channel, manager.check_for_updates())? {
+            let check = channel.manager(FEED_TIMEOUT_MS)?.check_for_updates();
+            if let Some(info) = available_release(channel, check)? {
+                let manager = channel.manager(PACKAGE_TIMEOUT_MS)?;
                 record_download_progress(&self.state, 0);
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let progress_state = Arc::clone(&self.state);
@@ -339,7 +351,10 @@ impl Updater {
             .map_err(|_| anyhow::anyhow!("An update is busy. Try again in a moment."))?;
         let state = self.snapshot();
         ensure!(!state.working, "An update is still downloading.");
-        let manager = self.manager(state.channel)?;
+        let manager = state
+            .channel
+            .manager(PACKAGE_TIMEOUT_MS)
+            .map_err(anyhow::Error::msg)?;
         // A channel switch must never apply a cached release from the other channel.
         ensure!(
             state.ready,
