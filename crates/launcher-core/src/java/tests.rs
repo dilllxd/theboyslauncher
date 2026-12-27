@@ -37,7 +37,7 @@ JAVA_VERSION="21.0.4"
 }
 
 #[test]
-fn managed_java_runtime_summary_can_use_release_file_after_extract() {
+fn managed_java_runtime_requires_a_working_executable_even_with_release_metadata() {
     let root = tempfile::tempdir().expect("tempdir should be available");
     let java = root.path().join("runtimes/java-21/bin/java.exe");
     fs::create_dir_all(java.parent().expect("java parent should exist"))
@@ -49,13 +49,25 @@ fn managed_java_runtime_summary_can_use_release_file_after_extract() {
     )
     .expect("release fixture should write");
 
-    let runtime = inspect_java_runtime(&java, JavaRuntimeSource::Bundled)
-        .expect("managed runtime should fall back to release metadata");
+    assert!(inspect_java_runtime(&java, JavaRuntimeSource::Bundled).is_err());
 
-    assert_eq!(runtime.version, "21.0.4");
-    assert_eq!(runtime.major_version, 21);
-    assert_eq!(runtime.source, JavaRuntimeSource::Bundled);
-    assert_eq!(runtime.path, display_path(&java));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            &java,
+            b"#!/bin/sh\necho 'openjdk version \"21.0.4\"' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&java, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(inspect_java_runtime(&java, JavaRuntimeSource::Bundled).is_err());
+
+        fs::write(&java, b"#!/bin/sh\nexit 0\n").unwrap();
+        let runtime = inspect_java_runtime(&java, JavaRuntimeSource::Bundled)
+            .expect("a successful probe can use release metadata");
+        assert_eq!(runtime.version, "21.0.4");
+        assert_eq!(runtime.major_version, 21);
+    }
 }
 
 #[test]

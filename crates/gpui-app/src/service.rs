@@ -1031,10 +1031,9 @@ impl Service {
             return Ok(());
         }
         let required = core::required_java_major_for_minecraft(&p.game_version);
-        if core::discover_java_runtimes()
-            .iter()
-            .any(|j| j.major_version == required || (required != 8 && j.major_version >= required))
-        {
+        let ready =
+            || core::select_java_runtime(&core::discover_java_runtimes(), required).is_some();
+        if ready() {
             return Ok(());
         }
         self.note("Preparing a compatible Java runtime", None);
@@ -1051,6 +1050,10 @@ impl Service {
         let plan = core::build_managed_java_runtime_download_plan(request, dirs)?;
         self.downloads(&plan).await?;
         core::execute_managed_java_runtime_install(&plan)?;
+        ensure!(
+            ready(),
+            "Java didn't start after installation. Retry the download."
+        );
         Ok(())
     }
     async fn prepare_inner(&self, p: &ProfileSummary, loader_version: Option<&str>) -> Result<()> {
@@ -1970,6 +1973,17 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let (body_tx, body_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let body = if download_kind == DownloadKind::ModLoaderInstaller {
+                use std::io::Write;
+                let mut jar = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                jar.start_file("version.json", zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                jar.write_all(br#"{"mainClass":"fixture.Main"}"#).unwrap();
+                jar.finish().unwrap().into_inner()
+            } else {
+                b"packdone".to_vec()
+            };
+            let response = body.clone();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut headers = Vec::new();
@@ -1978,10 +1992,13 @@ mod tests {
                     socket.read_exact(&mut byte).await.unwrap();
                     headers.push(byte[0]);
                 }
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    response.len()
+                );
+                socket.write_all(header.as_bytes()).await.unwrap();
                 socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\npack",
-                    )
+                    .write_all(&response[..response.len() / 2])
                     .await
                     .unwrap();
                 let _ = body_tx.send(());
@@ -1993,7 +2010,8 @@ mod tests {
                     socket.read_exact(&mut byte).await.unwrap();
                     headers.push(byte[0]);
                 }
-                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\npackdone").await.unwrap();
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(&response).await.unwrap();
             });
             let destination = root.path().join(format!("download-{kind}"));
             let plan = DownloadPlan {
@@ -2003,7 +2021,7 @@ mod tests {
                     kind: download_kind,
                     url: format!("http://{address}/fixture"),
                     destination: destination.to_string_lossy().into_owned(),
-                    size: Some(8),
+                    size: Some(body.len() as u64),
                     sha1: None,
                     sha256: None,
                     sha512: None,
@@ -2034,7 +2052,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(std::fs::read(destination).unwrap(), b"packdone");
+            assert_eq!(std::fs::read(destination).unwrap(), body);
             assert_eq!(core::load_profiles().unwrap(), profiles_before_update);
         }
         let pending = Service::pending_profile("source-handoff".into(), fixture.name.clone());

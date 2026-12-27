@@ -225,25 +225,25 @@ pub fn java_runtime_request_from_manifest_entry(
 pub fn inspect_java_runtime(path: &Path, source: JavaRuntimeSource) -> Result<JavaRuntimeSummary> {
     let mut command = Command::new(path);
     apply_windowless_child_process(&mut command);
-    match command.arg("-version").output() {
-        Ok(output) => {
-            let version_text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stderr),
-                String::from_utf8_lossy(&output.stdout)
-            );
-            java_runtime_from_version_output(path, source.clone(), &version_text).or_else(|error| {
-                match source {
-                    JavaRuntimeSource::Bundled => java_runtime_from_release_file(path),
-                    _ => Err(error),
-                }
-            })
-        }
-        Err(error) => match source {
+    // An interrupted extraction can leave release metadata next to a broken JVM.
+    // Only use that metadata after the executable has successfully started.
+    let output = command.arg("-version").output()?;
+    ensure!(
+        output.status.success(),
+        "Java version check failed at {}",
+        display_path(path)
+    );
+    let version_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    java_runtime_from_version_output(path, source.clone(), &version_text).or_else(|error| {
+        match source {
             JavaRuntimeSource::Bundled => java_runtime_from_release_file(path),
-            _ => Err(error.into()),
-        },
-    }
+            _ => Err(error),
+        }
+    })
 }
 
 pub fn java_runtime_from_version_output(
