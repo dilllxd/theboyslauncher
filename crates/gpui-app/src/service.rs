@@ -1031,10 +1031,9 @@ impl Service {
             return Ok(());
         }
         let required = core::required_java_major_for_minecraft(&p.game_version);
-        if core::discover_java_runtimes()
-            .iter()
-            .any(|j| j.major_version == required || (required != 8 && j.major_version >= required))
-        {
+        let ready =
+            || core::select_java_runtime(&core::discover_java_runtimes(), required).is_some();
+        if ready() {
             return Ok(());
         }
         self.note("Preparing a compatible Java runtime", None);
@@ -1051,6 +1050,10 @@ impl Service {
         let plan = core::build_managed_java_runtime_download_plan(request, dirs)?;
         self.downloads(&plan).await?;
         core::execute_managed_java_runtime_install(&plan)?;
+        ensure!(
+            ready(),
+            "Java didn't start after installation. Retry the download."
+        );
         Ok(())
     }
     async fn prepare_inner(&self, p: &ProfileSummary, loader_version: Option<&str>) -> Result<()> {

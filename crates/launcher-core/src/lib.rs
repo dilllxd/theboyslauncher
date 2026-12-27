@@ -5206,6 +5206,13 @@ fn extract_managed_java_runtime_tar_gz(item: &DownloadItem, runtime_root: &Path)
                 display_path(&entry_path)
             )
         })?;
+        #[cfg(unix)]
+        if entry.header().mode()? & 0o100 != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            // Restore owner execute without importing special or write bits.
+            let mode = output.metadata()?.permissions().mode();
+            output.set_permissions(fs::Permissions::from_mode(mode | 0o100))?;
+        }
         extracted_files += 1;
     }
 
@@ -14387,7 +14394,7 @@ mod tests {
         for (name, contents) in entries {
             let mut header = tar::Header::new_gnu();
             header.set_size(contents.len() as u64);
-            header.set_mode(0o644);
+            header.set_mode(if *name == "bin/java" { 0o755 } else { 0o644 });
             header.set_cksum();
             archive
                 .append_data(&mut header, *name, *contents)
@@ -23988,6 +23995,18 @@ version = "safeVersion"
         let operation =
             execute_managed_java_runtime_install(&plan).expect("runtime archive should install");
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |file: &str| {
+                fs::metadata(root.path().join("runtimes/java-21").join(file))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+            };
+            assert_ne!(mode("bin/java") & 0o100, 0);
+            assert_eq!(mode("release") & 0o111, 0);
+        }
         assert_eq!(operation.operation, LauncherOperation::InstallJavaRuntime);
         assert_eq!(operation.subject_id, "java-21");
         assert_eq!(
