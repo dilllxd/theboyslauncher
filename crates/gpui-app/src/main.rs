@@ -618,6 +618,15 @@ impl Desktop {
             Message::Artwork(id, details) => {
                 self.pack_details.insert(id, details);
             }
+            Message::ProfileEdited(profile, policy) => {
+                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
+                    self.pack_details
+                        .entry(profile.id.clone())
+                        .or_default()
+                        .memory = policy;
+                    *p = profile;
+                }
+            }
             Message::Snapshot(profiles, settings, account) => {
                 let selected_id = self.profiles.get(self.selected).map(|p| p.id.clone());
                 self.profiles = profiles;
@@ -907,7 +916,10 @@ impl Desktop {
         {
             self.flush_editor(cx);
             if self.editor_dirty(cx) {
-                self.status = "Your changes are being saved. Stay here until they're ready.".into();
+                self.error = self.editor_save_error.is_some();
+                self.status = self.editor_save_error.clone().unwrap_or_else(|| {
+                    "Saving changes. Please stay here until they’re ready.".into()
+                });
                 cx.notify();
                 return;
             }
@@ -1263,7 +1275,7 @@ impl Desktop {
                 }
             }
             Act::Delete => {
-                if self.editor_dirty(cx) || self.editor_saving.is_some() {
+                if self.editor_dirty(cx) {
                     self.flush_editor(cx);
                     return;
                 }
@@ -1526,7 +1538,10 @@ impl Desktop {
                     manual_mb: None,
                 }
             } else {
-                ram::load(&p.id)
+                self.pack_details
+                    .get(&p.id)
+                    .map(|d| d.memory)
+                    .unwrap_or_else(|| ram::load(&p.id))
             };
             if let Some(pack) = self.packs.iter().find(|s| s.entry.id == p.id) {
                 self.memory_policy.min_mb = pack.entry.min_ram.or(self.memory_policy.min_mb);

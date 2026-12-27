@@ -94,6 +94,7 @@ pub enum Command {
 pub enum Message {
     PackDetails(std::collections::HashMap<String, crate::library::PackDetails>),
     Artwork(String, crate::library::PackDetails),
+    ProfileEdited(ProfileSummary, crate::ram::Policy),
     ModsChanged(String),
     Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     ImportFound(Vec<launcher_core::imports::ImportSource>),
@@ -284,7 +285,7 @@ impl Service {
                         self.send(Message::StoreUpdateBlocked(pack.clone()))?;
                         bail!("{message}");
                     }
-                    self.ensure_mutable(old)?;
+                    self.ensure_mutable(&old.id)?;
                 }
                 let profile = existing
                     .unwrap_or_else(|| Self::pending_profile(pack.entry.id.clone(), pack.name()));
@@ -293,18 +294,25 @@ impl Service {
                 Ok(format!("Installing {name}"))
             }
             Command::Edit(request, policy) => {
-                let p = core::load_profiles()?
-                    .into_iter()
-                    .find(|p| p.id == request.id)
-                    .context("Pack not found")?;
-                self.ensure_mutable(&p)?;
+                self.ensure_mutable(&request.id)?;
+                // Catch an unwritable memory file before changing the profile.
+                let memory = crate::ram::policy_path(&request.id)?;
+                ensure!(
+                    !memory.is_dir(),
+                    "Couldn’t save this pack’s memory setting. Check the pack folder."
+                );
+                let staged = crate::store::stage_json(&memory, &policy)?;
                 let p = core::update_profile(request)?;
-                crate::ram::save(&p.id, policy)?;
-                self.snapshot()?;
+                if staged.persist(&memory).is_err() {
+                    // The profile was already committed. Re-read the actual disk state.
+                    self.snapshot()?;
+                    bail!("Pack updated, but the memory setting couldn’t be saved. Try again.");
+                }
+                self.send(Message::ProfileEdited(p, policy))?;
                 Ok("Pack settings saved".into())
             }
             Command::Duplicate(p) => {
-                self.ensure_mutable(&p)?;
+                self.ensure_mutable(&p.id)?;
                 let copy = core::duplicate_profile(DuplicateProfileRequest {
                     id: p.id,
                     name: Some(format!("{} copy", p.name)),
@@ -325,7 +333,7 @@ impl Service {
                 Ok("Pack duplicated".into())
             }
             Command::Delete(p) => {
-                self.ensure_mutable(&p)?;
+                self.ensure_mutable(&p.id)?;
                 crate::library::profile_root(&p.id)?;
                 core::delete_profile(DeleteProfileRequest { id: p.id.clone() })?;
                 let _ = std::fs::remove_file(self.recipe_path(&p.id)?);
@@ -337,7 +345,7 @@ impl Service {
                     .into_iter()
                     .find(|p| p.id == id)
                     .context("Pack not found")?;
-                self.ensure_mutable(&p)?;
+                self.ensure_mutable(&p.id)?;
                 ensure!(
                     !self.load_recipe(&id)?.is_some_and(|recipe| recipe.pending),
                     "Finish preparing this pack before changing its mods"
@@ -346,31 +354,19 @@ impl Service {
                 Ok("Preparing mod change".into())
             }
             Command::ModAdd(id, path) => {
-                let p = core::load_profiles()?
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .context("Pack not found")?;
-                self.ensure_mutable(&p)?;
+                self.ensure_mutable(&id)?;
                 crate::library::add(&id, &path)?;
                 self.send(Message::ModsChanged(id))?;
                 Ok("Pack changed".into())
             }
             Command::ModRemove(id, name) => {
-                let p = core::load_profiles()?
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .context("Pack not found")?;
-                self.ensure_mutable(&p)?;
+                self.ensure_mutable(&id)?;
                 crate::library::remove(&id, &name)?;
                 self.send(Message::ModsChanged(id))?;
                 Ok("Mod moved to .removed-mods (recoverable)".into())
             }
             Command::Icon(id, path) => {
-                let p = core::load_profiles()?
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .context("Pack not found")?;
-                self.ensure_mutable(&p)?;
+                self.ensure_mutable(&id)?;
                 crate::library::set_icon(&id, &path)?;
                 let root =
                     PathBuf::from(core::prepare_launcher_directories()?.data_dir).join("profiles");
@@ -465,7 +461,7 @@ impl Service {
                 Ok(format!("{n} packs found"))
             }
             Command::Prepare(p) => {
-                self.ensure_stopped(&p)?;
+                self.ensure_stopped(&p.id)?;
                 self.start_preparation(&p)
                     .wait()
                     .await
@@ -701,7 +697,7 @@ impl Service {
                 self.send(Message::StoreUpdateBlocked(pack.clone()))?;
                 bail!("{message}");
             }
-            self.ensure_stopped(&old)?;
+            self.ensure_stopped(&old.id)?;
             // Keep personal options while updating source-controlled metadata.
             let game_version = resolved.profile.game_version.clone();
             let loader = resolved.profile.loader.clone();
@@ -1034,20 +1030,20 @@ impl Service {
         }
         Ok(())
     }
-    fn ensure_mutable(&self, p: &ProfileSummary) -> Result<()> {
+    fn ensure_mutable(&self, id: &str) -> Result<()> {
         ensure!(
-            !self.preparations.active(&p.id),
+            !self.preparations.active(id),
             "This pack is still preparing"
         );
-        self.ensure_stopped(p)
+        self.ensure_stopped(id)
     }
-    fn ensure_stopped(&self, p: &ProfileSummary) -> Result<()> {
+    fn ensure_stopped(&self, id: &str) -> Result<()> {
         ensure!(
             !self
                 .processes
                 .list()?
                 .iter()
-                .any(|x| crate::store_update::owns_running_process(x, &p.id)),
+                .any(|x| crate::store_update::owns_running_process(x, id)),
             "Close Minecraft before changing this pack"
         );
         Ok(())
@@ -1150,7 +1146,7 @@ impl Service {
     }
     async fn play(&self, original: &ProfileSummary) -> Result<()> {
         let _launch = self.launch_lock.lock().await;
-        self.ensure_stopped(original)?;
+        self.ensure_stopped(&original.id)?;
         ensure!(
             core::load_minecraft_session()?.is_some(),
             "Sign in with Microsoft at the bottom left to play"
@@ -1806,6 +1802,44 @@ mod tests {
             assert!(open_url(url).is_err());
         }
     }
+    async fn check_pack_autosave(s: &Service, rx: &std::sync::mpsc::Receiver<Message>) {
+        let p = core::create_profile(CreateProfileRequest {
+            name: "Autosave fixture".into(),
+            game_version: "1.21.8".into(),
+            loader: ModLoader::Vanilla,
+            memory_mb: 4096,
+        })
+        .unwrap();
+        let command = || {
+            Command::Edit(
+                crate::library::edit_request(
+                    &p,
+                    ["Renamed", "", "", "6144", "", "", ""].map(str::to_owned),
+                )
+                .unwrap(),
+                crate::ram::Policy {
+                    manual_mb: Some(6144),
+                    ..Default::default()
+                },
+            )
+        };
+        // An unavailable memory destination must not commit the rename.
+        let memory = crate::ram::policy_path(&p.id).unwrap();
+        std::fs::create_dir(&memory).unwrap();
+        assert!(s.execute(command()).await.is_err());
+        assert!(core::load_profiles().unwrap().contains(&p));
+        std::fs::remove_dir(memory).unwrap();
+
+        s.execute(command()).await.unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(events.as_slice(), [Message::ProfileEdited(edited, policy)]
+            if edited.id == p.id && edited.name == "Renamed" && policy.manual_mb == Some(6144))
+        );
+        assert_eq!(crate::ram::load(&p.id).manual_mb, Some(6144));
+        core::delete_profile(DeleteProfileRequest { id: p.id }).unwrap();
+    }
+
     #[tokio::test]
     async fn real_core_create_settings_launch_stop_and_refresh_isolated() {
         let root = tempfile::tempdir().unwrap();
@@ -1837,6 +1871,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(refreshed, ["TerminalPlayer"]);
+        check_pack_autosave(&s, &rx).await;
         let brand_new = core::create_profile(CreateProfileRequest {
             name: "Immediate cancellation fixture".into(),
             game_version: "1.21.8".into(),
@@ -1965,7 +2000,7 @@ mod tests {
         });
         let joined = s.start_job(&fixture, |_| async { panic!("duplicate preparation") });
         assert!(Arc::ptr_eq(&first, &joined));
-        assert!(s.ensure_mutable(&fixture).is_err());
+        assert!(s.ensure_mutable(&fixture.id).is_err());
         tokio::task::yield_now().await;
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         s.cancel_preparation(&fixture.id);
@@ -2200,7 +2235,7 @@ mod tests {
                 .unwrap();
             assert!(s.processes.list().unwrap().iter().any(|p| p.id == child.id));
             assert!(
-                s.ensure_stopped(&profile).is_err(),
+                s.ensure_stopped(&profile.id).is_err(),
                 "duplicate play must be rejected"
             );
 
@@ -2288,7 +2323,7 @@ mod tests {
             service.play(&p).await?;
             tokio::time::sleep(Duration::from_secs(15)).await;
             ensure!(
-                service.ensure_stopped(&p).is_err(),
+                service.ensure_stopped(&p.id).is_err(),
                 "Real game exited after startup"
             );
             ensure!(

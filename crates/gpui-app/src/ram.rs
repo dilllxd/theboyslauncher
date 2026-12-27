@@ -48,7 +48,9 @@ pub fn pick(m: Machine, p: Policy) -> Choice {
     } else if m.total < minimum || safe < minimum {
         Some(format!("This pack needs at least {} GB. Close other apps or use a PC with more memory. Only {} GB is safe right now.", gb(minimum), gb(safe)))
     } else if heap > safe {
-        Some("This manual setting leaves too little memory for Windows and other apps.".into())
+        Some(
+            "This manual setting leaves too little memory for your computer and other apps.".into(),
+        )
     } else if heap < minimum {
         Some(format!(
             "Below this pack's minimum of {} GB. It may not start.",
@@ -131,12 +133,12 @@ pub fn load_at(root: &std::path::Path) -> Policy {
         .unwrap_or_default();
     with_manifest(root, policy)
 }
-pub fn save(id: &str, p: Policy) -> anyhow::Result<()> {
+pub fn policy_path(id: &str) -> anyhow::Result<std::path::PathBuf> {
     let root = crate::library::profile_root(id)?;
-    crate::store::atomic_json(
-        &crate::library::child(&root, std::path::Path::new(".memory.json"))?,
-        &p,
-    )
+    crate::library::child(&root, std::path::Path::new(".memory.json"))
+}
+pub fn save(id: &str, p: Policy) -> anyhow::Result<()> {
+    crate::store::atomic_json(&policy_path(id)?, &p)
 }
 #[cfg(test)]
 mod tests {

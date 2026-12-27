@@ -12,13 +12,17 @@ impl Desktop {
         .unwrap_or_default()
     }
     pub(super) fn editor_dirty(&self, cx: &Context<Self>) -> bool {
-        self.editing && self.editor_saved != self.editor_fingerprint(cx)
+        // A user can undo an edit before its write finishes. Stay in the
+        // editor until we can compare the draft with the newly saved value.
+        self.editing
+            && (self.editor_saving.is_some() || self.editor_saved != self.editor_fingerprint(cx))
     }
     pub(super) fn queue_autosave(&mut self, cx: &mut Context<Self>) {
-        if !self.editor_dirty(cx) {
+        self.editor_save_error = None;
+        if !self.editor_dirty(cx) || self.editor_saving.is_some() {
+            self.editor_save_task = None;
             return;
         }
-        self.editor_save_error = None;
         self.editor_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(650))

@@ -170,12 +170,18 @@ pub fn save_preferences(p: &Preferences) -> Result<()> {
     atomic_json(&path("desktop.json")?, p)
 }
 
-pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
+pub fn stage_json(path: &Path, value: &impl Serialize) -> Result<tempfile::NamedTempFile> {
     let dir = path.parent().context("Missing settings folder")?;
     let bytes = serde_json::to_vec_pretty(value)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(&bytes)?;
-    tmp.persist(path).map_err(|err| err.error)?;
+    Ok(tmp)
+}
+
+pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    stage_json(path, value)?
+        .persist(path)
+        .map_err(|err| err.error)?;
     Ok(())
 }
 #[derive(Deserialize, Serialize)]

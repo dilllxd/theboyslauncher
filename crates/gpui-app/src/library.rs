@@ -197,6 +197,7 @@ pub struct Metadata {
     #[serde(default)]
     pub accent: Option<u32>,
 }
+#[derive(Default)]
 pub struct PackDetails {
     pub icon: Option<PathBuf>,
     pub accent: Option<u32>,

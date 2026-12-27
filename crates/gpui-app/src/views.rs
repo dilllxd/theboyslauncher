@@ -765,21 +765,24 @@ impl Desktop {
                     )),
             );
         };
-        let choice = ram::pick(
-            self.machine,
-            if self.preview {
-                ram::Policy {
-                    min_mb: Some(4096),
-                    recommended_mb: Some(6144),
-                    manual_mb: None,
-                }
-            } else {
-                self.pack_details
-                    .get(&p.id)
-                    .map(|d| d.memory)
-                    .unwrap_or_default()
-            },
-        );
+        let policy = if self.preview {
+            ram::Policy {
+                min_mb: Some(4096),
+                recommended_mb: Some(6144),
+                manual_mb: None,
+            }
+        } else {
+            self.pack_details
+                .get(&p.id)
+                .map(|d| d.memory)
+                .unwrap_or_default()
+        };
+        let choice = ram::pick(self.machine, policy);
+        let mode = if policy.manual_mb.is_some() {
+            "Manual"
+        } else {
+            "Auto"
+        };
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
         let pending = self.pending_installs.contains_key(&p.id);
         let unfinished = self
@@ -797,7 +800,7 @@ impl Desktop {
                 .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
                     .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
                     .child(self.metric("Mod loader",model::loader(&p.loader)).flex_1())
-                    .child(self.metric("Memory",format!("{} GB · Auto",ram::gb(choice.heap))).flex_1()))
+                    .child(self.metric("Memory",format!("{} GB · {mode}",ram::gb(choice.heap))).flex_1()))
                 .child(div().flex().items_start().gap_3().relative()
                     .child(self.play_button("library-play",self.selected,cx))
                     .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy && !unfinished,cx))
@@ -973,7 +976,7 @@ impl Desktop {
         let choice = self.memory_choice();
         let save_label = if self.editor_save_error.is_some() {
             "Changes need attention"
-        } else if self.editor_dirty(cx) || self.editor_saving.is_some() {
+        } else if self.editor_dirty(cx) {
             "Saving changes…"
         } else if self.preview {
             "Preview · saved for this session"
@@ -1017,7 +1020,7 @@ impl Desktop {
                 .child(div().text_size(px(24.)).font_weight(FontWeight::MEDIUM).child(format!("{} GB",ram::gb(choice.heap))))
                 .child(muted(choice.explanation))
                 .child(self.slider(cx))
-                .child(muted("Auto leaves room for Windows and your other apps. Moving the slider switches to manual.")));
+                .child(muted("Auto leaves room for your computer and other apps. Moving the slider switches to manual.")));
         if let Some(warning) = choice.warning {
             basics = basics.child(div().text_color(rgb(RED)).child(warning));
         }
