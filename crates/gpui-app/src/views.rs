@@ -1493,14 +1493,58 @@ impl Desktop {
                 true,
                 cx,
             )
-            .justify_start()
-            .text_color(rgb(RED)),
+            .justify_start(),
         );
         if self.danger {
-            danger=danger.child(muted("Repair checks Minecraft and loader files. Recovery keeps removed packs and worlds for 30 days."))
-                .child(div().flex().flex_wrap().gap_3()
-                    .child(self.button("danger-repair","Repair game files",Act::Prepare,false,!self.busy,cx))
-                    .child(self.button("danger-delete","Remove pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
+            let blocked = if self.is_running(&p.id) {
+                Some("Close Minecraft before changing this pack.")
+            } else if self
+                .preparations
+                .get(&p.id)
+                .is_some_and(|(_, _, active)| *active)
+            {
+                Some("Wait for installation to finish.")
+            } else if self.editor_dirty(cx) {
+                Some("Finish saving your changes first.")
+            } else {
+                None
+            };
+            let enabled = !self.busy && blocked.is_none();
+            if let Some(reason) = blocked {
+                danger = danger.child(muted(reason));
+            }
+            danger = danger
+                .child(muted(
+                    "Repair checks Java, Minecraft and the mod loader and downloads missing files.",
+                ))
+                .child(self.button(
+                    "danger-repair",
+                    "Repair game files",
+                    Act::Prepare,
+                    false,
+                    enabled,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(EDGE))
+                        .pt_4()
+                        .child(muted(
+                            "Removed packs and their worlds stay in Recovery for 30 days.",
+                        )),
+                )
+                .child(
+                    self.button(
+                        "danger-delete",
+                        "Remove pack…",
+                        Act::Delete,
+                        false,
+                        enabled,
+                        cx,
+                    )
+                    .text_color(rgb(RED)),
+                );
         }
         let files = match &self.mods {
             Load::Ready(files) => files.as_slice(),
