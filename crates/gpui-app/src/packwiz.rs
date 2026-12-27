@@ -85,8 +85,11 @@ fn relative_key(relative: &Path) -> Result<String> {
     Ok(name)
 }
 fn normalized_ledger(root: &Path, ledger: &Ledger) -> Result<Ledger> {
-    let mut normalized = ledger.clone();
-    normalized.files.clear();
+    let mut normalized = Ledger {
+        source: ledger.source.clone(),
+        version: ledger.version.clone(),
+        files: BTreeMap::new(),
+    };
     for (name, hash) in &ledger.files {
         let relative = Path::new(name);
         let key = relative_key(relative)?;
@@ -100,7 +103,13 @@ fn normalized_ledger(root: &Path, ledger: &Ledger) -> Result<Ledger> {
 }
 pub const CHANGED_WHILE_DOWNLOADING: &str = "Something changed while downloading, try again";
 pub fn digest(path: &Path) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(std::fs::read(path)?)))
+    Ok(fingerprint(path)?.0)
+}
+
+fn fingerprint(path: &Path) -> Result<(String, u64)> {
+    let mut hasher = Sha256::new();
+    let size = std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    Ok((format!("{:x}", hasher.finalize()), size))
 }
 fn ledger_path(root: &Path) -> Result<PathBuf> {
     child(root, Path::new(".packwiz-ledger.json"))
@@ -143,30 +152,27 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
             d.kept.push(format!("{name} (disabled by you)"));
             continue;
         }
-        let expected = if target.exists() {
-            Some(digest(&target)?)
-        } else {
-            None
-        };
-        if let Some(hash) = &expected {
-            // Previously unmanaged files are never silently taken over.
-            if !previous.files.contains_key(&name)
-                || previous.files.get(&name) != Some(hash)
-                || item.kind == DownloadKind::PreservedPackFile
-            {
+        if target.try_exists()? {
+            ensure!(target.is_file(), "A folder is in the way of a pack file");
+            // Unmanaged files belong to the player. No need to read their contents.
+            let Some(prior) = previous.files.get(&name) else {
+                d.kept.push(name);
+                continue;
+            };
+            let (hash, size) = fingerprint(&target)?;
+            if prior != &hash || item.kind == DownloadKind::PreservedPackFile {
                 d.kept.push(name.clone());
-                // Keep the old ownership fingerprint, never own the user's new bytes.
-                if let Some(h) = previous.files.get(&name) {
-                    d.owned.insert(name, h.clone());
-                }
+                d.owned.insert(name, prior.clone());
                 continue;
             }
-            if core::download_item_matches(&target, item)? && has_hash(item) {
-                d.owned.insert(name, hash.clone());
+            if matches_fingerprint(&target, item, &hash, size)? {
+                d.owned.insert(name, hash);
                 continue;
             }
+            d.expected.insert(name, Some(hash));
+        } else {
+            d.expected.insert(name, None);
         }
-        d.expected.insert(name, expected);
         d.download.push(item.clone());
     }
     for (name, hash) in &previous.files {
@@ -181,13 +187,16 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
     }
     Ok(d)
 }
-fn has_hash(i: &DownloadItem) -> bool {
-    i.sha1.is_some()
-        || i.sha256.is_some()
-        || i.sha512.is_some()
-        || i.md5.is_some()
-        || i.murmur2.is_some()
+fn matches_fingerprint(path: &Path, item: &DownloadItem, hash: &str, size: u64) -> Result<bool> {
+    // Reuse the ownership check for SHA-256 packs. Core still verifies every
+    // advertised digest when a provider includes another checksum.
+    if item.sha1.is_some() || item.sha512.is_some() || item.md5.is_some() || item.murmur2.is_some()
+    {
+        return core::download_item_matches(path, item);
+    }
+    Ok(item.sha256.as_deref() == Some(hash) && item.size.is_none_or(|expected| expected == size))
 }
+
 pub async fn apply(
     root: &Path,
     files: &DownloadPlan,
@@ -460,6 +469,24 @@ mod tests {
         assert_eq!(d.kept.len(), 2);
         assert_eq!(std::fs::read(r.join("custom")).unwrap(), b"mine");
     }
+    #[test]
+    fn ledger_match_still_requires_all_manifest_checks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mod.jar");
+        std::fs::write(&path, b"mod")?;
+        let mut file = item(dir.path(), "mod.jar", b"mod");
+        let (hash, size) = fingerprint(&path)?;
+        file.size = Some(size + 1);
+        assert!(!matches_fingerprint(&path, &file, &hash, size)?);
+        file.size = Some(size);
+        file.sha1 = Some("wrong".into());
+        assert!(!matches_fingerprint(&path, &file, &hash, size)?);
+        file.sha1 = None;
+        file.sha256 = None;
+        assert!(!matches_fingerprint(&path, &file, &hash, size)?);
+        Ok(())
+    }
+
     #[test]
     fn disabled_mods_and_paths_are_preserved() {
         let root = tempfile::tempdir().unwrap();
