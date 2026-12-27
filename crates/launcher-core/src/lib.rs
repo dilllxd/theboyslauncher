@@ -953,17 +953,7 @@ fn curseforge_manifest_download_item(
 ) -> Result<DownloadItem> {
     let url = curseforge_manifest_file_download_url(file)?;
     let filename = curseforge_manifest_file_destination_name(file, &url)?;
-    curseforge_manifest_download_item_from_parts(
-        file.project_id,
-        file.file_id,
-        &filename,
-        &url,
-        None,
-        None,
-        None,
-        profile_root,
-        mods_dir,
-    )
+    curseforge_manifest_download_item_from_parts(file, &filename, url, None, profile_root, mods_dir)
 }
 
 fn curseforge_manifest_download_item_from_resolved_file(
@@ -995,33 +985,26 @@ fn curseforge_manifest_download_item_from_resolved_file(
             manifest_file.project_id,
             manifest_file.file_id,
         )?);
-    let url = url.as_str();
-    validate_http_download_url(url)?;
+    validate_http_download_url(&url)?;
     ensure!(
         url.starts_with("https://"),
         "CurseForge mod file URL must use HTTPS"
     );
     curseforge_manifest_download_item_from_parts(
-        manifest_file.project_id,
-        manifest_file.file_id,
+        manifest_file,
         file_name,
         url,
-        curseforge_file_hash(resolved, 1),
-        curseforge_file_hash(resolved, 2),
-        resolved.file_length,
+        Some(resolved),
         profile_root,
         mods_dir,
     )
 }
 
 fn curseforge_manifest_download_item_from_parts(
-    project_id: u64,
-    file_id: u64,
+    file: &CurseForgeManifestFile,
     file_name: &str,
-    url: &str,
-    sha1: Option<String>,
-    md5: Option<String>,
-    size: Option<u64>,
+    url: String,
+    resolved: Option<&CurseForgeFileResponse>,
     profile_root: &Path,
     mods_dir: &Path,
 ) -> Result<DownloadItem> {
@@ -1032,15 +1015,15 @@ fn curseforge_manifest_download_item_from_parts(
         "CurseForge mod destination is outside the profile directory"
     );
     Ok(DownloadItem {
-        id: format!("curseforge-mod-{project_id}-{file_id}"),
+        id: format!("curseforge-mod-{}-{}", file.project_id, file.file_id),
         kind: DownloadKind::PackFile,
-        url: url.to_owned(),
-        sha1,
+        url,
+        sha1: resolved.and_then(|file| curseforge_file_hash(file, 1)),
         sha256: None,
         sha512: None,
-        md5,
+        md5: resolved.and_then(|file| curseforge_file_hash(file, 2)),
         murmur2: None,
-        size,
+        size: resolved.and_then(|file| file.file_length),
         destination: display_path(&destination),
     })
 }
@@ -3386,10 +3369,8 @@ where
                     &mut on_event,
                     operation_id,
                     profile_id,
-                    ordinal,
-                    processors.len(),
                     progress.saturating_sub(10),
-                    Some(detail),
+                    detail,
                 )?;
                 return Err(error).with_context(|| {
                     format!(
@@ -3425,10 +3406,8 @@ where
                     &mut on_event,
                     operation_id,
                     profile_id,
-                    ordinal,
-                    processors.len(),
                     progress,
-                    Some(detail),
+                    detail,
                 )?;
                 return Err(error).with_context(|| {
                     format!(
@@ -3445,10 +3424,8 @@ where
                 &mut on_event,
                 operation_id,
                 profile_id,
-                ordinal,
-                processors.len(),
                 progress,
-                Some(detail.clone()),
+                detail.clone(),
             )?;
             return Err(anyhow!(detail));
         }
@@ -3462,10 +3439,8 @@ where
                 &mut on_event,
                 operation_id,
                 profile_id,
-                ordinal,
-                processors.len(),
                 progress,
-                Some(detail),
+                detail,
             )?;
             return Err(error);
         }
@@ -3642,16 +3617,12 @@ fn push_processor_failure_event<F>(
     on_event: &mut F,
     operation_id: Uuid,
     profile_id: &str,
-    ordinal: usize,
-    total: usize,
     progress_percent: u8,
-    message: Option<String>,
+    message: String,
 ) -> Result<()>
 where
     F: FnMut(LauncherEvent) -> Result<()>,
 {
-    let message = message
-        .unwrap_or_else(|| format!("Modloader installer processor {ordinal}/{total} failed."));
     push_processor_event(
         events,
         on_event,
@@ -6068,7 +6039,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
                 "CurseForge modpack install link.",
                 "CurseForge",
                 file_id.as_deref(),
-                None,
             )?));
         }
         return Ok(None);
@@ -6106,7 +6076,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
                 "Modrinth modpack link.",
                 "Modrinth",
                 version.as_deref(),
-                None,
             )?));
         }
     }
@@ -6117,7 +6086,7 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
     {
         if let Some(slug) = parts.get(2) {
             let file_id = value_after_path_segment(&parts, &["files", "download"]);
-            return Ok(Some(discover_provider_link_result(
+            let mut result = discover_provider_link_result(
                 "curseforge",
                 slug,
                 slug,
@@ -6125,10 +6094,14 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
                 "CurseForge modpack link.",
                 "CurseForge",
                 file_id.as_deref(),
-                file_id.is_none().then_some(
-                    "The launcher will try CurseForge's latest pack export automatically.",
-                ),
-            )?));
+            )?;
+            if file_id.is_none() {
+                result.install_note = Some(
+                    "The launcher will try CurseForge's latest pack export automatically."
+                        .to_owned(),
+                );
+            }
+            return Ok(Some(result));
         }
     }
 
@@ -6148,7 +6121,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
             "CurseForge modpack link.",
             "CurseForge",
             file_id.as_deref(),
-            None,
         )?));
     }
 
@@ -6165,7 +6137,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
                 "ATLauncher pack link.",
                 "ATLauncher",
                 version.as_deref(),
-                None,
             )?));
         }
     }
@@ -6190,7 +6161,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
                     "FTB modpack link.",
                     "FTB Team",
                     version.as_deref(),
-                    None,
                 )?));
             }
         }
@@ -6211,7 +6181,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
             "FTB modpack link.",
             "FTB Team",
             version,
-            None,
         )?));
     }
 
@@ -6231,7 +6200,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
                     "FTB Legacy pack link.",
                     "The FTB Team",
                     Some(&version_path.replace('_', ".")),
-                    None,
                 )?));
             }
         }
@@ -6252,7 +6220,6 @@ fn discover_provider_result_from_query(query: &str) -> Result<Option<DiscoverMod
                     "Technic modpack link.",
                     "Technic",
                     version.as_deref(),
-                    None,
                 )?));
             }
         }
@@ -6302,7 +6269,6 @@ fn discover_launcher_install_result_from_url(
                 "CurseForge modpack install link.",
                 "CurseForge",
                 file_id.as_deref(),
-                None,
             )?))
         }
         "modrinth" => {
@@ -6320,7 +6286,6 @@ fn discover_launcher_install_result_from_url(
                 "Modrinth modpack install link.",
                 "Modrinth",
                 query_param_value(parsed, &["versionId", "fileId", "version"]).as_deref(),
-                None,
             )?))
         }
         "atlauncher" | "atlauncherpack" => {
@@ -6337,7 +6302,6 @@ fn discover_launcher_install_result_from_url(
                 "ATLauncher pack install link.",
                 "ATLauncher",
                 query_param_value(parsed, &["version", "versionId"]).as_deref(),
-                None,
             )?))
         }
         "ftb" | "feedthebeast" => {
@@ -6357,7 +6321,6 @@ fn discover_launcher_install_result_from_url(
                 "FTB modpack install link.",
                 "FTB Team",
                 query_param_value(parsed, &["version", "versionId"]).as_deref(),
-                None,
             )?))
         }
         "ftb_legacy" | "ftb-legacy" | "ftblegacy" => {
@@ -6379,7 +6342,6 @@ fn discover_launcher_install_result_from_url(
                 "FTB Legacy pack install link.",
                 "The FTB Team",
                 query_param_value(parsed, &["version", "versionId"]).as_deref(),
-                None,
             )?))
         }
         "ftb_private" | "ftb-private" | "ftbprivate" | "private" => {
@@ -6406,7 +6368,6 @@ fn discover_launcher_install_result_from_url(
                 "Private FTB Legacy pack install link.",
                 "Private FTB Legacy",
                 query_param_value(parsed, &["version", "versionId"]).as_deref(),
-                None,
             )?))
         }
         "technic" | "technicpack" => {
@@ -6423,7 +6384,6 @@ fn discover_launcher_install_result_from_url(
                 "Technic modpack install link.",
                 "Technic",
                 query_param_value(parsed, &["version", "versionId", "build"]).as_deref(),
-                None,
             )?))
         }
         _ => Ok(None),
@@ -6459,7 +6419,6 @@ fn discover_provider_link_result(
     description: &str,
     author: &str,
     latest_version_id: Option<&str>,
-    install_note: Option<&str>,
 ) -> Result<DiscoverModpackSearchResult> {
     ensure_safe_path_segment(provider, "discover provider")?;
     ensure!(
@@ -6488,7 +6447,7 @@ fn discover_provider_link_result(
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
         install_available: true,
-        install_note: install_note.map(str::to_owned),
+        install_note: None,
     })
 }
 
