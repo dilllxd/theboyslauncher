@@ -2,6 +2,7 @@
 //! Metadata comes from the public Mojang, Fabric, Quilt, Forge and NeoForge services.
 //! Results return over a private channel so shared service code is untouched.
 use crate::input::TextInput;
+use crate::model::Load;
 use crate::service::Message;
 use crate::theme::{BG, EDGE, MUTED, PANEL, TEXT};
 use crate::{ram, Desktop, LIME, RED, SELECT};
@@ -24,12 +25,6 @@ fn slot(l: &ModLoader) -> usize {
 pub struct McVersion {
     pub id: String,
     pub release: bool,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub enum Load<T> {
-    Loading,
-    Ready(T),
-    Failed(String),
 }
 #[derive(Clone, Debug)]
 pub enum Op {

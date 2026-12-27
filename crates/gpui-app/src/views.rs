@@ -607,7 +607,7 @@ impl Desktop {
             .profiles
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.name.to_lowercase().contains(&query))
+            .filter(|(_, p)| query.is_empty() || p.name.to_lowercase().contains(&query))
         {
             matched += 1;
             list = list.child(
@@ -1067,9 +1067,12 @@ impl Desktop {
                     .child(self.button("danger-repair","Repair game files",Act::Prepare,false,!self.busy,cx))
                     .child(self.button("danger-delete","Delete pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
         }
+        let files = match &self.mods {
+            Load::Ready(files) => files.as_slice(),
+            _ => &[],
+        };
         let mut mods = div().flex().flex_col();
-        for (i, m) in self
-            .mod_files
+        for (i, m) in files
             .iter()
             .enumerate()
             .filter(|(_, m)| m.optional || self.show_required)
@@ -1167,7 +1170,7 @@ impl Desktop {
                     }),
             );
         }
-        let optional_count = self.mod_files.iter().filter(|m| m.optional).count();
+        let optional_count = files.iter().filter(|m| m.optional).count();
         let mut mod_panel = panel()
             .w(px(360.))
             .flex_shrink_0()
@@ -1195,36 +1198,47 @@ impl Desktop {
             )
             .child(muted("Changes apply when the game is closed."))
             .child(div().id("optional-mod-list").child(mods));
-        if self.mods_loading {
-            mod_panel = mod_panel.child(muted("Reading mods…"));
-        }
-        if optional_count == 0 && !self.show_required && !self.mods_loading {
-            mod_panel = mod_panel.child(muted("This pack has no optional mods yet."));
-        }
+        mod_panel = match &self.mods {
+            Load::Loading => mod_panel.child(muted("Reading mods…")),
+            Load::Failed(error) => mod_panel.child(muted(error.clone())).child(self.button(
+                "retry-mods",
+                "Try again",
+                Act::RetryMods,
+                false,
+                !self.busy,
+                cx,
+            )),
+            Load::Ready(_) => mod_panel
+                .when(optional_count == 0 && !self.show_required, |panel| {
+                    panel.child(muted("This pack has no optional mods yet."))
+                })
+                .when(files.len() > optional_count, |panel| {
+                    panel.child(
+                        self.button(
+                            "mods-required",
+                            if self.show_required {
+                                "Hide required mods".into()
+                            } else {
+                                format!("View all {} mods", files.len())
+                            },
+                            Act::ShowRequired,
+                            false,
+                            true,
+                            cx,
+                        )
+                        .w_full()
+                        .h(px(36.)),
+                    )
+                }),
+        };
         mod_panel = mod_panel
-            .child(
-                self.button(
-                    "mods-required",
-                    if self.show_required {
-                        "Hide required mods".into()
-                    } else {
-                        format!("View all {} mods", self.mod_files.len())
-                    },
-                    Act::ShowRequired,
-                    false,
-                    true,
-                    cx,
-                )
-                .w_full()
-                .h(px(36.)),
-            )
             .child(
                 self.button(
                     "mods-add",
                     "Add your own mod",
                     Act::PickMod,
                     false,
-                    !self.busy,
+                    !self.busy && matches!(self.mods, Load::Ready(_)),
                     cx,
                 )
                 .w_full(),

@@ -26,7 +26,7 @@ mod toast;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
-use model::Page;
+use model::{Load, Page};
 use service::{Command, Message, Service};
 use shared::*;
 use std::sync::Arc;
@@ -46,6 +46,7 @@ enum Act {
     ToggleAuto,
     SetMemory(u32),
     PickMod,
+    RetryMods,
     PickIcon,
     ToggleMod(String),
     RemoveMod(String),
@@ -188,9 +189,8 @@ struct Desktop {
     version: usize,
     editing: bool,
     edit_fields: [Entity<TextInput>; 7],
-    mod_files: Vec<library::ModFile>,
+    mods: Load<Vec<library::ModFile>>,
     mod_generation: u64,
-    mods_loading: bool,
     memory_policy: ram::Policy,
     machine: ram::Machine,
     illustrations: [Arc<Image>; 2],
@@ -378,9 +378,8 @@ impl Desktop {
             version: 0,
             editing: requested == "library-edit",
             edit_fields: std::array::from_fn(|_| cx.new(|cx| TextInput::new("", "", cx))),
-            mod_files: vec![],
+            mods: Load::Loading,
             mod_generation: 0,
-            mods_loading: false,
             memory_policy: ram::Policy::default(),
             machine: if preview {
                 ram::Machine {
@@ -559,14 +558,10 @@ impl Desktop {
                     && generation == self.mod_generation
                     && self.profiles.get(self.selected).is_some_and(|p| p.id == id)
                 {
-                    self.mods_loading = false;
-                    match result {
-                        Ok(mods) => self.mod_files = mods,
-                        Err(e) => {
-                            self.error = true;
-                            self.status = format!("Could not read mods: {e}");
-                        }
-                    }
+                    self.mods = match result {
+                        Ok(mods) => Load::Ready(mods),
+                        Err(error) => Load::Failed(error),
+                    };
                 }
             }
             Message::LogShared(result) => self.console_shared(result, cx),
@@ -1024,10 +1019,7 @@ impl Desktop {
                 self.editing = false;
                 self.detail = None;
             }
-            Act::Select(i) => {
-                self.selected = i;
-                self.load_editor(cx);
-            }
+            Act::Select(i) => self.selected = i,
             Act::Provider(i) => {
                 self.provider = i;
                 self.hits.clear();
@@ -1217,7 +1209,6 @@ impl Desktop {
                 self.selected = i;
                 self.page = Page::Library;
                 self.editing = false;
-                self.load_editor(cx);
             }
             Act::EditProfile => {
                 self.load_editor(cx);
@@ -1252,6 +1243,7 @@ impl Desktop {
                     cx.notify();
                 });
             }
+            Act::RetryMods => self.request_mods(cx),
             Act::PickMod | Act::PickIcon => {
                 self.pick_file(matches!(action, Act::PickIcon), cx);
             }
@@ -1506,18 +1498,21 @@ impl Desktop {
     fn request_mods(&mut self, cx: &mut Context<Self>) {
         self.mod_generation = self.mod_generation.wrapping_add(1);
         if self.preview {
-            self.mod_files = Self::preview_mods();
-            self.mods_loading = false;
+            self.mods = Load::Ready(Self::preview_mods());
             return;
         }
         let Some(id) = self.profiles.get(self.selected).map(|p| p.id.clone()) else {
             return;
         };
-        self.mods_loading = true;
+        // Never expose a previous pack's mod actions while this scan runs.
+        self.mods = Load::Loading;
         let generation = self.mod_generation;
         let tx = self.result_tx.clone();
         self.runtime.spawn_blocking(move || {
-            let result = library::mods(&id).map_err(|e| e.to_string());
+            let result = library::mods(&id).map_err(|_| {
+                "Couldn’t read this pack’s mods. Check that the pack folder is available."
+                    .to_owned()
+            });
             let _ = tx.send(Message::Mods(id, generation, result));
         });
         cx.notify();
@@ -1557,6 +1552,7 @@ impl Desktop {
             }
             self.request_mods(cx);
         }
+        self.show_required = false;
         self.editor_saved = self.editor_fingerprint(cx);
         self.editor_save_error = None;
         self.editor_wants_done = false;

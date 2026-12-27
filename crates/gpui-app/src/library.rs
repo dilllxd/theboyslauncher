@@ -52,6 +52,12 @@ pub fn mods(id: &str) -> Result<Vec<ModFile>> {
 fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
     let dir = child(root, Path::new("mods"))?;
     let inventory = crate::mod_options::load(root)?;
+    let mut inventory_by_path = std::collections::HashMap::with_capacity(inventory.len());
+    for entry in &inventory {
+        inventory_by_path
+            .entry(Path::new(&entry.relative))
+            .or_insert(entry);
+    }
     let owned = crate::packwiz::load(root)?.files;
     let mut files = vec![];
     if dir.exists() {
@@ -68,7 +74,7 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
             }
             let base = n.trim_end_matches(".disabled");
             let relative = format!("mods/{base}");
-            let m = inventory.iter().find(|m| m.relative == relative);
+            let m = inventory_by_path.get(Path::new(&relative));
             let info = crate::mod_metadata::inspect(root, &e.path()).unwrap_or_default();
             let title = m
                 .map(|m| m.name.clone())
@@ -90,12 +96,15 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
         }
     }
     for m in &inventory {
-        if !m.relative.starts_with("mods/") || !m.relative.ends_with(".jar") {
+        if !m.optional
+            || !Path::new(&m.relative).starts_with("mods")
+            || !m.relative.ends_with(".jar")
+        {
             continue;
         }
         let path = child(root, Path::new(&m.relative))?;
         let disabled = child(root, Path::new(&format!("{}.disabled", m.relative)))?;
-        if !path.exists() && !disabled.exists() && m.optional {
+        if !path.exists() && !disabled.exists() {
             files.push(ModFile {
                 name: path
                     .file_name()
@@ -109,7 +118,7 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
             });
         }
     }
-    files.sort_by_key(|m| (!m.optional, m.title.to_lowercase()));
+    files.sort_by_cached_key(|m| (!m.optional, m.title.to_lowercase()));
     Ok(files)
 }
 fn clean_mod_filename(n: &str) -> String {
@@ -299,6 +308,32 @@ pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdatePro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mod_scan_distinguishes_an_unreadable_inventory_from_an_empty_list_and_recovers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(mods_at(root).unwrap().is_empty());
+        let inventory = root.join(".pack-mods.json");
+        std::fs::write(&inventory, b"truncated").unwrap();
+        assert!(mods_at(root).is_err());
+
+        std::fs::create_dir(root.join("mods")).unwrap();
+        std::fs::write(root.join("mods/a.jar.disabled"), b"fixture").unwrap();
+        let entries: Vec<_> = [("a", true), ("b", true), ("c", false)].into_iter()
+            .map(|(id, optional)| serde_json::json!({
+                "name": id.to_uppercase(), "relative": format!("mods/{id}.jar"),
+                "optional": optional, "default": false, "enabled": false,
+                "download": {"id": id, "kind": "pack_file", "url": "https://example.invalid/", "destination": id}
+            })).collect();
+        std::fs::write(inventory, serde_json::to_vec(&entries).unwrap()).unwrap();
+        let mods = mods_at(root).unwrap();
+        assert_eq!(
+            mods.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(),
+            ["A", "B"]
+        );
+        assert!(mods.iter().all(|m| m.optional && !m.enabled));
+    }
+
     #[test]
     fn display_data_is_read_only_and_rejects_escaping_artwork() {
         let tmp = tempfile::tempdir().unwrap();
