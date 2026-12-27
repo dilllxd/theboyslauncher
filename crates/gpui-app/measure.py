@@ -1,41 +1,94 @@
-import os, subprocess, selectors, time, json, statistics, signal
+#!/usr/bin/env python3
+"""Measure Linux GPUI preview launches on the current display."""
+import argparse
+import json
+import os
 from pathlib import Path
-binary=Path.home()/'theboyslauncher-gpui/target/gpui-release/tbl-desktop'
-env=dict(os.environ,DISPLAY=':88',XDG_RUNTIME_DIR='/tmp/tbl-gpui-runtime',VK_ICD_FILENAMES='/usr/share/vulkan/icd.d/lvp_icd.json')
-if subprocess.run(['pgrep','-x','tbl-desktop'],stdout=subprocess.DEVNULL).returncode == 0:
-    raise RuntimeError('Close any existing desktop launcher before measuring')
-runs=[]
-for i in range(5):
-    started=time.perf_counter()
-    p=subprocess.Popen(['dbus-run-session','--',str(binary),'--preview','--startup-report'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)
-    sel=selectors.DefaultSelector();sel.register(p.stderr,selectors.EVENT_READ)
-    marker=None;deadline=time.monotonic()+15
-    while time.monotonic()<deadline:
-        if not sel.select(max(0,deadline-time.monotonic())):break
-        line=p.stderr.readline()
-        if not line:break
-        if 'TBL_FIRST_FRAME_MS=' in line:
-            marker=float(line.split('=')[1]);break
-    if marker is None:
-        os.killpg(p.pid,signal.SIGTERM)
-        raise RuntimeError('No first-frame marker')
-    pid=int(subprocess.check_output(['pgrep','-n','-x','tbl-desktop'],text=True))
-    def sample():
-        fields=Path(f'/proc/{pid}/stat').read_text().split()
-        status=Path(f'/proc/{pid}/status').read_text().splitlines()
-        rss=int(next(s.split()[1] for s in status if s.startswith('VmRSS:')))
-        return int(fields[13])+int(fields[14]),rss
-    # A fixed five-second idle sampling interval, not a process completion poll.
-    selectors.DefaultSelector().select(2)
-    a=sample();t0=time.monotonic()
-    selectors.DefaultSelector().select(5)
-    b=sample();dt=time.monotonic()-t0
-    cpu=(b[0]-a[0])/os.sysconf('SC_CLK_TCK')/dt*100
-    runs.append(dict(run=i+1,first_frame_ms=marker,idle_rss_kib=b[1],idle_cpu_percent=round(cpu,3)))
-    os.killpg(p.pid,signal.SIGTERM);p.wait(timeout=5)
-def dependencies(package):
-    tree=subprocess.check_output(['cargo','tree','-p',package,'--target','x86_64-unknown-linux-gnu','--edges','normal','--prefix','none'],cwd=Path.home()/'theboyslauncher-gpui',text=True)
-    return len(set(tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()))
-result=dict(binary_bytes=binary.stat().st_size,runs=runs,median_first_frame_ms=statistics.median(x['first_frame_ms'] for x in runs),median_idle_rss_kib=statistics.median(x['idle_rss_kib'] for x in runs),median_idle_cpu_percent=statistics.median(x['idle_cpu_percent'] for x in runs),gpui_linux_normal_dependencies=dependencies('theboyslauncher-gpui'),tui_linux_normal_dependencies=dependencies('theboyslauncher-tui'),environment='Xvfb 1600x1000 + Openbox, 1280x800 window, Mesa 25.2.8 lavapipe software Vulkan. Startup includes first subsequent GPUI frame callback; five sequential warm launches, caches retained. Idle sampling starts two seconds after first-frame callback, after the GPUI one-second post-input presentation window. CPU excludes compositor/Xvfb. No sign-in or network work in preview.')
-Path.home().joinpath('tbl-gpui/metrics.json').write_text(json.dumps(result,indent=2)+'\n')
-print(json.dumps(result,indent=2))
+import re
+import selectors
+import statistics
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+
+
+def first_frame(app, started):
+    deadline = started + 15
+    data = bytearray()
+    with selectors.DefaultSelector() as events:
+        events.register(app.stderr, selectors.EVENT_READ)
+        while time.monotonic() < deadline:
+            if not events.select(max(0, deadline - time.monotonic())):
+                break
+            chunk = os.read(app.stderr.fileno(), 4096)
+            if not chunk:
+                break
+            data.extend(chunk)
+            match = re.search(rb"(?m)^(?:TBL_)?FIRST_FRAME_MS=(\d+(?:\.\d+)?)\r?\n", data)
+            if match:
+                return float(match[1]), round(1000 * (time.monotonic() - started), 2)
+            del data[:-256]
+    raise RuntimeError("No first-frame marker. Check the display and the launcher build.")
+
+
+def sample(app):
+    if app.poll() is not None:
+        raise RuntimeError("The launcher exited during the idle sample.")
+    # Everything up to the last ')' is pid and comm. CPU time is in fields 14 and 15.
+    proc = Path("/proc") / str(app.pid)
+    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    status = (proc / "status").read_text().splitlines()
+    rss = next(int(line.split()[1]) for line in status if line.startswith("VmRSS:"))
+    return int(fields[11]) + int(fields[12]), rss
+
+
+def measure(binary, env, idle_seconds):
+    started = time.monotonic()
+    with subprocess.Popen(
+        [binary, "--preview", "--preview-no-season", "--startup-report"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    ) as app:
+        try:
+            frame, wall = first_frame(app, started)
+            row = dict(first_frame_ms=frame, process_to_frame_ms=wall)
+            if idle_seconds:
+                time.sleep(2)
+                before, _ = sample(app)
+                start = time.monotonic()
+                time.sleep(idle_seconds)
+                after, rss = sample(app)
+                cpu = (after - before) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - start)
+                row.update(idle_rss_kib=rss, idle_cpu_percent=round(cpu * 100, 3))
+            return row
+        finally:
+            app.terminate()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=TARGET / "gpui-release/tbl-desktop")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--idle-seconds", type=int, default=5, help="Use 0 to measure startup only")
+    args = parser.parse_args()
+    if args.runs < 1 or args.idle_seconds < 0:
+        parser.error("Choose at least one run and a nonnegative idle interval.")
+    binary = args.binary.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as root:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("THEBOYS_LAUNCHER_")}
+        env["THEBOYS_LAUNCHER_ROOT_DIR"] = root
+        runs = [measure(binary, env, args.idle_seconds) for _ in range(args.runs)]
+    result = {"binary_bytes": binary.stat().st_size, "runs": runs, "idle_seconds": args.idle_seconds}
+    for metric in runs[0]:
+        result["median_" + metric] = statistics.median(row[metric] for row in runs)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

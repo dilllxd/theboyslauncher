@@ -12,6 +12,12 @@ cargo run -p theboyslauncher-gpui --profile gpui-release
 
 The launcher uses the same data root, Microsoft app configuration and launcher-core as the TUI. To test without touching an existing installation, set `THEBOYS_LAUNCHER_ROOT_DIR` to a disposable directory. `THEBOYS_MICROSOFT_CLIENT_ID` can override the shared public OAuth client ID. No credentials or API keys are embedded here.
 
+## Linux preview benchmark
+
+After building with `cargo build --locked --profile gpui-release -p theboyslauncher-gpui`, run `python3 crates/gpui-app/measure.py` from the repository root on a graphical desktop. It opens five preview processes in sequence and prints JSON. Use `--binary PATH` for a different build and `--idle-seconds 0` to skip CPU and memory sampling.
+
+Compare `process_to_frame_ms` across builds. It includes process creation through receipt of the first GPUI frame marker. The internal `first_frame_ms` starts inside the application. Preview skips updates and account loading, so measure real startup separately using a disposable launcher root.
+
 ## Real functionality
 
 Microsoft browser sign-in with loopback callback, sign-in link retry/copy, saved account loading, local library, Modrinth and CurseForge search, pack install confirmation, profile creation, settings validation/save, file preparation, Java discovery/download, game launching and stopping are wired to the same service and launcher-core used by the TUI. Pack downloads and game code execute outside a sandbox; only install trusted packs. CurseForge availability depends on the existing launcher's provider configuration and upstream distribution permissions.
