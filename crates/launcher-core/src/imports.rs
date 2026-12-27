@@ -1,6 +1,7 @@
 //! Read-only launcher discovery and transactional, copy-only instance import.
 //! Source launch hooks are never executed. Imported jars/worlds remain untrusted.
 use super::*;
+use crate::profiles::{load_profiles_from_path, profile_data_root};
 use rusqlite::{Connection, OpenFlags};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
