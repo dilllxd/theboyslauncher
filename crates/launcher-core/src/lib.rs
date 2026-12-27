@@ -4823,21 +4823,21 @@ fn build_packwiz_pack_file_download_plan_from_index(
         .join(&entry.id);
     let mut files = curated_pack_files_for_entry(entry)?;
     if let Some(index_file) = pack_info.index_file.as_deref() {
-        let (sha1, sha256, sha512, md5, murmur2) = match (
+        let hashes = match (
             pack_info.index_hash_format.as_deref(),
             pack_info.index_hash.as_deref(),
         ) {
             (Some(hash_format), Some(hash)) => packwiz_download_hashes(hash_format, hash)?,
-            _ => (None, None, None, None, None),
+            _ => PackwizHashes::default(),
         };
         files.push(CuratedPackFile {
             id: format!("{}-packwiz-index", entry.id),
             url: resolve_packwiz_relative_url(&entry.pack_url, index_file)?,
-            sha1,
-            sha256,
-            sha512,
-            md5,
-            murmur2,
+            sha1: hashes.sha1,
+            sha256: hashes.sha256,
+            sha512: hashes.sha512,
+            md5: hashes.md5,
+            murmur2: hashes.murmur2,
             size: None,
             target_path: index_file.to_owned(),
             preserve: false,
@@ -4845,8 +4845,7 @@ fn build_packwiz_pack_file_download_plan_from_index(
     }
 
     for file in &index.files {
-        let (sha1, sha256, sha512, md5, murmur2) =
-            packwiz_download_hashes(&index.hash_format, &file.hash)?;
+        let hashes = packwiz_download_hashes(&index.hash_format, &file.hash)?;
         let target_path = file.alias.as_deref().unwrap_or(&file.file);
         let role = if file.metafile {
             "metafile"
@@ -4862,11 +4861,11 @@ fn build_packwiz_pack_file_download_plan_from_index(
                 entry.id, role, target_path, hash_prefix
             )),
             url: resolve_packwiz_relative_url(&entry.pack_url, &file.file)?,
-            sha1,
-            sha256,
-            sha512,
-            md5,
-            murmur2,
+            sha1: hashes.sha1,
+            sha256: hashes.sha256,
+            sha512: hashes.sha512,
+            md5: hashes.md5,
+            murmur2: hashes.murmur2,
             size: None,
             target_path: target_path.to_owned(),
             preserve: file.preserve,
@@ -5723,7 +5722,7 @@ async fn fetch_packwiz_client_mods_inner(
         .iter()
         .filter(|item| is_pack_file_download_kind(&item.kind))
         .filter_map(|item| match is_packwiz_metafile_download_item(item) {
-            Ok(true) => Some(Ok(item.clone())),
+            Ok(true) => Some(Ok(item)),
             Ok(false) => None,
             Err(error) => Some(Err(error)),
         })
@@ -5746,14 +5745,14 @@ async fn fetch_packwiz_client_mods_inner(
             status == 200,
             "packwiz metafile request failed with HTTP {status}"
         );
-        validate_download_bytes(&item, &body)?;
-        let body = String::from_utf8(body.to_vec()).map_err(|error| {
+        validate_download_bytes(item, &body)?;
+        let body = std::str::from_utf8(&body).map_err(|error| {
             anyhow!(
                 "packwiz metafile '{}' response is not valid UTF-8: {error}",
                 item.id
             )
         })?;
-        let mut metafile = parse_packwiz_metafile_toml(&body)?;
+        let mut metafile = parse_packwiz_metafile_toml(body)?;
         let optional = metafile.option.as_ref().is_some_and(|o| o.optional);
         let default = !optional
             || metafile
@@ -5767,49 +5766,28 @@ async fn fetch_packwiz_client_mods_inner(
         if !packwiz_metafile_applies_to_client(&metafile) {
             continue;
         }
-        if let Some(resolved) = packwiz_metafile_direct_download_item(&item, &metafile)? {
-            items.push(PackwizClientMod {
-                name: metafile
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| metafile.filename.clone()),
-                optional,
-                default,
-                download: resolved,
-            });
-        } else if let Some(resolved) = packwiz_metafile_curseforge_download_item(&item, &metafile)?
-        {
-            items.push(PackwizClientMod {
-                name: metafile
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| metafile.filename.clone()),
-                optional,
-                default,
-                download: resolved,
-            });
-        } else if let Some(resolved) =
-            fetch_modrinth_packwiz_metafile_download_item(&item, &metafile).await?
-        {
-            items.push(PackwizClientMod {
-                name: metafile
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| metafile.filename.clone()),
-                optional,
-                default,
-                download: resolved,
-            });
-        } else {
-            return Err(anyhow!(
-                "packwiz metafile '{}' has no supported download provider",
-                metafile.filename
-            ));
-        }
+        let download = match packwiz_metafile_local_resolution(item, &metafile)? {
+            Some(download) => download,
+            None => fetch_modrinth_packwiz_metafile_download_item(item, &metafile)
+                .await?
+                .ok_or_else(|| {
+                    anyhow!(
+                        "packwiz metafile '{}' has no supported download provider",
+                        metafile.filename
+                    )
+                })?,
+        };
+        items.push(PackwizClientMod {
+            name: metafile.name.unwrap_or(metafile.filename),
+            optional,
+            default,
+            download,
+        });
     }
 
     Ok(items)
 }
+
 pub async fn fetch_packwiz_metafile_download_plan(
     plan: &DownloadPlan,
 ) -> Result<Option<DownloadPlan>> {
@@ -5832,100 +5810,50 @@ fn packwiz_metafile_download_item(
     if !packwiz_metafile_applies_to_client(&metafile) {
         return Ok(None);
     }
-    if let Some(resolved) = packwiz_metafile_direct_download_item(metafile_item, &metafile)? {
+    if let Some(resolved) = packwiz_metafile_local_resolution(metafile_item, &metafile)? {
         return Ok(Some(resolved));
     }
-    if let Some(resolved) = packwiz_metafile_curseforge_download_item(metafile_item, &metafile)? {
-        return Ok(Some(resolved));
-    }
-
-    Err(anyhow!(
+    bail!(
         "packwiz metafile '{}' requires provider metadata resolution",
         metafile.filename
-    ))
+    )
 }
 
-fn packwiz_metafile_direct_download_item(
+fn packwiz_metafile_local_resolution(
     metafile_item: &DownloadItem,
     metafile: &PackwizMetafileToml,
 ) -> Result<Option<DownloadItem>> {
     let Some(download) = metafile.download.as_ref() else {
         return Ok(None);
     };
-    let Some(url) = download.url.as_ref() else {
-        return Ok(None);
-    };
-    let destination = packwiz_metafile_destination(metafile_item, &metafile.filename)?;
-    let (sha1, sha256, sha512, md5, murmur2) = packwiz_metafile_download_hashes(download)?;
-
-    Ok(Some(DownloadItem {
-        id: packwiz_metafile_resolved_id(metafile_item),
-        kind: metafile_item.kind.clone(),
-        url: url.clone(),
-        sha1,
-        sha256,
-        sha512,
-        md5,
-        murmur2,
-        size: None,
-        destination,
-    }))
-}
-
-fn packwiz_metafile_curseforge_download_item(
-    metafile_item: &DownloadItem,
-    metafile: &PackwizMetafileToml,
-) -> Result<Option<DownloadItem>> {
-    let Some(curseforge) = metafile
+    let url = if let Some(url) = &download.url {
+        url.clone()
+    } else if let Some(curseforge) = metafile
         .update
         .as_ref()
         .and_then(|update| update.curseforge.as_ref())
-    else {
+    {
+        curseforge_download_url(
+            curseforge.project_id,
+            curseforge.file_id,
+            &metafile.filename,
+        )?
+    } else {
         return Ok(None);
     };
-    let download = metafile
-        .download
-        .as_ref()
-        .ok_or_else(|| anyhow!("CurseForge packwiz metafile requires [download] hash metadata"))?;
-    let (sha1, sha256, sha512, md5, murmur2) = packwiz_metafile_download_hashes(download)?;
-    let url = curseforge_download_url(
-        curseforge.project_id,
-        curseforge.file_id,
-        &metafile.filename,
-    )?;
+    let hashes = packwiz_download_hashes(&download.hash_format, &download.hash)?;
     Ok(Some(DownloadItem {
         id: packwiz_metafile_resolved_id(metafile_item),
         kind: metafile_item.kind.clone(),
         url,
-        sha1,
-        sha256,
-        sha512,
-        md5,
-        murmur2,
+        sha1: hashes.sha1,
+        sha256: hashes.sha256,
+        sha512: hashes.sha512,
+        md5: hashes.md5,
+        murmur2: hashes.murmur2,
         size: None,
         destination: packwiz_metafile_destination(metafile_item, &metafile.filename)?,
     }))
-}
-
-fn packwiz_metafile_download_hashes(
-    download: &PackwizMetafileDownloadToml,
-) -> Result<(
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-)> {
-    match download.hash_format.as_str() {
-        "sha1" => Ok((Some(download.hash.clone()), None, None, None, None)),
-        "sha256" => Ok((None, Some(download.hash.clone()), None, None, None)),
-        "sha512" => Ok((None, None, Some(download.hash.clone()), None, None)),
-        "md5" => Ok((None, None, None, Some(download.hash.clone()), None)),
-        "murmur2" => Ok((None, None, None, None, Some(download.hash.clone()))),
-        format => Err(anyhow!(
-            "unsupported packwiz metafile hash-format '{format}'"
-        )),
-    }
 }
 
 pub async fn search_modrinth_modpacks(
@@ -13600,49 +13528,40 @@ fn parse_packwiz_index_toml(toml_text: &str) -> Result<PackwizIndexInfo> {
     Ok(PackwizIndexInfo { hash_format, files })
 }
 
-fn packwiz_download_hashes(
-    hash_format: &str,
-    hash: &str,
-) -> Result<(
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-)> {
-    let hash_format = hash_format.trim().to_ascii_lowercase();
-    let hash = hash.trim().to_ascii_lowercase();
-    if hash_format == "murmur2" {
-        return Ok((None, None, None, None, Some(validate_murmur2_hash(&hash)?)));
-    }
-    let expected_hash_len = match hash_format.as_str() {
-        "md5" => 32,
-        "sha1" => 40,
-        "sha256" => 64,
-        "sha512" => 128,
-        _ => return Err(anyhow!("unsupported packwiz hash-format '{hash_format}'")),
-    };
-    ensure!(
-        hash.len() == expected_hash_len
-            && hash.chars().all(|character| character.is_ascii_hexdigit()),
-        "packwiz {hash_format} hash must be a {expected_hash_len}-character hex value"
-    );
-    Ok(match hash_format.as_str() {
-        "md5" => (None, None, None, Some(hash), None),
-        "sha1" => (Some(hash), None, None, None, None),
-        "sha256" => (None, Some(hash), None, None, None),
-        "sha512" => (None, None, Some(hash), None, None),
-        _ => unreachable!("hash-format was validated above"),
-    })
+#[derive(Default)]
+struct PackwizHashes {
+    sha1: Option<String>,
+    sha256: Option<String>,
+    sha512: Option<String>,
+    md5: Option<String>,
+    murmur2: Option<String>,
 }
 
-fn validate_murmur2_hash(hash: &str) -> Result<String> {
-    let hash = hash.trim();
-    ensure!(!hash.is_empty(), "packwiz murmur2 hash is required");
-    hash.parse::<u32>().map_err(|error| {
-        anyhow!("packwiz murmur2 hash must be an unsigned 32-bit decimal value: {error}")
-    })?;
-    Ok(hash.to_owned())
+fn packwiz_download_hashes(hash_format: &str, hash: &str) -> Result<PackwizHashes> {
+    let hash_format = hash_format.trim().to_ascii_lowercase();
+    let hash = hash.trim().to_ascii_lowercase();
+    let mut hashes = PackwizHashes::default();
+    let (field, expected_len) = match hash_format.as_str() {
+        "md5" => (&mut hashes.md5, 32),
+        "sha1" => (&mut hashes.sha1, 40),
+        "sha256" => (&mut hashes.sha256, 64),
+        "sha512" => (&mut hashes.sha512, 128),
+        "murmur2" => {
+            ensure!(!hash.is_empty(), "packwiz murmur2 hash is required");
+            hash.parse::<u32>().map_err(|error| {
+                anyhow!("packwiz murmur2 hash must be an unsigned 32-bit decimal value: {error}")
+            })?;
+            hashes.murmur2 = Some(hash);
+            return Ok(hashes);
+        }
+        _ => bail!("unsupported packwiz hash-format '{hash_format}'"),
+    };
+    ensure!(
+        hash.len() == expected_len && hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "packwiz {hash_format} hash must be a {expected_len}-character hex value"
+    );
+    *field = Some(hash);
+    Ok(hashes)
 }
 
 fn parse_packwiz_metafile_toml(toml_text: &str) -> Result<PackwizMetafileToml> {
@@ -13677,40 +13596,9 @@ fn parse_packwiz_metafile_toml(toml_text: &str) -> Result<PackwizMetafileToml> {
             );
         }
         download.hash_format = download.hash_format.trim().to_ascii_lowercase();
-        ensure!(
-            matches!(
-                download.hash_format.as_str(),
-                "md5" | "murmur2" | "sha1" | "sha256" | "sha512"
-            ),
-            "unsupported packwiz metafile hash-format '{}'",
-            download.hash_format
-        );
         download.hash = download.hash.trim().to_ascii_lowercase();
-        ensure!(
-            !download.hash.is_empty(),
-            "packwiz metafile download hash is required"
-        );
-        if download.hash_format == "murmur2" {
-            download.hash = validate_murmur2_hash(&download.hash)?;
-        } else {
-            let expected_hash_len = match download.hash_format.as_str() {
-                "md5" => 32,
-                "sha1" => 40,
-                "sha256" => 64,
-                "sha512" => 128,
-                _ => unreachable!("hash-format was validated above"),
-            };
-            ensure!(
-                download.hash.len() == expected_hash_len
-                    && download
-                        .hash
-                        .chars()
-                        .all(|character| character.is_ascii_hexdigit()),
-                "packwiz metafile download hash must be a {}-character hex {} value",
-                expected_hash_len,
-                download.hash_format
-            );
-        }
+        packwiz_download_hashes(&download.hash_format, &download.hash)
+            .context("invalid packwiz metafile download")?;
     }
     if let Some(curseforge) = metafile
         .update
@@ -13801,24 +13689,24 @@ async fn fetch_packwiz_index(
         pack_info.index_hash_format.as_deref(),
         pack_info.index_hash.as_deref(),
     ) {
-        let (sha1, sha256, sha512, md5, murmur2) = packwiz_download_hashes(hash_format, hash)?;
+        let hashes = packwiz_download_hashes(hash_format, hash)?;
         let index_item = DownloadItem {
             id: "packwiz-index".to_owned(),
             kind: DownloadKind::PackFile,
             url: index_url,
-            sha1,
-            sha256,
-            sha512,
-            md5,
-            murmur2,
+            sha1: hashes.sha1,
+            sha256: hashes.sha256,
+            sha512: hashes.sha512,
+            md5: hashes.md5,
+            murmur2: hashes.murmur2,
             size: None,
             destination: "index.toml".to_owned(),
         };
         validate_download_bytes(&index_item, &body)?;
     }
-    let body = String::from_utf8(body.to_vec())
+    let body = std::str::from_utf8(&body)
         .map_err(|error| anyhow!("packwiz index response is not valid UTF-8: {error}"))?;
-    parse_packwiz_index_toml(&body)
+    parse_packwiz_index_toml(body)
 }
 
 pub async fn fetch_remote_modpack_catalog() -> Result<Vec<ModpackCatalogEntry>> {
@@ -21158,7 +21046,7 @@ hash = "1234567890"
         )
         .expect("murmur2 metafile should parse");
 
-        let item = packwiz_metafile_direct_download_item(&metafile_item, &metafile)
+        let item = packwiz_metafile_local_resolution(&metafile_item, &metafile)
             .expect("direct resolver should succeed")
             .expect("direct resolver should return item");
 
@@ -21202,11 +21090,9 @@ version = "abc_123-Version"
         )
         .expect("provider-only metafile should parse");
 
-        assert!(
-            packwiz_metafile_direct_download_item(&metafile_item, &metafile)
-                .expect("direct resolver should not fail")
-                .is_none()
-        );
+        assert!(packwiz_metafile_local_resolution(&metafile_item, &metafile)
+            .expect("direct resolver should not fail")
+            .is_none());
         assert_eq!(
             modrinth_version_api_url(
                 metafile
