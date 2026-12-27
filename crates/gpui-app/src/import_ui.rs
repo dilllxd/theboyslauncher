@@ -1,4 +1,8 @@
 use launcher_core::imports::{FullImportPlan, ImportFormat, ImportSource};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage {
@@ -17,8 +21,10 @@ pub type Plans = Vec<(String, Result<FullImportPlan, String>)>;
 pub struct State {
     pub stage: Stage,
     pub scanning: bool,
+    cancel_check: Arc<AtomicBool>,
     pub rows: Vec<Row>,
     pub plans: Plans,
+    pub summary: Summary,
     pub result: Option<Result<String, String>>,
     pub notice: Option<String>,
 }
@@ -27,8 +33,10 @@ impl State {
         Self {
             stage: Stage::Choose,
             scanning: true,
+            cancel_check: Arc::default(),
             rows: vec![],
             plans: vec![],
+            summary: Summary::default(),
             result: None,
             notice: None,
         }
@@ -84,11 +92,35 @@ impl State {
     pub fn all_checked(&self) -> bool {
         !self.rows.is_empty() && self.rows.iter().all(|r| r.checked)
     }
-    pub fn good_plans(&self) -> Vec<FullImportPlan> {
-        self.plans
-            .iter()
-            .filter_map(|(_, p)| p.as_ref().ok().cloned())
-            .collect()
+    pub fn start_check(&mut self) -> Arc<AtomicBool> {
+        self.stage = Stage::Checking;
+        self.result = None;
+        self.notice = None;
+        self.plans.clear();
+        self.summary = Summary::default();
+        self.cancel_check = Arc::default();
+        self.cancel_check.clone()
+    }
+    pub fn cancel_check(&self) {
+        self.cancel_check.store(true, Ordering::Relaxed);
+    }
+    pub fn cancelling(&self) -> bool {
+        self.cancel_check.load(Ordering::Relaxed)
+    }
+    pub fn finish_check(&mut self, plans: Plans, summary: Summary) {
+        if self.stage == Stage::Checking {
+            if self.cancelling() {
+                self.stage = Stage::Choose;
+                self.notice = Some("Check cancelled. Nothing was copied.".into());
+            } else {
+                self.summary = summary;
+                self.plans = plans;
+                self.stage = Stage::Preview;
+            }
+        }
+    }
+    pub fn take_plans(&mut self) -> Vec<FullImportPlan> {
+        self.plans.drain(..).filter_map(|(_, p)| p.ok()).collect()
     }
     pub fn can_import(&self) -> bool {
         self.stage == Stage::Preview && self.plans.iter().any(|(_, p)| p.is_ok())
@@ -97,6 +129,7 @@ impl State {
 
 #[derive(Default, Debug, PartialEq)]
 pub struct Summary {
+    pub packs: usize,
     pub files: u64,
     pub bytes: u64,
     pub warnings: Vec<String>,
@@ -119,24 +152,31 @@ pub fn category(relative: &str) -> &'static str {
         _ => "Other files",
     }
 }
-pub fn summarize(plans: &[FullImportPlan]) -> Summary {
+pub fn summarize(plans: &Plans) -> Summary {
     let mut s = Summary::default();
-    for plan in plans {
+    for plan in plans.iter().filter_map(|(_, p)| p.as_ref().ok()) {
+        s.packs += 1;
         for w in &plan.warnings {
             if !s.warnings.contains(w) {
                 s.warnings.push(w.clone());
             }
         }
-        for f in &plan.files {
-            s.files += 1;
-            s.bytes += f.bytes;
-            let name = category(&f.relative_path);
+        let mut add = |name, files, bytes| {
+            s.files += files;
+            s.bytes += bytes;
             match s.categories.iter_mut().find(|c| c.0 == name) {
                 Some(c) => {
-                    c.1 += 1;
-                    c.2 += f.bytes;
+                    c.1 += files;
+                    c.2 += bytes;
                 }
-                None => s.categories.push((name, 1, f.bytes)),
+                None => s.categories.push((name, files, bytes)),
+            }
+        };
+        if let Some(contents) = plan.archive_contents {
+            add("Unpacked archives", contents.files, contents.bytes);
+        } else {
+            for f in &plan.files {
+                add(category(&f.relative_path), 1, f.bytes);
             }
         }
     }
@@ -155,28 +195,6 @@ pub fn launcher_name(f: &ImportFormat) -> &'static str {
         ImportFormat::Technic => "Technic",
         ImportFormat::Official => "Minecraft Launcher",
     }
-}
-pub fn default_roots() -> Vec<std::path::PathBuf> {
-    let mut roots = vec![];
-    for var in [
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-    ] {
-        if let Some(v) = std::env::var_os(var) {
-            roots.push(std::path::PathBuf::from(v));
-        }
-    }
-    if let Some(h) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        roots.push(h.join(".local/share"));
-        roots.push(h.join(".var/app"));
-        roots.push(h.join("Library/Application Support"));
-    }
-    roots.dedup();
-    roots
 }
 pub fn bytes(n: u64) -> String {
     const U: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -202,7 +220,6 @@ pub fn files(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use launcher_core::imports::ImportFile;
     fn src(id: &str) -> ImportSource {
         serde_json::from_value(serde_json::json!({"id":id,"format":"prism","path":"/p","gameDir":"/p","name":"N","jvmArgs":[],"warnings":[]})).unwrap()
     }
@@ -212,6 +229,33 @@ mod tests {
         assert_eq!(category("mods\\a.jar"), "Mods");
         assert_eq!(category("options.txt"), "Game settings");
         assert_eq!(category("weird/x"), "Other files");
+    }
+    #[test]
+    fn archive_summary_counts_unpacked_entries_once() {
+        use launcher_core::imports::{ArchiveContents, ImportFile};
+        let plan = FullImportPlan {
+            source: src("archive"),
+            profile: crate::model::sample_profiles().remove(0),
+            destination_path: "untouched".into(),
+            files: vec![ImportFile {
+                source: "file.zip".into(),
+                relative_path: "__archive__".into(),
+                bytes: 100,
+                sha256: String::new(),
+            }],
+            total_bytes: 100,
+            archive_contents: Some(ArchiveContents {
+                files: 5,
+                bytes: 420,
+            }),
+            warnings: vec![],
+        };
+        let summary = summarize(&vec![
+            ("pack".into(), Ok(plan)),
+            ("bad".into(), Err("skip".into())),
+        ]);
+        assert_eq!((summary.packs, summary.files, summary.bytes), (1, 5, 420));
+        assert_eq!(summary.categories, [("Unpacked archives", 5, 420)]);
     }
     #[test]
     fn byte_text() {
@@ -233,27 +277,20 @@ mod tests {
         s.set_all(true);
         assert!(s.all_checked());
     }
-    #[allow(dead_code)]
-    fn _f(_: ImportFile) {}
-}
-
-/// First copy keeps the plain name. Later ones get " (2)", " (3)" so two same-named packs never share a folder.
-pub fn numbered_name(base: &str, n: u32) -> String {
-    if n <= 1 {
-        base.to_string()
-    } else {
-        format!("{base} ({n})")
-    }
-}
-
-#[cfg(test)]
-mod name_tests {
-    use super::numbered_name;
     #[test]
-    fn suffixes_are_unique_and_stable() {
-        assert_eq!(numbered_name("Pack", 1), "Pack");
-        assert_eq!(numbered_name("Pack", 2), "Pack (2)");
-        let all: std::collections::HashSet<_> = (1..6).map(|n| numbered_name("Pack", n)).collect();
-        assert_eq!(all.len(), 5);
+    fn cancelled_preview_discards_late_results_and_preserves_selection() {
+        let mut state = State::new();
+        state.add_custom(vec![src("a")]);
+        let old = state.start_check();
+        state.cancel_check();
+        state.finish_check(vec![("a".into(), Err("late".into()))], Summary::default());
+        assert_eq!(state.stage, Stage::Choose);
+        assert!(state.plans.is_empty());
+        assert_eq!(state.selected().len(), 1);
+        let new = state.start_check();
+        assert!(old.load(Ordering::Relaxed));
+        assert!(!new.load(Ordering::Relaxed));
+        state.finish_check(vec![], Summary::default());
+        assert_eq!(state.stage, Stage::Preview);
     }
 }

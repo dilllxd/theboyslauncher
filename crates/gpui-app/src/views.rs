@@ -36,7 +36,7 @@ fn unclipped_panel() -> Div {
     d.style().overflow.y = Some(Overflow::Visible);
     d
 }
-fn progress_bar(percent: u8) -> Div {
+pub(super) fn progress_bar(percent: u8, accent: u32) -> Div {
     let percent = percent.min(100);
     div()
         .w_full()
@@ -49,7 +49,7 @@ fn progress_bar(percent: u8) -> Div {
                 .h_full()
                 .w(relative(percent as f32 / 100.))
                 .rounded_full()
-                .bg(rgb(LIME)),
+                .bg(rgb(accent)),
         )
 }
 
@@ -145,8 +145,10 @@ impl Desktop {
                 })
             })
             .or_else(|| {
-                self.hits
-                    .iter()
+                let Load::Ready(hits) = &self.hits else {
+                    return None;
+                };
+                hits.iter()
                     .find(|h| h.slug == id || h.project_id == id)
                     .map(|h| h.title.clone())
             })?;
@@ -320,10 +322,7 @@ impl Desktop {
             .child(if running {
                 "Stop".to_owned()
             } else if installing {
-                format!(
-                    "Installing {}%",
-                    installation.and_then(|(_, p, _)| *p).unwrap_or(0)
-                )
+                model::install_label(installation.and_then(|(_, p, _)| *p))
             } else if unfinished {
                 "Installation incomplete".into()
             } else if signed_in {
@@ -364,16 +363,8 @@ impl Desktop {
                     .max_w(px(340.))
                     .child(label),
             );
-            if *active {
-                control = control.child(
-                    div().h(px(3.)).w_full().rounded_full().bg(rgb(EDGE)).child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(accent))
-                            .w(relative(percent.unwrap_or(12) as f32 / 100.)),
-                    ),
-                );
+            if let Some(percent) = percent.filter(|_| *active) {
+                control = control.child(progress_bar(percent, accent).h(px(3.)));
             }
         }
         if unfinished && !installing {
@@ -394,7 +385,29 @@ impl Desktop {
         }
         control.into_any_element()
     }
+    fn library_placeholder(&self, heading: &'static str, cx: &Context<Self>) -> Div {
+        let card = panel().p_8().flex().items_center().gap_4();
+        let card = if self.busy {
+            card.child(muted("Loading your packs…"))
+        } else {
+            card.child(muted("Couldn’t load your packs."))
+                .child(self.button(
+                    "library-retry",
+                    "Try again",
+                    Act::RetryLibrary,
+                    true,
+                    true,
+                    cx,
+                ))
+        };
+        div().child(self.page_heading(heading)).child(card)
+    }
+
     fn home_v2(&self, cx: &mut Context<Self>) -> Div {
+        if !self.library_loaded {
+            return self.library_placeholder("Home", cx);
+        }
+
         let played: Vec<_> = self
             .profiles
             .iter()
@@ -601,21 +614,7 @@ impl Desktop {
             return self.import_v2(cx);
         }
         if !self.library_loaded {
-            let card = panel().p_8().flex().items_center().gap_4();
-            let card = if self.busy {
-                card.child(muted("Loading your packs…"))
-            } else {
-                card.child(muted("Couldn’t load your packs."))
-                    .child(self.button(
-                        "library-retry",
-                        "Try again",
-                        Act::RetryLibrary,
-                        true,
-                        true,
-                        cx,
-                    ))
-            };
-            return div().child(self.page_heading("Library")).child(card);
+            return self.library_placeholder("Library", cx);
         }
         let query = self.library_search.read(cx).content.to_lowercase();
         let mut list = div().flex().flex_col().gap_1();
@@ -699,27 +698,13 @@ impl Desktop {
                                             .truncate()
                                             .child(line),
                                     );
-                                    if *active {
-                                        d.child(
-                                            div()
+                                    d.when_some(percent.filter(|_| *active), |row, value| {
+                                        row.child(
+                                            progress_bar(value, self.pack_accent(&p.id))
                                                 .mt_1()
-                                                .h(px(3.))
-                                                .w_full()
-                                                .rounded_full()
-                                                .bg(rgb(EDGE))
-                                                .child(
-                                                    div()
-                                                        .h_full()
-                                                        .rounded_full()
-                                                        .bg(rgb(self.pack_accent(&p.id)))
-                                                        .w(relative(
-                                                            percent.unwrap_or(0) as f32 / 100.,
-                                                        )),
-                                                ),
+                                                .h(px(3.)),
                                         )
-                                    } else {
-                                        d
-                                    }
+                                    })
                                 },
                             ),
                     ),
@@ -1335,7 +1320,11 @@ impl Desktop {
             return page
                 .child(div().mb_4().child(self.button(
                     "external-search",
-                    "Search this store",
+                    if matches!(self.hits, Load::Failed(_)) {
+                        "Try again"
+                    } else {
+                        "Search this store"
+                    },
                     Act::Search,
                     true,
                     !self.busy,
@@ -1377,7 +1366,9 @@ impl Desktop {
                 ))),
         );
         if filtered.is_empty() {
-            let message = if self.packs.is_empty() {
+            let message = if self.packs.is_empty() && self.catalog_loading {
+                "Checking the store for packs…"
+            } else if self.packs.is_empty() {
                 "No packs are available right now."
             } else {
                 "No packs match. Try a different name or category."
@@ -1832,10 +1823,17 @@ impl Desktop {
     }
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
-        if self.hits.is_empty() {
-            return page.child(muted("Search this store to find packs."));
-        }
-        for (i, h) in self.hits.iter().enumerate() {
+        let hits = match &self.hits {
+            Load::Loading => return page.child(muted("Searching this store…")),
+            Load::Failed(error) => return page.child(panel().p_6().child(muted(error.clone()))),
+            Load::Ready(hits) if hits.is_empty() => {
+                return page.child(muted(
+                    "No packs found. Try a different name or clear the search.",
+                ));
+            }
+            Load::Ready(hits) => hits,
+        };
+        for (i, h) in hits.iter().enumerate() {
             page = page.child(
                 panel()
                     .p_6()
@@ -1946,7 +1944,7 @@ impl Desktop {
                         .when_some(self.update_state.download_percent, |d, pct| d.child(
                             div().flex().flex_col().gap_2()
                                 .child(div().flex().justify_between().text_xs().child(div().child("Downloading update")).child(div().text_color(rgb(MUTED)).child(format!("{}%", pct.min(100)))))
-                                .child(progress_bar(pct))))
+                                .child(progress_bar(pct, LIME))))
                         .when(self.updater.is_some() || self.preview, |d| {
                             let label = if self.update_state.channel == launcher_update::Channel::Dev {
                                 "Get early updates (dev) · On"
@@ -2087,7 +2085,7 @@ impl Desktop {
                                     .child(div().child("Downloading update"))
                                     .child(div().child(format!("{}%", pct.min(100)))),
                             )
-                            .child(progress_bar(pct)),
+                            .child(progress_bar(pct, LIME)),
                     )
                 },
             )
@@ -2120,6 +2118,8 @@ impl Desktop {
             "Hide log"
         } else if running {
             "Game running. View log"
+        } else if self.console.crash_hint.is_some() {
+            "Game crashed. View help"
         } else if !self.console.lines.is_empty() {
             "View last log"
         } else {

@@ -91,7 +91,9 @@ enum Act {
     OpenImport,
     ImportToggle(usize),
     ImportAll(bool),
-    ImportPick,
+    ImportPickFolder,
+    ImportPickArchive,
+    ImportCancelCheck,
     ImportCheck,
     ImportRun,
     ImportBack,
@@ -161,7 +163,7 @@ struct Desktop {
     library_loaded: bool,
     page: Page,
     profiles: Vec<ProfileSummary>,
-    hits: Vec<DiscoverModpackSearchResult>,
+    hits: Load<Vec<DiscoverModpackSearchResult>>,
     discovery_origins: std::collections::HashMap<String, (String, String)>,
     settings: LauncherSettings,
     account: Option<String>,
@@ -206,6 +208,8 @@ struct Desktop {
     hovered_play: Option<String>,
     stop_target: Option<(String, Vec<String>)>,
     running_ids: Vec<String>,
+    game_wake: Option<Task<()>>,
+    status_process: Option<uuid::Uuid>,
     console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
@@ -308,15 +312,6 @@ impl Desktop {
                 }
             });
         }
-        if !preview {
-            let tick = tx.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                if tick.send(Message::GameTick).is_err() {
-                    break;
-                }
-            });
-        }
         let mut console = console::State::new();
         if preview {
             if let Some(w) = args.iter().find(|a| a.starts_with("--preview-console")) {
@@ -338,7 +333,7 @@ impl Desktop {
             library_loaded: preview,
             page,
             profiles: vec![],
-            hits: vec![],
+            hits: Load::Ready(Vec::new()),
             discovery_origins: Default::default(),
             settings,
             account: None,
@@ -410,6 +405,8 @@ impl Desktop {
             hovered_play: None,
             stop_target: None,
             running_ids: vec![],
+            game_wake: None,
+            status_process: None,
             console,
             burst_play: None,
             effect_nonce: 0,
@@ -493,14 +490,14 @@ impl Desktop {
                 app.preparations
                     .insert("error-pack".into(), ("Failed".into(), Some(10), false));
             }
-            app.hits = model::sample_hits();
+            let hits = model::sample_hits();
             if requested == "discover-modrinth" {
                 app.page = Page::Discover;
                 app.preferences.modrinth = true;
                 app.provider = 1;
                 // Exact-identity fixture. First two results are uninstalled; the third
                 // is installed under a different local name to prove title independence.
-                if let (Some(hit), Some(template)) = (app.hits.get(2), app.profiles.first()) {
+                if let (Some(hit), Some(template)) = (hits.get(2), app.profiles.first()) {
                     let mut profile = template.clone();
                     profile.id = "preview-external-installed".into();
                     profile.name = "Renamed external pack".into();
@@ -511,6 +508,7 @@ impl Desktop {
                     app.profiles.push(profile);
                 }
             }
+            app.hits = Load::Ready(hits);
             app.status = "Preview only. Sample worlds are not installed.".into();
         }
         // Start the local read on the worker while GPUI creates the window.
@@ -544,6 +542,48 @@ impl Desktop {
         }
         app
     }
+    fn schedule_game_poll(&mut self, cx: &mut Context<Self>) {
+        self.game_wake = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |app, cx| app.poll_games(false, cx));
+        }));
+    }
+
+    // A registry snapshot clones retained logs, including logs from previous runs.
+    // Poll only while a game is active, with a final read for buffered output.
+    fn poll_games(&mut self, launched: bool, cx: &mut Context<Self>) {
+        let Ok(processes) = self.service.processes.list() else {
+            // A transient error reading process status must not strand the Stop button.
+            self.schedule_game_poll(cx);
+            return;
+        };
+        let old_hint = self.console.crash_hint;
+        let changed = self.console_sync(&processes);
+        let ids = store_update::running_profiles(&processes);
+        if launched || !ids.is_empty() || !self.running_ids.is_empty() {
+            self.schedule_game_poll(cx);
+        }
+        let mut redraw = launched
+            || ids != self.running_ids
+            || old_hint != self.console.crash_hint
+            || (changed && self.console.open);
+        self.running_ids = ids;
+        if let Some((status, error)) = self
+            .status_process
+            .and_then(|id| console::exit_status(&processes, id, &self.status))
+        {
+            self.status_process = None;
+            self.status = status.into();
+            self.error = error;
+            redraw = true;
+        }
+        if redraw {
+            cx.notify();
+        }
+    }
+
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
             Message::ModsChanged(id) => {
@@ -561,31 +601,18 @@ impl Desktop {
                 }
             }
             Message::LogShared(result) => self.console_shared(result, cx),
-            Message::GameTick => {
-                // The registry snapshot includes game logs. Share one copy per tick,
-                // regardless of the number of packs installed.
-                let Ok(processes) = self.service.processes.list() else {
-                    return;
-                };
-                let changed = self.console_sync(&processes);
-                let ids = store_update::running_profiles(&processes);
-                if ids == self.running_ids {
-                    if changed && self.console.open {
-                        cx.notify();
-                    }
-                    return;
-                }
-                let running_status_finished = self.profiles.iter().any(|p| {
-                    self.running_ids.contains(&p.id)
-                        && !ids.contains(&p.id)
-                        && (self.status == format!("{} is running", p.name)
-                            || self.status == "Stopping Minecraft…")
-                });
-                self.running_ids = ids;
-                if running_status_finished {
-                    self.status = "Minecraft closed.".into();
-                    self.error = false;
-                }
+            Message::GameStarted(id, process_id) => {
+                self.status_process = Some(process_id);
+                // A pack can fail before the first poll, so select it immediately.
+                let name = self
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                self.console.pack = Some((id, name));
+                self.poll_games(true, cx);
+                return;
             }
             Message::UpdateTick => {
                 let Some(u) = &self.updater else { return };
@@ -654,7 +681,7 @@ impl Desktop {
             Message::AccountHeads(heads) => self.switcher.apply_heads(heads),
             Message::Accounts(accounts) => self.switcher.accounts = accounts,
             Message::Search(hits) => {
-                self.hits = hits;
+                self.hits = Load::Ready(hits);
                 self.selected = 0;
             }
             Message::PendingPreparations(ids) => {
@@ -759,14 +786,19 @@ impl Desktop {
                     s.set_found(found);
                 }
             }
-            Message::ImportPlans(plans) => {
+            Message::ImportPlans(plans, summary) => {
                 if let Some(s) = self.import.as_mut() {
-                    s.plans = plans;
-                    s.stage = import_ui::Stage::Preview;
+                    s.finish_check(plans, summary);
                 }
             }
             Message::AuthUrl(url) => self.auth_url = Some(url),
             Message::Done(result) => {
+                // Commands are single-flight. A successful search sends its results before Done.
+                if matches!(self.hits, Load::Loading) {
+                    if let Err(error) = &result {
+                        self.hits = Load::Failed(model::clean(error));
+                    }
+                }
                 if let Some(s) = self.import.as_mut() {
                     match s.stage {
                         import_ui::Stage::Running => {
@@ -785,6 +817,11 @@ impl Desktop {
                 self.auth_url = None;
                 self.error = result.is_err();
                 self.status = model::clean(&result.unwrap_or_else(|e| e));
+                // The game may have exited while the launch worker refreshed the library.
+                // Its last scheduled poll could already have run before this message.
+                if self.status_process.is_some() && !self.error {
+                    self.poll_games(false, cx);
+                }
                 if let Some(fingerprint) = self.editor_saving.take() {
                     if self.error {
                         self.editor_save_error = Some(self.status.clone());
@@ -861,9 +898,13 @@ impl Desktop {
             self.status = "Please wait for the current task to finish.".into();
         } else {
             self.busy = true;
+            self.status_process = None;
             self.error = false;
             self.progress = None;
-            self.status = "Working...".into();
+            if matches!(command, Command::Search(..)) {
+                self.hits = Load::Loading;
+            }
+            self.status = "Working…".into();
             let service = self.service.clone();
             let result_tx = self.result_tx.clone();
             self.task = Some(self.runtime.spawn(async move {
@@ -1070,7 +1111,7 @@ impl Desktop {
             Act::Select(i) => self.selected = i,
             Act::Provider(i) => {
                 self.provider = i;
-                self.hits.clear();
+                self.hits = Load::Ready(Vec::new());
                 self.selected = 0;
                 self.detail = None;
                 if i > 0 {
@@ -1160,7 +1201,10 @@ impl Desktop {
                             && store_update::owns_running_process(&process, &profile_id)
                         {
                             self.status = match self.service.processes.stop(process.id) {
-                                Ok(_) => "Stopping Minecraft…".into(),
+                                Ok(_) => {
+                                    self.status_process = Some(process.id);
+                                    "Stopping Minecraft…".into()
+                                }
                                 Err(_) => "Could not stop the game.".into(),
                             };
                         }
@@ -1196,29 +1240,42 @@ impl Desktop {
                     s.set_all(on);
                 }
             }
-            Act::ImportPick => self.pick_import_folder(cx),
+            Act::ImportPickFolder => self.pick_import(false, cx),
+            Act::ImportPickArchive => self.pick_import(true, cx),
+            Act::ImportCancelCheck => {
+                if let Some(s) = self
+                    .import
+                    .as_ref()
+                    .filter(|s| s.stage == import_ui::Stage::Checking)
+                {
+                    s.cancel_check();
+                }
+            }
             Act::ImportCheck => {
-                if let Some(s) = self.import.as_mut() {
+                if let Some(s) = self.import.as_mut().filter(|_| !self.busy) {
                     let list: Vec<_> = s.selected().into_iter().map(|r| r.src.clone()).collect();
                     if !list.is_empty() && s.stage == import_ui::Stage::Choose {
-                        s.stage = import_ui::Stage::Checking;
-                        s.result = None;
+                        let cancel = s.start_check();
                         if self.preview {
                             self.import_fixture("library-import-preview");
                         } else {
-                            self.dispatch(Command::ImportCheck(list), cx);
+                            self.dispatch(Command::ImportCheck(list, cancel), cx);
                         }
                     }
                 }
             }
             Act::ImportRun => {
-                if let Some(s) = self.import.as_mut().filter(|s| s.can_import()) {
-                    let plans = s.good_plans();
+                if let Some(s) = self
+                    .import
+                    .as_mut()
+                    .filter(|s| !self.busy && s.can_import())
+                {
                     s.stage = import_ui::Stage::Running;
                     if self.preview {
                         self.status = "Preview only. No files changed.".into();
                         s.stage = import_ui::Stage::Preview;
                     } else {
+                        let plans = s.take_plans();
                         self.dispatch(Command::ImportRun(plans), cx);
                     }
                 }
@@ -1612,7 +1669,7 @@ impl Desktop {
         self.advanced = false;
         self.danger = false;
     }
-    fn pick_import_folder(&mut self, cx: &mut Context<Self>) {
+    fn pick_import(&mut self, archive: bool, cx: &mut Context<Self>) {
         if self.preview
             || self.busy
             || self
@@ -1623,10 +1680,17 @@ impl Desktop {
             return;
         }
         let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
+            files: archive,
+            directories: !archive,
             multiple: false,
-            prompt: Some("Choose a Minecraft folder to import".into()),
+            prompt: Some(
+                if archive {
+                    "Choose a .mrpack or .zip file"
+                } else {
+                    "Choose a Minecraft folder to import"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picker.await {
@@ -1636,31 +1700,43 @@ impl Desktop {
                 let found = cx
                     .background_executor()
                     .spawn(async move {
+                        if archive
+                            && !path
+                                .extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_some_and(|ext| {
+                                    ext.eq_ignore_ascii_case("mrpack")
+                                        || ext.eq_ignore_ascii_case("zip")
+                                })
+                        {
+                            return Err("Choose a .mrpack or .zip file.".to_string());
+                        }
                         launcher_core::imports::inspect_source(&path).map_err(|e| format!("{e:#}"))
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| {
+                    let Some(s) = app
+                        .import
+                        .as_mut()
+                        .filter(|s| s.stage == import_ui::Stage::Choose)
+                    else {
+                        return;
+                    };
                     match found {
                         Ok(list) => {
-                            let n = app.import.as_mut().map(|s| s.add_custom(list)).unwrap_or(0);
-                            if let Some(s) = app.import.as_mut() {
-                                s.notice = Some(if n == 0 {
-                                    "Those packs are already in the list.".into()
-                                } else {
-                                    format!(
-                                        "Added {n} pack{} from that folder.",
-                                        if n == 1 { "" } else { "s" }
-                                    )
-                                });
-                            }
+                            let n = s.add_custom(list);
+                            s.notice = Some(if n == 0 {
+                                "Those packs are already in the list.".into()
+                            } else {
+                                format!("Added {n} pack{}.", if n == 1 { "" } else { "s" })
+                            });
                         }
                         Err(e) => {
-                            if let Some(s) = app.import.as_mut() {
-                                s.notice = Some(format!(
-                                    "We could not read that folder. {}",
-                                    model::clean(&e)
-                                ));
-                            }
+                            s.notice = Some(format!(
+                                "We could not read that {}. {}",
+                                if archive { "file" } else { "folder" },
+                                model::clean(&e)
+                            ));
                         }
                     }
                     cx.notify();

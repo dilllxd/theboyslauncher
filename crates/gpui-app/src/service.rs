@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::net::TcpListener;
 mod callback;
+pub(crate) mod space;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct PreparationRecipe {
@@ -28,6 +29,36 @@ struct PreparationRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discovery_origin: Option<(String, String)>,
     pending: bool,
+    // The profile and recipe are separate atomic writes. A retry must still
+    // prepare the intended versions if the app stopped between those writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store_target: Option<StoreTarget>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoreTarget {
+    game_version: String,
+    loader: ModLoader,
+    pack_version: Option<String>,
+}
+
+impl StoreTarget {
+    fn from_profile(profile: &ProfileSummary) -> Self {
+        Self {
+            game_version: profile.game_version.clone(),
+            loader: profile.loader.clone(),
+            pack_version: profile.installed_pack_version.clone(),
+        }
+    }
+
+    fn apply(&self, mut profile: ProfileSummary) -> ProfileSummary {
+        profile.game_version.clone_from(&self.game_version);
+        profile.loader.clone_from(&self.loader);
+        profile
+            .installed_pack_version
+            .clone_from(&self.pack_version);
+        profile
+    }
 }
 
 #[derive(Default)]
@@ -124,7 +155,7 @@ pub enum Command {
     AccountSwitch(String),
     AccountRemove(String),
     ImportScan,
-    ImportCheck(Vec<launcher_core::imports::ImportSource>),
+    ImportCheck(Vec<launcher_core::imports::ImportSource>, Arc<AtomicBool>),
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
@@ -134,9 +165,9 @@ pub enum Message {
     ModsChanged(String),
     Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     ImportFound(Vec<launcher_core::imports::ImportSource>),
-    ImportPlans(crate::import_ui::Plans),
+    ImportPlans(crate::import_ui::Plans, crate::import_ui::Summary),
     UpdateTick,
-    GameTick,
+    GameStarted(String, uuid::Uuid),
     LogShared(Result<String, String>),
     PreparationStarted(String),
     Preparation(String, String, Option<u8>, bool),
@@ -436,7 +467,7 @@ impl Service {
                 Ok("Pack artwork saved".into())
             }
             Command::ImportScan => {
-                let roots = crate::import_ui::default_roots();
+                let roots = core::imports::default_source_roots();
                 let found = tokio::task::spawn_blocking(move || {
                     launcher_core::imports::scan_sources_in_roots(roots)
                 })
@@ -444,51 +475,53 @@ impl Service {
                 self.send(Message::ImportFound(found))?;
                 Ok("Looked for other launchers".into())
             }
-            Command::ImportCheck(list) => {
+            Command::ImportCheck(list, cancel) => {
+                let stopping = self.stopping.clone();
+                let token = cancel.clone();
                 let dirs = core::prepare_launcher_directories()?;
-                let plans = tokio::task::spawn_blocking(move || {
-                    let mut used_ids: std::collections::HashSet<String> = core::load_profiles()
-                        .map(|p| p.into_iter().map(|p| p.id).collect())
-                        .unwrap_or_default();
-                    let mut used_dirs: std::collections::HashSet<String> = Default::default();
+                let (plans, summary) = tokio::task::spawn_blocking(move || {
+                    let mut reserved = std::collections::BTreeSet::new();
                     let mut out = Vec::new();
+                    let cancelled =
+                        || token.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed);
                     for source in list {
-                        let base = source.name.clone();
-                        let mut n = 1u32;
-                        let r = loop {
-                            let name = crate::import_ui::numbered_name(&base, n);
-                            let r = launcher_core::imports::plan_import(
-                                launcher_core::imports::FullImportRequest {
-                                    source: source.clone(),
-                                    name: name.clone(),
-                                    mode: launcher_core::imports::ImportMode::Copy,
-                                },
-                                &dirs,
-                            )
-                            .map_err(|e| format!("{e:#}"));
-                            match &r {
-                                Ok(p)
-                                    if (used_ids.contains(&p.profile.id)
-                                        || used_dirs.contains(&p.destination_path))
-                                        && n < 50 =>
-                                {
-                                    n += 1
-                                }
-                                Ok(p) => {
-                                    used_ids.insert(p.profile.id.clone());
-                                    used_dirs.insert(p.destination_path.clone());
-                                    break (name, r);
-                                }
-                                Err(_) => break (name, r),
-                            }
-                        };
-                        out.push(r);
+                        if cancelled() {
+                            break;
+                        }
+                        let name = source.name.clone();
+                        let plan = core::imports::plan_import_in_batch(
+                            core::imports::FullImportRequest {
+                                source,
+                                name: name.clone(),
+                                mode: core::imports::ImportMode::Copy,
+                            },
+                            &dirs,
+                            &reserved,
+                            || {
+                                ensure!(!cancelled(), "Check cancelled");
+                                Ok(())
+                            },
+                        )
+                        .map_err(|e| operation_error(&e));
+                        if let Ok(p) = &plan {
+                            reserved.insert(p.profile.id.clone());
+                        }
+                        out.push((name, plan));
                     }
-                    out
+                    if cancelled() {
+                        out.clear();
+                    }
+                    let summary = crate::import_ui::summarize(&out);
+                    (out, summary)
                 })
                 .await?;
-                self.send(Message::ImportPlans(plans))?;
-                Ok("Checked. Nothing was copied yet".into())
+                self.send(Message::ImportPlans(plans, summary))?;
+                Ok(if cancel.load(Ordering::Relaxed) {
+                    "Check cancelled. Nothing was copied."
+                } else {
+                    "Checked. Nothing was copied yet."
+                }
+                .into())
             }
             Command::ImportRun(plans) => {
                 let n = plans.len();
@@ -689,6 +722,7 @@ impl Service {
     }
     async fn import_one(&self, plan: &core::imports::FullImportPlan) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
+        space::importing(plan)?;
         self.phase(0, 20, "Copying pack files");
         let mut reported: Option<(String, u8, std::time::Instant)> = None;
         let report = core::imports::execute_import_with_progress(plan, &dirs, |step, percent| {
@@ -725,6 +759,7 @@ impl Service {
                 loader: plan.source.loader_version.clone(),
                 files: None,
                 store: None,
+                store_target: None,
                 discovery_origin: None,
                 pending: true,
             },
@@ -754,6 +789,7 @@ impl Service {
             }
         );
         let mut reservation = None;
+        let target = StoreTarget::from_profile(&resolved.profile);
         if let Some(old) = existing {
             if let Some(message) =
                 crate::store_update::apply_blocked(&self.processes.list()?, &old.id, &old.name)
@@ -763,13 +799,7 @@ impl Service {
             }
             self.ensure_stopped(&old.id)?;
             // Keep personal options while updating source-controlled metadata.
-            let game_version = resolved.profile.game_version.clone();
-            let loader = resolved.profile.loader.clone();
-            let version = resolved.profile.installed_pack_version.clone();
-            resolved.profile = old;
-            resolved.profile.game_version = game_version;
-            resolved.profile.loader = loader;
-            resolved.profile.installed_pack_version = version;
+            resolved.profile = target.apply(old);
             let saved = crate::ram::load(&pack.entry.id);
             resolved.policy.manual_mb = saved.manual_mb;
         } else {
@@ -788,6 +818,7 @@ impl Service {
                 loader: resolved.loader_version,
                 files: Some(resolved.files),
                 store: Some((pack, resolved.policy, resolved.mods)),
+                store_target: Some(target),
                 discovery_origin: None,
                 pending: true,
             },
@@ -933,10 +964,17 @@ impl Service {
     }
     async fn prepare_recipe(&self, p: &ProfileSummary) -> Result<()> {
         let mut recipe = self.mark_pending(&p.id)?;
+        let recovered;
+        let p = if let Some(target) = recipe.store_target.take() {
+            recovered = target.apply(p.clone());
+            &recovered
+        } else {
+            p
+        };
         self.phase(20, 40, "Preparing pack files");
         if recipe.store.is_none() {
             if let Some(files) = &recipe.files {
-                self.downloads(files).await?;
+                self.downloads(files, "Pack").await?;
             }
         }
         self.prepare_inner(p, recipe.loader.as_deref()).await?;
@@ -949,6 +987,7 @@ impl Service {
             self.phase(90, 99, "Updating pack files");
             let kept = crate::packwiz::apply(
                 &root,
+                &Self::recipe_root()?,
                 recipe
                     .files
                     .as_ref()
@@ -1123,19 +1162,31 @@ impl Service {
         );
         Ok(())
     }
-    async fn downloads(&self, plan: &DownloadPlan) -> Result<()> {
-        let log = core::LauncherEventLog::new();
+    async fn downloads(&self, plan: &DownloadPlan, subject: &str) -> Result<()> {
+        space::downloads(&plan.items)?;
+        let mut last_update: Option<std::time::Instant> = None;
         core::execute_download_plan_with_event_callback(plan, |event| {
             ensure!(
                 !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
                 "Launcher is closing"
             );
-            let percent = event.progress_percent;
-            // Core normalizes raw artifact events into player-facing categories.
-            let rows = log.record_event(event)?;
-            if let Some(row) = rows.last() {
-                self.note(row.message.clone(), percent);
-            }
+            // Thousands of cached files can be verified in less than one frame.
+            // Always check cancellation and deliver transitions, but skip redundant redraws.
+            let message = match event.kind {
+                LauncherEventKind::Queued | LauncherEventKind::Planning => return Ok(()),
+                LauncherEventKind::Downloading => {
+                    if last_update.is_some_and(|at| at.elapsed() < Duration::from_millis(125)) {
+                        return Ok(());
+                    }
+                    last_update = Some(std::time::Instant::now());
+                    // Live core progress contains counts and a category, never a file URL.
+                    format!("{subject} · {}", event.message)
+                }
+                LauncherEventKind::Verifying => format!("Checking {subject} files"),
+                LauncherEventKind::Completed => format!("{subject} files are ready"),
+                LauncherEventKind::Failed => format!("Couldn’t prepare {subject} files"),
+            };
+            self.note(message, event.progress_percent);
             Ok(())
         })
         .await?;
@@ -1164,7 +1215,7 @@ impl Service {
             .with_context(||format!("Install Java {required} and retry, or open Edit pack → Advanced → Java location."))?;
         let request = core::java_runtime_request_from_manifest_entry(&entry);
         let plan = core::build_managed_java_runtime_download_plan(request, dirs)?;
-        self.downloads(&plan).await?;
+        self.downloads(&plan, "Java").await?;
         core::execute_managed_java_runtime_install(&plan)?;
         ensure!(
             ready(),
@@ -1185,7 +1236,7 @@ impl Service {
         self.java(p, &dirs).await?;
         self.phase(55, 75, "Preparing Minecraft");
         let vanilla = core::build_vanilla_download_plan(Some(&p.game_version), &dirs).await?;
-        self.downloads(&vanilla).await?;
+        self.downloads(&vanilla, "Minecraft").await?;
         core::extract_native_libraries_from_download_plan(&vanilla)?;
         if p.loader != ModLoader::Vanilla {
             self.phase(75, 82, "Preparing mod loader");
@@ -1194,13 +1245,13 @@ impl Service {
                 loader_version,
                 &dirs,
             )?;
-            self.downloads(&loader).await?;
+            self.downloads(&loader, "Mod loader").await?;
             core::extract_modloader_installer_metadata_for_profile(p, &loader, &dirs)?;
             if let Some(deps) =
                 core::build_modloader_dependency_download_plan_for_profile(p, &dirs)?
             {
                 self.phase(82, 87, "Downloading mod loader files");
-                self.downloads(&deps).await?;
+                self.downloads(&deps, "Mod loader").await?;
             }
             self.phase(87, 90, "Finishing mod loader setup");
             core::execute_modloader_installer_processors_for_profile_with_event_callback(
@@ -1284,6 +1335,7 @@ impl Service {
             let _ = self.processes.stop(child.id);
             bail!("Launcher is closing");
         }
+        self.send(Message::GameStarted(p.id.clone(), child.id))?;
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let running = self
             .processes
@@ -1292,7 +1344,7 @@ impl Service {
             .any(|x| x.id == child.id && x.state == ManagedProcessState::Running);
         ensure!(
             running,
-            "Minecraft closed during startup. Check Java and pack settings."
+            "Minecraft closed during startup. Open the game log for details."
         );
         core::mark_profile_launched(&p.id)?;
         Ok(())
@@ -1347,7 +1399,7 @@ impl Service {
         };
         let _archive_guard = PendingArchive(archive.clone());
         self.phase(0, 10, "Downloading pack archive");
-        self.downloads(&download).await?;
+        self.downloads(&download, "Pack archive").await?;
         self.install_archive(
             &archive,
             &hit.title,
@@ -1370,6 +1422,7 @@ impl Service {
             let plan =
                 core::build_modrinth_modpack_archive_install_plan(archive, Some(title), &dirs)?;
             reservation = self.reserve_profile(&plan.profile, &dirs)?;
+            space::downloads(&plan.file_download_plan.items)?;
             core::extract_modrinth_modpack_archive(archive, &plan, &dirs)?;
             (plan.profile, plan.loader_version, plan.file_download_plan)
         } else {
@@ -1378,6 +1431,7 @@ impl Service {
             reservation = self.reserve_profile(&plan.profile, &dirs)?;
             let files =
                 core::resolve_curseforge_modpack_mod_download_plan(archive, &plan, &dirs).await?;
+            space::downloads(&files.items)?;
             core::extract_curseforge_modpack_archive(archive, &plan, &dirs)?;
             (plan.profile, plan.loader_version, files)
         };
@@ -1391,6 +1445,7 @@ impl Service {
                 loader,
                 files: Some(files),
                 store: None,
+                store_target: None,
                 discovery_origin,
                 pending: true,
             },
@@ -1671,6 +1726,7 @@ mod tests {
 
     fn origin_recipe(origin: Option<(&str, &str)>) -> PreparationRecipe {
         PreparationRecipe {
+            store_target: None,
             loader: None,
             files: None,
             store: None,

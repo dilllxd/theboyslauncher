@@ -16,6 +16,7 @@ launcher-core = { path = "../launcher-core" }
 shared = { path = "../shared" }
 tbl-log-redact = { path = "../tbl-log-redact" }
 flate2 = "1"
+fs2 = "0.4"
 anyhow.workspace = true
 tokio.workspace = true
 uuid.workspace = true

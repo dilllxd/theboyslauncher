@@ -444,8 +444,18 @@ async fn prism_archive_execute_preserves_game_data() {
         ],
     );
     let s = inspect_source(&p).unwrap().remove(0);
+    assert_eq!(s.id, inspect_source(&p).unwrap()[0].id);
     let d = dirs(t.path());
     let plan = plan(s, &d);
+    let contents = plan.archive_contents.unwrap();
+    assert_eq!(contents.files, 5);
+    assert_eq!(
+        contents.bytes,
+        ("[General]\nname=Export".len()
+            + r#"{"components":[{"uid":"net.minecraft","version":"1.20.1"}]}"#.len()
+            + "importantworldsecret".len()) as u64
+    );
+    assert_eq!(plan.total_bytes, fs::metadata(&p).unwrap().len());
     let mut events = Vec::new();
     let r = execute_import_with_progress(&plan, &d, |step, percent| {
         events.push((step.to_owned(), percent));
@@ -880,9 +890,9 @@ fn copy_verified_accepts_aliased_root_but_rejects_real_escapes() {
     let alias = t.path().join("source-alias");
     symlink(&root, &alias).unwrap();
     let mut files = vec![];
-    collect_files(&root, &root, &mut files, &mut vec![], &mut || Ok(())).unwrap();
+    collect_files(&root, &root, false, &mut files, &mut vec![], &mut || Ok(())).unwrap();
     let stage = t.path().join("stage");
-    copy_verified(&files[0], &alias, &stage, &mut |_| Ok(())).unwrap();
+    copy_verified(&files[0], &alias, false, &stage, &mut |_| Ok(())).unwrap();
     assert_eq!(fs::read(stage.join("options.txt")).unwrap(), b"safe");
 
     let outside = t.path().join("outside");
@@ -892,9 +902,9 @@ fn copy_verified_accepts_aliased_root_but_rejects_real_escapes() {
         source: display_path(&alias.join("escape/options.txt")),
         relative_path: "escaped.txt".into(),
         bytes: 7,
-        sha256: hash_file(&outside.join("options.txt")).unwrap(),
+        sha256: hash_file_checked(&outside.join("options.txt"), &mut || Ok(())).unwrap(),
     };
-    let error = copy_verified(&escaped, &alias, &stage, &mut |_| Ok(())).unwrap_err();
+    let error = copy_verified(&escaped, &alias, false, &stage, &mut |_| Ok(())).unwrap_err();
     assert!(error.to_string().contains("source file escapes instance"));
     assert!(!stage.join("escaped.txt").exists());
 
@@ -904,7 +914,112 @@ fn copy_verified_accepts_aliased_root_but_rejects_real_escapes() {
         relative_path: "linked.txt".into(),
         ..escaped
     };
-    let error = copy_verified(&linked, &alias, &stage, &mut |_| Ok(())).unwrap_err();
+    let error = copy_verified(&linked, &alias, false, &stage, &mut |_| Ok(())).unwrap_err();
     assert!(error.to_string().contains("source became a symbolic link"));
     assert!(!stage.join("linked.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn modrinth_store_objects_are_verified_copied_and_confined() {
+    use std::os::unix::fs::symlink;
+
+    let t = tempfile::tempdir().unwrap();
+    let app = t.path().canonicalize().unwrap();
+    let root = app.join("profiles/Winter");
+    write(
+        &root,
+        "profile.json",
+        r#"{"metadata":{"game_version":"1.20.1","loader":"vanilla"}}"#,
+    );
+    let hash = format!("{:x}", sha2::Sha512::digest(b"mod"));
+    let object = format!("store/content/objects/{}/{hash}", &hash[..2]);
+    write(&app, &object, "mod");
+    let target = app.join(&object);
+    let link = root.join("mods/one.jar.disabled");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    symlink(Path::new("../../..").join(&object), &link).unwrap();
+    let request = FullImportRequest {
+        name: "Winter".into(),
+        source: inspect_source(&root).unwrap().remove(0),
+        mode: ImportMode::Copy,
+    };
+    let d = dirs(&app);
+    let preview = plan_import(request.clone(), &d).unwrap();
+    assert_eq!(preview.files.len(), 1);
+    let stage = app.join("stage");
+    let file = &preview.files[0];
+    copy_verified(file, &root, true, &stage, &mut |_| Ok(())).unwrap();
+    let copied = stage.join("mods/one.jar.disabled");
+    assert!(fs::symlink_metadata(&copied).unwrap().is_file());
+    assert_eq!(fs::read(&copied).unwrap(), b"mod");
+    fs::write(copied, "modified").unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"mod");
+
+    fs::write(&target, "changed").unwrap();
+    assert!(plan_import(request.clone(), &d)
+        .unwrap_err()
+        .to_string()
+        .contains("shared Modrinth"));
+    fs::remove_file(&target).unwrap();
+    write(&app, "unrelated", "mod");
+    symlink(app.join("unrelated"), &target).unwrap();
+    assert!(plan_import(request.clone(), &d).is_err());
+    assert!(copy_verified(file, &root, true, &app.join("retry"), &mut |_| Ok(())).is_err());
+    assert!(!app.join("retry").exists());
+
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, "mod").unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&target, &link).unwrap();
+    assert!(plan_import(request.clone(), &d).is_ok());
+    let mut other = request;
+    other.source.format = ImportFormat::Prism;
+    assert!(plan_import(other, &d).is_err());
+}
+
+#[test]
+fn preview_cancels_while_hashing_without_creating_destination() {
+    let t = tempfile::tempdir().unwrap();
+    let source = prism(&t.path().join("source"));
+    write(
+        Path::new(&source.game_dir),
+        "large.dat",
+        vec![0u8; 1024 * 1024],
+    );
+    let d = dirs(t.path());
+    let request = FullImportRequest {
+        name: "Large".into(),
+        source,
+        mode: ImportMode::Copy,
+    };
+    let mut ticks = 0;
+    let result = plan_import_in_batch(request.clone(), &d, &BTreeSet::new(), || {
+        ticks += 1;
+        ensure!(ticks < 8, "cancel preview");
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().to_string(), "cancel preview");
+    assert!(!t.path().join("destination").exists());
+    assert_eq!(plan_import(request, &d).unwrap().total_bytes, 1024 * 1024);
+}
+
+#[test]
+fn batch_reserves_unique_names_even_after_fifty_similar_packs() {
+    let t = tempfile::tempdir().unwrap();
+    let source = prism(&t.path().join("source"));
+    let d = dirs(t.path());
+    let request = FullImportRequest {
+        name: "Winter Pack".into(),
+        source,
+        mode: ImportMode::Copy,
+    };
+    let first = plan_import(request.clone(), &d).unwrap();
+    assert_eq!(first.profile.name, "Winter Pack");
+    let mut reserved: BTreeSet<_> = (2..=50).map(|n| format!("winter-pack-{n}")).collect();
+    reserved.insert(first.profile.id);
+    let next = plan_import_in_batch(request, &d, &reserved, || Ok(())).unwrap();
+    assert_eq!(next.profile.name, "Winter Pack (51)");
+    assert_eq!(next.profile.id, "winter-pack-51");
+    assert_ne!(first.destination_path, next.destination_path);
 }

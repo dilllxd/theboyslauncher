@@ -8614,6 +8614,7 @@ dependencies = [
  "chrono",
  "dunce",
  "flate2",
+ "fs2",
  "futures-util",
  "gpui",
  "image",

@@ -77,7 +77,7 @@ pub struct State {
     process: Option<String>,
     seen: u64,
     anim: Option<(bool, Instant)>,
-    crash_checked: Option<String>,
+    pub crash_hint: Option<&'static str>,
 }
 impl State {
     pub fn new() -> Self {
@@ -95,7 +95,7 @@ impl State {
             process: None,
             seen: 0,
             anim: None,
-            crash_checked: None,
+            crash_hint: None,
         }
     }
     pub fn toggle(&mut self, open: bool, reduce_motion: bool) {
@@ -147,7 +147,7 @@ impl State {
         self.share = Share::Idle;
         self.share_crash = false;
         self.crash = None;
-        self.crash_checked = None;
+        self.crash_hint = None;
     }
     fn push(&mut self, level: Level, text: &str) {
         let text: String = text
@@ -193,12 +193,44 @@ impl State {
         }
         out
     }
-    pub fn checked_crash_for(&mut self, process: &str) -> bool {
-        if self.crash_checked.as_deref() == Some(process) {
-            return true;
+    /// An exit can arrive before the last pipe read. Refresh the hint if more lines arrive.
+    fn update_crash_hint(&mut self, process: &ManagedProcessSummary, fresh: bool) -> bool {
+        if !crashed(process) || (self.crash_hint.is_some() && !fresh) {
+            return false;
         }
-        self.crash_checked = Some(process.to_owned());
-        false
+        let hint = self
+            .lines
+            .iter()
+            .rev()
+            .take(256)
+            .find_map(|line| crash_hint(&line.text))
+            .unwrap_or("Minecraft closed unexpectedly. Check the log or share it for help.");
+        let changed = self.crash_hint != Some(hint);
+        self.crash_hint = Some(hint);
+        changed
+    }
+}
+
+// Keep raw paths, usernames and mod-supplied text out of the advice.
+fn crash_hint(line: &str) -> Option<&'static str> {
+    if line.contains("java.lang.OutOfMemoryError: Java heap space")
+        || line.contains("java.lang.OutOfMemoryError: GC overhead limit exceeded")
+    {
+        Some("Minecraft ran out of memory. Check this pack’s memory setting or remove recently added mods.")
+    } else if line.contains("Could not reserve enough space for") {
+        Some("Java couldn’t reserve enough memory. Close other apps and try again.")
+    } else if line.contains("java.lang.UnsupportedClassVersionError") {
+        Some("This pack needs a different Java version. Check the Java location in Edit pack and make sure your mods match the pack.")
+    } else if line.contains("GLFW error 65542") || line.contains("GLFW error 65543") {
+        Some("Minecraft couldn’t start its graphics. Check for a graphics driver update and try again.")
+    } else if line.contains("Incompatible mods found!") || line.contains("Incompatible mod set!") {
+        Some("Some mods don’t work together. Check the log for mod names and undo recent changes.")
+    } else if line.contains("No space left on device")
+        || line.contains("There is not enough space on the disk")
+    {
+        Some("Your drive ran out of space. Free up space before starting Minecraft again.")
+    } else {
+        None
     }
 }
 
@@ -222,6 +254,40 @@ pub fn crashed(process: &ManagedProcessSummary) -> bool {
     process.state == ManagedProcessState::Exited
         && !process.stop_requested
         && process.exit_code.is_some_and(|c| c != 0)
+}
+
+/// Only the run named by the current status can finish it. A different pack's
+/// log may be visible, and a refresh or sign-in can replace the status meanwhile.
+pub(super) fn exit_status(
+    processes: &[ManagedProcessSummary],
+    id: uuid::Uuid,
+    status: &str,
+) -> Option<(&'static str, bool)> {
+    if !status.ends_with(" is running") && status != "Stopping Minecraft…" {
+        return None;
+    }
+    let process = processes
+        .iter()
+        .find(|p| p.id == id && p.state == ManagedProcessState::Exited)?;
+    if crashed(process) {
+        Some(("Minecraft closed unexpectedly.", true))
+    } else {
+        Some(("Minecraft closed.", false))
+    }
+}
+
+fn report_for(process: &ManagedProcessSummary) -> Option<Crash> {
+    let root = library::profile_root(profile_of(process)?).ok()?;
+    let path = find_crash(
+        &root,
+        &process.command.working_dir,
+        process.started_at_unix_seconds,
+    )?;
+    Some(Crash {
+        process: process.id.to_string(),
+        name: path.file_name()?.to_string_lossy().into_owned(),
+        path,
+    })
 }
 
 /// Newest crash report written by this run, only from inside the selected pack's own folder.
@@ -455,30 +521,9 @@ impl Desktop {
         }
         self.console.work_dir = Some(process.command.working_dir.clone());
         let mut changed = self.console.ingest(process);
-        if crashed(process) {
-            let id = process.id.to_string();
-            if !self.console.checked_crash_for(&id) {
-                if let Some(pack) = profile_of(process) {
-                    if let Ok(root) = library::profile_root(pack) {
-                        if let Some(path) = find_crash(
-                            &root,
-                            &process.command.working_dir,
-                            process.started_at_unix_seconds,
-                        ) {
-                            let name = path
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            self.console.crash = Some(Crash {
-                                process: id,
-                                path,
-                                name,
-                            });
-                            changed = true;
-                        }
-                    }
-                }
-            }
+        if self.console.update_crash_hint(process, changed) {
+            changed = true;
+            self.console.crash = report_for(process);
         }
         changed
     }
@@ -715,6 +760,17 @@ impl Desktop {
                     .text_xs(),
             );
         let mut notes = div().flex().flex_col();
+        if let Some(hint) = self.console.crash_hint {
+            notes = notes.child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(0x241a1a))
+                    .text_sm()
+                    .text_color(rgb(RED))
+                    .child(hint),
+            );
+        }
         if let Some(crash) = &self.console.crash {
             notes = notes.child(
                 div()
@@ -732,7 +788,7 @@ impl Desktop {
                             .flex_1()
                             .truncate()
                             .text_color(rgb(RED))
-                            .child(format!("The game crashed. Report: {}", crash.name)),
+                            .child(format!("Crash report · {}", crash.name)),
                     )
                     .child(
                         self.button(
@@ -866,8 +922,9 @@ impl State {
             "crash" => {
                 self.push(
                     Level::Error,
-                    "[17:03:40] [Render thread/FATAL]: Unreported exception thrown!",
+                    "[17:03:40] [main/FATAL]: Incompatible mods found!",
                 );
+                self.crash_hint = crash_hint("Incompatible mods found!");
                 self.crash = Some(Crash {
                     process: "preview".into(),
                     path: PathBuf::new(),
@@ -946,6 +1003,64 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_quick_exit_replaces_only_its_own_running_or_stopping_status() {
+        let mut failed = summary(0, &[]);
+        failed.state = ManagedProcessState::Exited;
+        failed.exit_code = Some(1);
+        let mut other = summary(0, &[]);
+        other.id = uuid::Uuid::new_v4();
+        other.command.env[0].value = "other".into();
+        let (id, other_id) = (failed.id, other.id);
+        let mut runs = [other, failed];
+        assert_eq!(exit_status(&runs, id, "Starting game"), None);
+        assert_eq!(
+            exit_status(&runs, id, "Winter is running"),
+            Some(("Minecraft closed unexpectedly.", true))
+        );
+        assert_eq!(exit_status(&runs, other_id, "Other is running"), None);
+        runs[0].state = ManagedProcessState::Exited;
+        runs[0].stop_requested = true;
+        runs[0].exit_code = Some(1);
+        assert_eq!(
+            exit_status(&runs, other_id, "Stopping Minecraft…"),
+            Some(("Minecraft closed.", false))
+        );
+        assert_eq!(exit_status(&runs, id, "Library refreshed"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn advice_requires_a_crash_and_tracks_late_output_without_echoing_it() {
+        let mut console = State::new();
+        let mut run = summary(0, &[]);
+        console.ingest(&run);
+        assert!(!console.update_crash_hint(&run, false));
+        run.state = ManagedProcessState::Exited;
+        run.exit_code = Some(1);
+        run.stop_requested = true;
+        assert!(!console.update_crash_hint(&run, false));
+        run.stop_requested = false;
+        assert!(console.update_crash_hint(&run, false));
+        assert!(console.crash_hint.unwrap().contains("unexpectedly"));
+        assert!(!console.update_crash_hint(&run, false));
+        console.push(
+            Level::Error,
+            "java.lang.OutOfMemoryError: Java heap space — private path",
+        );
+        assert!(console.update_crash_hint(&run, true));
+        let hint = console.crash_hint.unwrap();
+        assert!(hint.contains("memory"));
+        assert!(!hint.contains("private"));
+        let mut next = summary(0, &[]);
+        next.id = uuid::Uuid::new_v4();
+        console.ingest(&next);
+        assert_eq!(console.crash_hint, None);
+        assert_eq!(
+            crash_hint("OutOfMemoryError: unable to create native thread"),
+            None
+        );
     }
 
     #[::core::prelude::v1::test]

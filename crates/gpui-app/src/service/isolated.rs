@@ -452,18 +452,22 @@ async fn interrupted_http_downloads_publish_only_the_complete_retry() {
         let pending = Service::pending_profile(format!("http-{kind}"), "HTTP fixture".into());
         let first_plan = plan.clone();
         let first = s.start_job(&pending, move |service| async move {
-            service.downloads(&first_plan).await
+            service.downloads(&first_plan, kind).await
         });
         tokio::time::timeout(Duration::from_secs(5), body_rx)
             .await
             .unwrap()
             .unwrap();
+        assert!(app.rx.try_iter().any(|message| matches!(message,
+            Message::Preparation(id, text, Some(_), true)
+                if id == pending.id && text.starts_with(kind) && text.contains("0 of 1") && !text.contains("http://")
+        )));
         s.cancel_preparation(&pending.id);
         assert!(first.wait().await.is_err());
         let _ = release_tx.send(());
         assert!(!destination.exists());
         s.start_job(&pending, move |service| async move {
-            service.downloads(&plan).await
+            service.downloads(&plan, kind).await
         })
         .wait()
         .await
@@ -610,4 +614,26 @@ async fn account_picker_and_refresh_follow_the_same_active_account() {
             if accounts.iter().find(|a| a.active).unwrap().name == username))
         );
     }
+}
+
+#[tokio::test]
+async fn interrupted_store_recipe_recovers_versions_without_resetting_player_options() {
+    let app = Fixture::new().await;
+    let mut profile = create_profile();
+    let mut next = profile.clone();
+    next.loader = ModLoader::Fabric;
+    next.game_version = "1.21.1".into();
+    next.installed_pack_version = Some("v2".into());
+    let recipe = PreparationRecipe {
+        pending: true,
+        store_target: Some(StoreTarget::from_profile(&next)),
+        ..Default::default()
+    };
+    app.service.save_recipe(&profile.id, &recipe).unwrap();
+    // Simulate the older profile still being on disk, with a later personal edit.
+    profile.memory_mb = 6144;
+    let retry = app.service.mark_pending(&profile.id).unwrap();
+    let recovered = retry.store_target.unwrap().apply(profile);
+    next.memory_mb = 6144;
+    assert_eq!(recovered, next);
 }

@@ -1,5 +1,6 @@
 //! Native packwiz orchestration atop launcher-core's TOML/provider/hash implementation.
 //! A ledger owns exact bytes, not whole folders. Modified and untracked files survive.
+mod recovery;
 use crate::{library::child, store::Pack};
 use anyhow::{ensure, Context, Result};
 use launcher_core as core;
@@ -13,6 +14,8 @@ use std::{
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Ledger {
+    #[serde(default)]
+    transaction: Option<uuid::Uuid>,
     pub source: String,
     pub version: String,
     pub files: BTreeMap<String, String>,
@@ -86,6 +89,7 @@ fn relative_key(relative: &Path) -> Result<String> {
 }
 fn normalized_ledger(root: &Path, ledger: &Ledger) -> Result<Ledger> {
     let mut normalized = Ledger {
+        transaction: ledger.transaction,
         source: ledger.source.clone(),
         version: ledger.version.clone(),
         files: BTreeMap::new(),
@@ -131,6 +135,27 @@ pub struct Delta {
     pub owned: BTreeMap<String, String>,
     expected: BTreeMap<String, Option<String>>,
 }
+// Defaults can seed a fresh pack. Once installed, the player owns the
+// whole world, including region files that don't exist in it yet.
+fn personal(name: &str) -> bool {
+    let first = name
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '.']);
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "saves"
+            | "screenshots"
+            | "options.txt"
+            | "optionsof.txt"
+            | "optionsshaders.txt"
+            | "servers.dat"
+            | "servers.dat_old"
+            | "hotbar.nbt"
+    )
+}
+
 pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delta> {
     let previous = normalized_ledger(root, previous)?;
     let mut d = Delta::default();
@@ -143,6 +168,15 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
         let target = child(root, relative)?;
         let name = relative_key(relative)?;
         ensure!(seen.insert(name.clone()), "Duplicate pack file");
+        if personal(&name) {
+            let top = name.split('/').next().context("Invalid pack file")?;
+            if !previous.source.is_empty() || root.join(top).try_exists()? {
+                if target.try_exists()? {
+                    d.kept.push(name);
+                }
+                continue;
+            }
+        }
         let disabled = if name.ends_with(".jar") {
             Some(child(root, &PathBuf::from(format!("{name}.disabled")))?)
         } else {
@@ -183,7 +217,7 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
     for (name, hash) in &previous.files {
         if !seen.contains(name) {
             let path = child(root, Path::new(name))?;
-            if path.is_file() && digest(&path)? == *hash {
+            if !personal(name) && path.is_file() && digest(&path)? == *hash {
                 d.remove.push(path);
             } else if path.exists() {
                 d.kept.push(name.clone());
@@ -204,23 +238,20 @@ fn matches_fingerprint(path: &Path, item: &DownloadItem, hash: &str, size: u64) 
 
 pub async fn apply(
     root: &Path,
+    records: &Path,
     files: &DownloadPlan,
     source: &str,
     version: &str,
     mut note: impl FnMut(String, Option<u8>) -> Result<()>,
 ) -> Result<usize> {
-    let old = load(root)?;
+    let (mut transaction, old) = recovery::Transaction::begin(root, records)?;
+    let stage = transaction.stage.clone();
+    let cleanup = Stage(Some(stage.clone()));
     ensure!(
         old.source.is_empty() || old.source == source,
         "Pack source changed. Install it as a new pack instead."
     );
     let mut delta = plan(root, files, &old)?;
-    let stage = child(
-        root,
-        Path::new(&format!(".packwiz-stage-{}", uuid::Uuid::new_v4())),
-    )?;
-    std::fs::create_dir(&stage)?;
-    let cleanup = Stage(Some(stage.clone()));
     let mut download = DownloadPlan {
         version_id: files.version_id.clone(),
         items: vec![],
@@ -231,11 +262,13 @@ pub async fn apply(
         staged.destination = child(&stage, relative)?.to_string_lossy().into_owned();
         download.items.push(staged);
     }
+    crate::service::space::downloads(&download.items)?;
     core::execute_download_plan_with_event_callback(&download, |e| {
         note(e.message, e.progress_percent)
     })
     .await?;
     // All network and hash validation succeeds before the first installed file changes.
+    transaction.prepare(root, &old, &delta)?;
     let backup = stage.join(".rollback");
     std::fs::create_dir(&backup)?;
     let mut changes = Vec::new();
@@ -246,7 +279,7 @@ pub async fn apply(
             child(root, relative)?;
             let name = relative_key(relative)?;
             let staged = child(&stage, relative)?;
-            let hash = digest(&staged)?;
+            let hash = transaction.staged_hash(&name)?;
             let current = if target.exists() {
                 Some(digest(&target)?)
             } else {
@@ -269,7 +302,9 @@ pub async fn apply(
                 installed_hash: result.is_ok().then(|| hash.clone()),
             });
             result?;
-            delta.owned.insert(name, hash);
+            if !personal(&name) {
+                delta.owned.insert(name, hash);
+            }
         }
         for target in &delta.remove {
             let relative = target.strip_prefix(root)?;
@@ -296,6 +331,7 @@ pub async fn apply(
         crate::store::atomic_json(
             &ledger_path(root)?,
             &Ledger {
+                transaction: Some(transaction.id()),
                 source: source.into(),
                 version: version.into(),
                 files: delta.owned,
@@ -580,6 +616,40 @@ mod tests {
         ledger
     }
     #[tokio::test]
+    async fn updates_leave_personal_files_alone_even_if_a_legacy_ledger_owns_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        let personal = [
+            "saves/My world/level.dat",
+            "saves/My world/region/r.0.0.mca",
+            "screenshots/memory.png",
+            "options.txt",
+            "optionsof.txt",
+            "servers.dat",
+        ];
+        owned(r, &personal);
+        let files = DownloadPlan {
+            version_id: "2".into(),
+            items: vec![
+                item(r, "saves/My world/level.dat", b"replacement"),
+                item(r, "saves/My world/region/r.0.1.mca", b"injected"),
+                item(r, "options.txt", b"replacement"),
+            ],
+        };
+        let delta = plan(r, &files, &load(r).unwrap()).unwrap();
+        assert!(delta.download.is_empty());
+        assert!(delta.remove.is_empty());
+        apply(r, r, &files, "fixture", "2", |_, _| Ok(()))
+            .await
+            .unwrap();
+        for file in personal {
+            assert_eq!(std::fs::read(r.join(file)).unwrap(), b"old");
+        }
+        assert!(load(r).unwrap().files.is_empty());
+        assert!(!r.join("saves/My world/region/r.0.1.mca").exists());
+    }
+
+    #[tokio::test]
     async fn preserved_defaults_survive_removal_from_a_later_index() {
         let root = tempfile::tempdir().unwrap();
         let r = root.path();
@@ -594,14 +664,14 @@ mod tests {
             version_id: "2".into(),
             items: vec![fresh, existing],
         };
-        apply(r, &files, "fixture", "2", |_, _| Ok(()))
+        apply(r, r, &files, "fixture", "2", |_, _| Ok(()))
             .await
             .unwrap();
         server.join().unwrap();
         assert!(!r.join("mods/obsolete.jar").exists());
 
         files.items.clear();
-        apply(r, &files, "fixture", "3", |_, _| Ok(()))
+        apply(r, r, &files, "fixture", "3", |_, _| Ok(()))
             .await
             .unwrap();
         assert_eq!(
@@ -639,7 +709,7 @@ mod tests {
             items: vec![replacement],
         };
         assert_eq!(
-            apply(r, &files, "fixture", "new", |_, _| Ok(()))
+            apply(r, r, &files, "fixture", "new", |_, _| Ok(()))
                 .await
                 .unwrap(),
             0
@@ -757,7 +827,7 @@ mod tests {
             version_id: "new".into(),
             items: vec![download],
         };
-        let error = apply(r, &files, "fixture", "new", |_, _| Ok(()))
+        let error = apply(r, r, &files, "fixture", "new", |_, _| Ok(()))
             .await
             .unwrap_err();
         server.join().unwrap();
