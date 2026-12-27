@@ -261,7 +261,8 @@ impl Desktop {
                         )
                         .mt_3()
                         .h(px(52.))
-                        .text_size(px(17.)),
+                        .text_size(px(17.))
+                        .focus(|d| d.border_2().border_color(rgb(SELECT))),
                     );
             }
         } else {

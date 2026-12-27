@@ -1998,6 +1998,15 @@ impl Desktop {
 mod views;
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // When a setup step replaces its focused button, keep Tab working without a click.
+        if self.onboarding.welcoming() || self.onboarding.importing() {
+            let root = self.root_focus.clone();
+            window.on_next_frame(move |window, cx| {
+                if !root.contains_focused(window, cx) {
+                    window.focus(&root);
+                }
+            });
+        }
         // A failed first read already has a persistent retry card on Library.
         if self.library_loaded || self.page != Page::Library || self.modal.is_some() {
             self.sync_status_toast(cx);
