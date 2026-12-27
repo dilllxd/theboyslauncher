@@ -14,7 +14,7 @@ use std::{
 pub(super) const BUFFER_SIZE: usize = 64 * 1024;
 
 pub(super) struct Checks {
-    size: u64,
+    pub(super) size: u64,
     sha1: Option<Sha1>,
     sha256: Option<Sha256>,
     sha512: Option<Sha512>,

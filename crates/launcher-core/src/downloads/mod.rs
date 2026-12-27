@@ -55,8 +55,9 @@ async fn download_owned(item: DownloadItem) -> Result<DownloadOutcome> {
         return Ok(DownloadOutcome::AlreadyPresent);
     }
 
+    let mut partial = None;
     for attempt in 1..=DOWNLOAD_MAX_ATTEMPTS {
-        let error = match download_attempt(&item).await {
+        let error = match download_attempt(&item, &mut partial).await {
             Ok(outcome) => return Ok(outcome),
             Err(error) => error,
         };
@@ -79,6 +80,9 @@ async fn download_owned(item: DownloadItem) -> Result<DownloadOutcome> {
             tokio::time::sleep(DOWNLOAD_RETRY_DELAY).await;
             continue;
         }
+        if error.is_timeout() {
+            return Err(anyhow!("The download stopped responding after {attempt} attempts. Check your connection and retry."));
+        }
         if let Some(status) = error.status() {
             return Err(anyhow!(
                 "download '{}' failed with HTTP status {} after {} attempt(s)",
@@ -97,30 +101,91 @@ async fn download_owned(item: DownloadItem) -> Result<DownloadOutcome> {
     unreachable!("download retry loop always returns on final attempt")
 }
 
-async fn download_attempt(item: &DownloadItem) -> Result<DownloadOutcome> {
-    let mut response = download_http_client()
-        .get(&item.url)
-        .send()
-        .await?
-        .error_for_status()?;
-    ensure!(
-        response.status() == reqwest::StatusCode::OK,
-        "download '{}' received unexpected HTTP status {}",
-        item.id,
-        response.status().as_u16()
-    );
+// Keep the open file and incremental hashes across retries of this download only.
+// Dropping the future (including cancellation) still removes the temporary file.
+struct PartialDownload {
+    writer: BufWriter<tokio::fs::File>,
+    path: tempfile::TempPath,
+    checks: Checks,
+}
+
+async fn download_attempt(
+    item: &DownloadItem,
+    partial: &mut Option<PartialDownload>,
+) -> Result<DownloadOutcome> {
+    use reqwest::{header, StatusCode};
+    let mut request = download_http_client().get(&item.url);
+    let mut offset = 0;
+    if let (Some(state), Some(total)) = (partial.as_ref(), item.size) {
+        let written = state.checks.size;
+        if written > 0
+            && written < total
+            && (item.sha1.is_some() || item.sha256.is_some() || item.sha512.is_some())
+        {
+            offset = written;
+            request = request.header(header::RANGE, format!("bytes={offset}-"));
+        }
+    }
+    let mut response = request.send().await?;
+    // Some mirrors reject range requests. Restart once without Range.
+    if offset > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        *partial = None;
+        response = download_http_client().get(&item.url).send().await?;
+        offset = 0;
+    }
+    let mut response = response.error_for_status()?;
+    match response.status() {
+        StatusCode::OK => {
+            // A server may ignore Range and return the entire file.
+            offset = 0;
+            *partial = None;
+        }
+        StatusCode::PARTIAL_CONTENT if offset > 0 => {
+            let total = item.size.context("missing download size")?;
+            let expected = format!("bytes {offset}-{}/{total}", total - 1);
+            ensure!(
+                response
+                    .headers()
+                    .get(header::CONTENT_RANGE)
+                    .is_some_and(|value| value == expected.as_str()),
+                "download '{}' returned an unexpected file range",
+                item.id
+            );
+        }
+        status => {
+            return Err(anyhow!(
+                "download '{}' received unexpected HTTP status {}",
+                item.id,
+                status.as_u16()
+            ))
+        }
+    }
     if let (Some(expected), Some(length)) = (item.size, response.content_length()) {
-        ensure!(expected == length, "download '{}' size mismatch", item.id);
+        ensure!(
+            expected - offset == length,
+            "download '{}' size mismatch",
+            item.id
+        );
     }
 
-    let destination = Path::new(&item.destination);
-    let (file, path) = stage(destination)?.into_parts();
-    let mut writer = BufWriter::with_capacity(BUFFER_SIZE, tokio::fs::File::from_std(file));
-    let mut checks = Checks::new(item);
-    while let Some(chunk) = response.chunk().await? {
-        checks.update(item, &chunk)?;
-        writer.write_all(&chunk).await?;
+    if partial.is_none() {
+        let (file, path) = stage(Path::new(&item.destination))?.into_parts();
+        *partial = Some(PartialDownload {
+            writer: BufWriter::with_capacity(BUFFER_SIZE, tokio::fs::File::from_std(file)),
+            path,
+            checks: Checks::new(item),
+        });
     }
+    let state = partial.as_mut().context("missing download staging file")?;
+    while let Some(chunk) = response.chunk().await? {
+        state.checks.update(item, &chunk)?;
+        state.writer.write_all(&chunk).await?;
+    }
+    let PartialDownload {
+        mut writer,
+        path,
+        checks,
+    } = partial.take().context("missing download staging file")?;
     writer.flush().await?;
     let file = writer.into_inner().into_std().await;
     // Keep the temporary path alive until the last integrity check finishes.
