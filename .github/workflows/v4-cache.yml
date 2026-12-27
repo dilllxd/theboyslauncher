@@ -1,5 +1,6 @@
-name: Warm v4 dependencies
+name: Verify v4 and warm dependencies
 on:
+  workflow_call:
   push:
     branches: [integrate]
     paths:
@@ -12,6 +13,105 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: v4-checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  warm:
-    uses: ./.github/workflows/v4-foundation.yml
+  verify:
+    name: Verify v4 desktop foundation
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: v4-desktop
+          save-if: ${{ github.ref == 'refs/heads/integrate' && github.event_name == 'push' }}
+      - run: cargo fmt --all --check
+
+      # Native desktop tests the GPUI application and core on both platforms.
+      # Keep Tauri, TUI and their shared dependencies in this check.
+      - name: Check desktop workspace
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/integrate' && github.event_name == 'push'
+        run: >-
+          cargo check --locked --workspace
+          --exclude theboyslauncher-gpui --exclude launcher-update
+          --exclude tbl-log-redact --exclude social-backend
+
+      - name: Check full workspace before packaging or on standalone branch pushes
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/codex/')
+        run: |
+          cargo check --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p launcher-core --lib -- --test-threads=1
+
+  social:
+    name: Verify social backend and staged resource
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: v4-social
+          save-if: ${{ github.ref == 'refs/heads/integrate' && github.event_name == 'push' }}
+      - run: cargo test --locked -p social-backend --lib -- --test-threads=1
+
+      - name: Build and stage debug social backend resource
+        run: |
+          npm run build:social-backend:debug && npm run stage:social-backend:debug && npm run verify:package-resources:debug
+
+  frontend:
+    name: Verify frontend and desktop smoke tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Verify release channel scripts
+        run: npm run test:release-channels
+
+      - name: Verify Tauri security config
+        run: npm run verify:tauri-security
+
+      - name: Restore Playwright browsers
+        id: browsers
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\AppData\Local\ms-playwright
+          key: playwright-windows-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+
+      - name: Run minimum desktop Playwright smoke
+        run: npx playwright test tests/e2e/launcher-shell.spec.ts --project=tauri-minimum-desktop-chromium --grep "home screen renders|configured desktop minimum|dense desktop panels"
+
+      - name: Save Playwright browsers for pull requests
+        if: github.ref == 'refs/heads/integrate' && github.event_name == 'push' && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Local\ms-playwright
+          key: ${{ steps.browsers.outputs.cache-primary-key }}
