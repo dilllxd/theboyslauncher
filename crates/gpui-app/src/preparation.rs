@@ -99,7 +99,16 @@ impl Jobs {
         }
     }
     pub fn active(&self, id: &str) -> bool {
-        self.existing(id).is_some_and(|j| j.active())
+        // Cancellation can publish its result before a synchronous file copy
+        // returns. Do not let recovery or removal move the folder in that gap.
+        self.existing(id)
+            .is_some_and(|j| j.active() || j.destination.try_lock().is_err())
+    }
+    pub fn forget_finished(&self, id: &str) {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.get(id).is_some_and(|job| !job.active()) {
+            jobs.remove(id);
+        }
     }
     pub fn cancel_all(&self) {
         for job in self.jobs.lock().unwrap_or_else(|e| e.into_inner()).values() {
@@ -161,6 +170,7 @@ mod tests {
         });
         started.await.unwrap();
         first.cancel();
+        assert!(jobs.active("pack"), "cancelled copy still owns the folder");
         jobs.start("pack", || async { Ok(()) }).cancel();
         let retry = jobs.start("pack", || async { Ok(()) });
         let early = tokio::time::timeout(std::time::Duration::from_millis(100), retry.wait()).await;

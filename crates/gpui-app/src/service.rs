@@ -142,6 +142,8 @@ pub enum Command {
     Edit(UpdateProfileRequest, crate::ram::Policy),
     Duplicate(ProfileSummary),
     Delete(ProfileSummary),
+    Recovery,
+    Restore(core::recovery::Entry),
     ModToggle(String, String),
     ModRemove(String, String),
     ModAdd(String, PathBuf),
@@ -163,6 +165,7 @@ pub enum Message {
     Artwork(String, crate::library::PackDetails),
     ProfileEdited(ProfileSummary, crate::ram::Policy),
     ModsChanged(String),
+    Recovery(Vec<core::recovery::Entry>),
     Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     ImportFound(Vec<launcher_core::imports::ImportSource>),
     ImportPlans(crate::import_ui::Plans, crate::import_ui::Summary),
@@ -427,9 +430,32 @@ impl Service {
                 self.ensure_mutable(&p.id)?;
                 crate::library::profile_root(&p.id)?;
                 core::delete_profile(DeleteProfileRequest { id: p.id.clone() })?;
-                let _ = std::fs::remove_file(self.recipe_path(&p.id)?);
+                self.preparations.forget_finished(&p.id);
+                self.install_sources
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&p.id);
                 self.snapshot()?;
-                Ok("Pack deleted".into())
+                Ok("Pack moved to Recovery.".into())
+            }
+            Command::Recovery => {
+                self.send(Message::Recovery(core::recovery::entries()?))?;
+                Ok("Recovery is ready.".into())
+            }
+            Command::Restore(item) => {
+                self.ensure_mutable(&item.profile_id)?;
+                self.note("Restoring files", None);
+                let message = match item.kind {
+                    core::recovery::Kind::Pack => "Pack restored to your library.",
+                    core::recovery::Kind::Worlds => {
+                        "World copies added. Your current worlds are unchanged."
+                    }
+                    core::recovery::Kind::Mod(_) => "Mod restored.",
+                };
+                tokio::task::spawn_blocking(move || core::recovery::restore(&item)).await??;
+                self.snapshot()?;
+                self.send(Message::Recovery(core::recovery::entries()?))?;
+                Ok(message.into())
             }
             Command::ModToggle(id, name) => {
                 let p = core::load_profiles()?
@@ -454,7 +480,7 @@ impl Service {
                 self.ensure_mutable(&id)?;
                 crate::library::remove(&id, &name)?;
                 self.send(Message::ModsChanged(id))?;
-                Ok("Mod moved to .removed-mods (recoverable)".into())
+                Ok("Mod moved to Recovery in your library.".into())
             }
             Command::Icon(id, path) => {
                 self.ensure_mutable(&id)?;
@@ -798,6 +824,26 @@ impl Service {
                 bail!("{message}");
             }
             self.ensure_stopped(&old.id)?;
+            if old.game_version != target.game_version
+                || old.loader != target.loader
+                || old.installed_pack_version != target.pack_version
+            {
+                self.phase(10, 20, "Backing up worlds");
+                let prior = old.clone();
+                let cancel = self.cancelled.clone();
+                let stop = self.stopping.clone();
+                tokio::task::spawn_blocking(move || {
+                    core::recovery::backup_worlds(&prior, || {
+                        ensure!(
+                            !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed),
+                            "Backup cancelled."
+                        );
+                        Ok(())
+                    })
+                })
+                .await?
+                .context("Couldn’t back up your worlds. The pack hasn’t been updated.")?;
+            }
             // Keep personal options while updating source-controlled metadata.
             resolved.profile = target.apply(old);
             let saved = crate::ram::load(&pack.entry.id);

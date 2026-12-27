@@ -764,6 +764,88 @@ impl Desktop {
         page
     }
 
+    fn recovery_page(&self, items: &[recovery::Entry], cx: &Context<Self>) -> Div {
+        let header = div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(self.page_heading("Recovery"))
+            .child(self.button(
+                "recovery-back",
+                "Back to library",
+                Act::Page(Page::Library),
+                false,
+                true,
+                cx,
+            ));
+        let mut page = div().flex().flex_col().gap_4().child(header)
+            .child(muted("Removed packs, mods and world backups stay on this computer. Restoring worlds adds copies and keeps your current progress."));
+        if items.is_empty() {
+            return page.child(panel().p_5().child(muted(if self.busy {
+                "Checking saved files…"
+            } else if self.error {
+                "Couldn’t read your saved files. Open Recovery again to retry."
+            } else {
+                "Nothing to restore yet."
+            })));
+        }
+        for (i, item) in items.iter().enumerate() {
+            let (name, detail, label) = match &item.kind {
+                recovery::Kind::Pack => (
+                    item.name.clone(),
+                    format!("Removed pack · Minecraft {}", item.game_version),
+                    "Restore",
+                ),
+                recovery::Kind::Mod(file) => (
+                    file.clone(),
+                    format!("Removed mod · {}", item.name),
+                    "Restore",
+                ),
+                recovery::Kind::Worlds => (
+                    item.name.clone(),
+                    format!("World backup · Minecraft {}", item.game_version),
+                    "Restore copies",
+                ),
+            };
+            let detail = chrono::DateTime::from_timestamp(item.created as i64, 0)
+                .map(|t| {
+                    format!(
+                        "{detail} · {}",
+                        t.with_timezone(&chrono::Local).format("%b %-d, %Y · %H:%M")
+                    )
+                })
+                .unwrap_or(detail);
+            page = page.child(
+                panel()
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            )
+                            .child(muted(detail)),
+                    )
+                    .child(self.button(
+                        SharedString::from(format!("restore-{i}")),
+                        label,
+                        Act::Restore(item.key),
+                        false,
+                        !self.busy,
+                        cx,
+                    )),
+            );
+        }
+        page
+    }
+
     fn library_v2(&self, viewport: Pixels, cx: &mut Context<Self>) -> Div {
         if self.editing.is_some() {
             return self.editor_v2(cx);
@@ -773,6 +855,9 @@ impl Desktop {
         }
         if !self.library_loaded {
             return self.library_placeholder("Library", cx);
+        }
+        if let Some(items) = &self.recovery {
+            return self.recovery_page(items, cx);
         }
         let query = self.library_search.read(cx).content.to_lowercase();
         let mut list = div().flex().flex_col().gap(px(4.));
@@ -893,14 +978,27 @@ impl Desktop {
                 .items_start()
                 .justify_between()
                 .child(self.page_heading("Library"))
-                .child(self.button(
-                    "library-new",
-                    "Create a pack",
-                    Act::New,
-                    true,
-                    !self.busy,
-                    cx,
-                )),
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(self.button(
+                            "recovery",
+                            "Recovery",
+                            Act::Recovery,
+                            false,
+                            !self.busy,
+                            cx,
+                        ))
+                        .child(self.button(
+                            "library-new",
+                            "Create a pack",
+                            Act::New,
+                            true,
+                            !self.busy,
+                            cx,
+                        )),
+                ),
         );
         let pack_list = panel()
             .w(px(280.))
@@ -1139,7 +1237,7 @@ impl Desktop {
                     .child(
                         self.button(
                             "more-delete",
-                            "Delete pack…",
+                            "Remove pack…",
                             Act::Delete,
                             false,
                             !self.busy,
@@ -1364,10 +1462,10 @@ impl Desktop {
             .text_color(rgb(RED)),
         );
         if self.danger {
-            danger=danger.child(muted("Repair checks Minecraft and loader files. Deleting removes this pack and its worlds after confirmation."))
+            danger=danger.child(muted("Repair checks Minecraft and loader files. Removing this pack moves it and its worlds to Recovery."))
                 .child(div().flex().flex_wrap().gap_3()
                     .child(self.button("danger-repair","Repair game files",Act::Prepare,false,!self.busy,cx))
-                    .child(self.button("danger-delete","Delete pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
+                    .child(self.button("danger-delete","Remove pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
         }
         let files = match &self.mods {
             Load::Ready(files) => files.as_slice(),
@@ -1549,7 +1647,7 @@ impl Desktop {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("Removed mods are kept in .removed-mods (recoverable)."),
+                    .child("Find removed mods in Library → Recovery."),
             )
             .child(
                 div()

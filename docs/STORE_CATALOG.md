@@ -46,6 +46,14 @@ If the launcher closes during a Store update, choose Retry installation. The lau
 
 After installation or a pack update, optional mods from client packwiz metadata appear as named toggles, including initially disabled optional mods. Initially disabled mods are fetched and hash-verified only when enabled. Disabling retains the JAR for re-enabling. Required pack mods are visible but locked. Existing installations without the metadata sidecar receive that inventory on their next pack update. Unmanaged local JARs can still be toggled. Where available, names and icons are read from Fabric, Quilt, Forge or NeoForge archive metadata off the UI thread, with bounded icon decoding. Missing metadata falls back to a readable name.
 
-Pack settings autosave valid changes after a short debounce. Done waits for saving; invalid drafts remain visible with an error. Minecraft and loader are locked to pack metadata. Advanced contains Java overrides and launch arguments. Danger zone contains base-game repair and confirmed deletion. Deleting a pack permanently removes the pack folder and worlds. Copy any worlds you want to keep first. Removed unmanaged mods are kept in .removed-mods, recoverable.
+Pack settings autosave valid changes after a short debounce. Done waits for saving; invalid drafts remain visible with an error. Minecraft and loader are locked to pack metadata. Advanced contains Java overrides and launch arguments. Danger zone contains base-game repair and confirmed pack removal.
+
+## Recovery
+
+Open **Library → Recovery** to restore a removed pack or mod. Removing a pack keeps its files, worlds, settings and preparation records on this computer. A restore stops if another pack or mod already uses the same location. Restore the pack first if you removed both a pack and a mod. A disabled mod stays disabled. Earlier builds kept removed mods inside the pack in `.removed-mods`. That folder can also come from imported packs, so those older files remain available only through the file manager.
+
+Before a Store update changes the Minecraft version, loader family or pack version, the launcher makes a local copy of the pack’s worlds. A failed backup stops the update. Choose **Restore copies** to add worlds alongside your current saves. The new folders end in `(restored 1)`, `(restored 2)` and so on. Minecraft may show the same in-game name for both copies. Check the folder name before opening a world.
+
+Recovery data stays in the launcher’s `recovery` folder until removed manually. Removing a pack does not free space. Keep separate backups on another drive in case the computer or disk fails.
 
 Only install packs you trust. Mods execute code outside a sandbox. External Modrinth and CurseForge tabs are opt-in and off by default; CurseForge uses `THEBOYS_CURSEFORGE_API_KEY`. Catalog URLs and download URLs must use HTTPS. The catalog is bounded to 2 MiB and 1,000 entries, rejects duplicate or unsafe IDs, and uses a limited HTTPS-only redirect policy.

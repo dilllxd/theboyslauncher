@@ -27,6 +27,7 @@ mod toast;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
+use launcher_core::recovery;
 use model::{Load, Page};
 use service::{Command, Message, Service};
 use shared::*;
@@ -55,6 +56,8 @@ enum Act {
     Duplicate,
     Delete,
     ConfirmDelete,
+    Recovery,
+    Restore(uuid::Uuid),
     OpenFolder,
     StoreDetail(usize),
     StoreInstall,
@@ -161,6 +164,7 @@ struct Desktop {
     startup_report: bool,
     first_frame_queued: bool,
     library_loaded: bool,
+    recovery: Option<Vec<recovery::Entry>>,
     page: Page,
     profiles: Vec<ProfileSummary>,
     hits: Load<Vec<DiscoverModpackSearchResult>>,
@@ -330,6 +334,7 @@ impl Desktop {
             startup_report: args.iter().any(|a| a == "--startup-report"),
             first_frame_queued: false,
             library_loaded: preview,
+            recovery: None,
             page,
             profiles: vec![],
             hits: Load::Ready(Vec::new()),
@@ -587,6 +592,11 @@ impl Desktop {
 
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
+            Message::Recovery(items) => {
+                if self.recovery.is_some() {
+                    self.recovery = Some(items);
+                }
+            }
             Message::ModsChanged(id) => {
                 if self.editing.as_deref() == Some(id.as_str()) {
                     self.request_mods(cx);
@@ -1005,6 +1015,7 @@ impl Desktop {
             Act::Page(_) | Act::Back | Act::StoreDetail(_) | Act::OpenProfile(_) | Act::EditProfile
         ) {
             self.page_scroll.set_offset(point(px(0.), px(0.)));
+            self.recovery = None;
         }
         match action {
             Act::ToggleMotion => {
@@ -1367,6 +1378,18 @@ impl Desktop {
             Act::Duplicate => {
                 if let Some(p) = self.profiles.get(self.selected) {
                     self.dispatch(Command::Duplicate(p.clone()), cx);
+                }
+            }
+            Act::Recovery => {
+                if !self.busy {
+                    self.page_scroll.set_offset(point(px(0.), px(0.)));
+                    self.recovery = Some(vec![]);
+                    self.dispatch(Command::Recovery, cx);
+                }
+            }
+            Act::Restore(key) => {
+                if let Some(item) = self.recovery.iter().flatten().find(|item| item.key == key) {
+                    self.dispatch(Command::Restore(item.clone()), cx);
                 }
             }
             Act::Delete => {
@@ -1830,9 +1853,9 @@ impl Desktop {
                 "Stop Minecraft",
             ),
             Modal::Delete => (
-                "Delete this pack?".into(),
-                "This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.",
-                "Delete pack",
+                "Remove this pack?".into(),
+                "Your pack and its worlds will stay on this computer. You can bring them back from Recovery in your library.",
+                "Remove pack",
             ),
             Modal::Uninstall => (
                 "Uninstall the launcher?".into(),

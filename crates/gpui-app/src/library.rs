@@ -165,12 +165,7 @@ pub fn remove(id: &str, name: &str) -> Result<()> {
         !crate::packwiz::load(&root)?.files.contains_key(&relative),
         "Use the optional mod switch instead of removing a pack mod"
     );
-    let file = child(&root, &Path::new("mods").join(name))?;
-    // Recoverable removal, not a permanent unlink.
-    let trash = child(&root, Path::new(".removed-mods"))?;
-    std::fs::create_dir_all(&trash)?;
-    std::fs::rename(file, trash.join(format!("{}-{name}", uuid::Uuid::new_v4())))?;
-    Ok(())
+    launcher_core::recovery::remove_mod(id, name)
 }
 pub fn add(id: &str, path: &Path) -> Result<()> {
     ensure!(
