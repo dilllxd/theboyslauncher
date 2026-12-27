@@ -133,7 +133,7 @@ async fn live_public_fabric_packwiz_install_planning_uses_standard_pack_metadata
     }));
     assert!(plan.items.iter().any(|item| {
         item.kind == DownloadKind::ModLoaderMetadata
-            && item.url == "https://meta.fabricmc.net/v2/versions/loader/1.21.1"
+            && item.url == "https://meta.fabricmc.net/v2/versions/loader/1.21.1/0.16.10"
     }));
 }
 
