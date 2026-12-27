@@ -3,11 +3,11 @@ use crate::tests::{
     generated_forge_version_json_fixture, http_response, serve_http_responses, write_zip_archive,
 };
 use md5::Md5;
-use sha2::Sha512;
+use sha2::{Sha256, Sha512};
 use std::fs;
 use std::sync::atomic::Ordering;
 
-fn fixture(destination: &Path) -> DownloadItem {
+pub(super) fn fixture(destination: &Path) -> DownloadItem {
     DownloadItem {
         id: "fixture".into(),
         kind: DownloadKind::ClientJar,
@@ -146,7 +146,7 @@ async fn cancelled_download_discards_a_partly_written_file() {
 }
 
 #[tokio::test]
-async fn destination_is_a_directory_does_not_retry_or_leave_staging() {
+async fn failed_rename_does_not_retry_or_leave_staging() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("client.jar");
     fs::create_dir(&path).unwrap();
@@ -194,27 +194,41 @@ fn download_retry_status_classification_is_conservative() {
     ));
 }
 
-#[test]
-fn download_item_writer_persists_valid_bytes() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let bytes = b"hello launcher";
+#[tokio::test]
+async fn streamed_download_and_cache_agree_on_all_digests_across_buffer_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("versions/fixture/client.jar");
+    let body = "ab\tcd".repeat(16001);
+    let bytes = body.as_bytes();
+    let (url, requests) = serve_http_responses(vec![http_response("200 OK", &body)]);
     let item = DownloadItem {
-        id: "fixture".to_owned(),
-        kind: DownloadKind::ClientJar,
-        url: "https://example.invalid/client.jar".to_owned(),
+        url,
         sha1: Some(sha1_hex(bytes)),
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: None,
+        sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+        sha512: Some(format!("{:x}", Sha512::digest(bytes))),
+        md5: Some(format!("{:x}", Md5::digest(bytes))),
+        murmur2: Some("3805376273".into()),
         size: Some(bytes.len() as u64),
-        destination: display_path(&root.path().join("versions/fixture/client.jar")),
+        ..fixture(&path)
     };
-
-    let outcome = write_download_item_bytes(&item, bytes).expect("bytes should write");
-
-    assert_eq!(outcome, DownloadOutcome::Downloaded);
-    assert!(download_item_matches(Path::new(&item.destination), &item).expect("match checks"));
+    assert_eq!(
+        download_item(&item).await.unwrap(),
+        DownloadOutcome::Downloaded
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(download_item_matches(&path, &item).unwrap());
+    assert_eq!(
+        write_download_item_bytes(&item, b"irrelevant").unwrap(),
+        DownloadOutcome::AlreadyPresent
+    );
+    fs::write(&path, vec![0; bytes.len()]).unwrap();
+    assert!(!download_item_matches(&path, &item).unwrap());
+    assert_eq!(
+        write_download_item_bytes(&item, bytes).unwrap(),
+        DownloadOutcome::Downloaded
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 #[test]
@@ -228,16 +242,10 @@ fn download_item_writer_replaces_existing_stale_pack_file() {
         .expect("parent should create");
     fs::write(&destination, b"old config").expect("stale pack file should write");
     let item = DownloadItem {
-        id: "winterpack-file-config-alexscaves-biome-generation-magnetic-caves-json".to_owned(),
         kind: DownloadKind::PackFile,
-        url: "https://example.invalid/magnetic_caves.json".to_owned(),
         sha1: Some(sha1_hex(bytes)),
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: None,
         size: Some(bytes.len() as u64),
-        destination: display_path(&destination),
+        ..fixture(&destination)
     };
 
     let neighbor = destination.with_extension("download");
@@ -258,16 +266,8 @@ fn damaged_installer_can_be_repaired_without_accepting_bad_downloads() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("installer.jar");
     let item = DownloadItem {
-        id: "forge-installer".into(),
         kind: DownloadKind::ModLoaderInstaller,
-        url: "https://example.invalid/installer.jar".into(),
-        destination: display_path(&path),
-        sha1: None,
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: None,
-        size: None,
+        ..fixture(&path)
     };
     fs::write(&path, b"interrupted").unwrap();
     assert!(!download_item_matches(&path, &item).unwrap());
@@ -289,169 +289,53 @@ fn damaged_installer_can_be_repaired_without_accepting_bad_downloads() {
 }
 
 #[test]
-fn download_item_writer_skips_existing_valid_file() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let bytes = b"already here";
-    let destination = root.path().join("libraries/example.jar");
-    fs::create_dir_all(destination.parent().expect("destination has parent"))
-        .expect("parent should create");
-    fs::write(&destination, bytes).expect("fixture should write");
-    let item = DownloadItem {
-        id: "fixture".to_owned(),
-        kind: DownloadKind::Library,
-        url: "https://example.invalid/example.jar".to_owned(),
-        sha1: Some(sha1_hex(bytes)),
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: None,
-        size: Some(bytes.len() as u64),
-        destination: display_path(&destination),
-    };
-
-    let outcome = write_download_item_bytes(&item, bytes).expect("bytes should be accepted");
-
-    assert_eq!(outcome, DownloadOutcome::AlreadyPresent);
-}
-
-#[test]
-fn download_item_writer_rejects_sha1_mismatch() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let item = DownloadItem {
-        id: "fixture".to_owned(),
-        kind: DownloadKind::ClientJar,
-        url: "https://example.invalid/client.jar".to_owned(),
-        sha1: Some("0000000000000000000000000000000000000000".to_owned()),
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: None,
-        size: Some(5),
-        destination: display_path(&root.path().join("client.jar")),
-    };
-
-    assert!(write_download_item_bytes(&item, b"hello").is_err());
-    assert!(!Path::new(&item.destination).exists());
-}
-
-#[test]
-fn download_item_writer_rejects_sha256_mismatch() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let item = DownloadItem {
-        id: "fixture".to_owned(),
-        kind: DownloadKind::PackFile,
-        url: "https://example.invalid/config/example.toml".to_owned(),
-        sha1: None,
-        sha256: Some("0000000000000000000000000000000000000000000000000000000000000000".to_owned()),
-        sha512: None,
-        md5: None,
-        murmur2: None,
-        size: Some(5),
-        destination: display_path(&root.path().join("config/example.toml")),
-    };
-
-    assert!(write_download_item_bytes(&item, b"hello").is_err());
-    assert!(!Path::new(&item.destination).exists());
-}
-
-#[test]
-fn download_item_writer_validates_sha512_and_md5() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let bytes = b"extra digest coverage";
-    let item = DownloadItem {
-        id: "fixture".to_owned(),
-        kind: DownloadKind::PackFile,
-        url: "https://example.invalid/config/example.toml".to_owned(),
-        sha1: None,
-        sha256: None,
-        sha512: Some(format!("{:x}", Sha512::digest(bytes))),
-        md5: Some(format!("{:x}", Md5::digest(bytes))),
-        murmur2: None,
-        size: Some(bytes.len() as u64),
-        destination: display_path(&root.path().join("config/example.toml")),
-    };
-
-    let outcome = write_download_item_bytes(&item, bytes).expect("bytes should write");
-
-    assert_eq!(outcome, DownloadOutcome::Downloaded);
-    assert!(download_item_matches(Path::new(&item.destination), &item).expect("match checks"));
-}
-
-#[test]
-fn download_item_writer_rejects_sha512_and_md5_mismatch() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let sha512_item = DownloadItem {
-        id: "sha512-fixture".to_owned(),
-        kind: DownloadKind::PackFile,
-        url: "https://example.invalid/config/sha512.toml".to_owned(),
-        sha1: None,
-        sha256: None,
-        sha512: Some("0".repeat(128)),
-        md5: None,
-        murmur2: None,
-        size: Some(5),
-        destination: display_path(&root.path().join("config/sha512.toml")),
-    };
-    let md5_item = DownloadItem {
-        id: "md5-fixture".to_owned(),
-        kind: DownloadKind::PackFile,
-        url: "https://example.invalid/config/md5.toml".to_owned(),
-        sha1: None,
-        sha256: None,
-        sha512: None,
-        md5: Some("0".repeat(32)),
-        murmur2: None,
-        size: Some(5),
-        destination: display_path(&root.path().join("config/md5.toml")),
-    };
-
-    assert!(write_download_item_bytes(&sha512_item, b"hello").is_err());
-    assert!(write_download_item_bytes(&md5_item, b"hello").is_err());
-    assert!(!Path::new(&sha512_item.destination).exists());
-    assert!(!Path::new(&md5_item.destination).exists());
-}
-
-#[test]
-fn download_item_writer_validates_murmur2() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let bytes = b"curseforge fingerprint coverage";
-    let item = DownloadItem {
-        id: "murmur2-fixture".to_owned(),
-        kind: DownloadKind::PackFile,
-        url: "https://example.invalid/mods/example.jar".to_owned(),
-        sha1: None,
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: Some("1066292213".into()),
-        size: Some(bytes.len() as u64),
-        destination: display_path(&root.path().join("mods/example.jar")),
-    };
-
-    let outcome = write_download_item_bytes(&item, bytes).expect("bytes should write");
-
-    assert_eq!(outcome, DownloadOutcome::Downloaded);
-    assert!(download_item_matches(Path::new(&item.destination), &item).expect("match checks"));
-}
-
-#[test]
-fn download_item_writer_rejects_murmur2_mismatch() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let item = DownloadItem {
-        id: "murmur2-fixture".to_owned(),
-        kind: DownloadKind::PackFile,
-        url: "https://example.invalid/mods/example.jar".to_owned(),
-        sha1: None,
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: Some("0".to_owned()),
-        size: Some(5),
-        destination: display_path(&root.path().join("mods/example.jar")),
-    };
-
-    assert!(write_download_item_bytes(&item, b"hello").is_err());
-    assert!(!Path::new(&item.destination).exists());
+fn mismatching_digests_never_create_a_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("client.jar");
+    for (digest, item) in [
+        (
+            "sha1",
+            DownloadItem {
+                sha1: Some("0".repeat(40)),
+                ..fixture(&path)
+            },
+        ),
+        (
+            "sha256",
+            DownloadItem {
+                sha256: Some("0".repeat(64)),
+                ..fixture(&path)
+            },
+        ),
+        (
+            "sha512",
+            DownloadItem {
+                sha512: Some("0".repeat(128)),
+                ..fixture(&path)
+            },
+        ),
+        (
+            "md5",
+            DownloadItem {
+                md5: Some("0".repeat(32)),
+                ..fixture(&path)
+            },
+        ),
+        (
+            "murmur2",
+            DownloadItem {
+                murmur2: Some("0".into()),
+                ..fixture(&path)
+            },
+        ),
+    ] {
+        let error = write_download_item_bytes(&item, b"hello").unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("{digest} mismatch")),
+            "{error}"
+        );
+        assert!(!path.exists());
+    }
 }
 
 #[test]
@@ -464,16 +348,8 @@ fn murmur2_fingerprint_ignores_whitespace_across_buffer_boundaries() {
         (b"ab\tcd".repeat(16001), "3805376273"),
     ] {
         let item = DownloadItem {
-            id: "fingerprint".into(),
-            kind: DownloadKind::PackFile,
-            url: String::new(),
-            destination: String::new(),
-            sha1: None,
-            sha256: None,
-            sha512: None,
-            md5: None,
             murmur2: Some(expected.into()),
-            size: None,
+            ..fixture(Path::new("unused"))
         };
         validate_download_bytes(&item, &bytes).unwrap();
     }

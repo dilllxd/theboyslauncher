@@ -472,45 +472,45 @@ fn format_download_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{display_path, sha1_hex};
-    use std::{fs, path::Path, sync::atomic::Ordering, time::Duration};
-    #[test]
-    fn download_plan_executor_writes_items_and_reports_progress() {
-        let root = tempfile::tempdir().expect("tempdir should be available");
-        let client_bytes = b"client";
-        let library_bytes = b"library";
-        let plan = DownloadPlan {
-            version_id: "1.21.8".to_owned(),
+    use crate::{downloads::tests::fixture, sha1_hex};
+    use std::{
+        fs,
+        path::Path,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        time::Duration,
+    };
+
+    fn client_plan(root: &Path) -> DownloadPlan {
+        DownloadPlan {
+            version_id: "1.21.8".into(),
             items: vec![
                 DownloadItem {
-                    id: "client-1.21.8".to_owned(),
-                    kind: DownloadKind::ClientJar,
-                    url: "https://example.invalid/client.jar".to_owned(),
-                    sha1: Some(sha1_hex(client_bytes)),
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: Some(client_bytes.len() as u64),
-                    destination: display_path(&root.path().join("versions/1.21.8/client.jar")),
+                    id: "client-1.21.8".into(),
+                    sha1: Some(sha1_hex(b"client")),
+                    size: Some(6),
+                    ..fixture(&root.join("versions/1.21.8/client.jar"))
                 },
                 DownloadItem {
-                    id: "library-example".to_owned(),
+                    id: "library-example".into(),
                     kind: DownloadKind::Library,
-                    url: "https://example.invalid/library.jar".to_owned(),
-                    sha1: Some(sha1_hex(library_bytes)),
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: Some(library_bytes.len() as u64),
-                    destination: display_path(&root.path().join("libraries/example.jar")),
+                    sha1: Some(sha1_hex(b"library")),
+                    size: Some(7),
+                    ..fixture(&root.join("libraries/example.jar"))
                 },
             ],
-        };
+        }
+    }
+
+    #[test]
+    fn download_plan_executor_writes_items_and_reports_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = client_plan(root.path());
         let bytes_by_id = HashMap::from([
-            ("client-1.21.8".to_owned(), client_bytes.to_vec()),
-            ("library-example".to_owned(), library_bytes.to_vec()),
+            ("client-1.21.8".to_owned(), b"client".to_vec()),
+            ("library-example".to_owned(), b"library".to_vec()),
         ]);
 
         let operation =
@@ -537,35 +537,7 @@ mod tests {
     #[tokio::test]
     async fn download_plan_executor_streams_live_progress_events() {
         let root = tempfile::tempdir().expect("tempdir should be available");
-        let plan = DownloadPlan {
-            version_id: "1.21.8".to_owned(),
-            items: vec![
-                DownloadItem {
-                    id: "client-1.21.8".to_owned(),
-                    kind: DownloadKind::ClientJar,
-                    url: "https://example.invalid/client.jar".to_owned(),
-                    sha1: None,
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: Some(6),
-                    destination: display_path(&root.path().join("versions/1.21.8/client.jar")),
-                },
-                DownloadItem {
-                    id: "library-example".to_owned(),
-                    kind: DownloadKind::Library,
-                    url: "https://example.invalid/library.jar".to_owned(),
-                    sha1: None,
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: Some(7),
-                    destination: display_path(&root.path().join("libraries/example.jar")),
-                },
-            ],
-        };
+        let plan = client_plan(root.path());
         let mut streamed = Vec::new();
 
         let operation = execute_download_plan_with_writer_and_events(
@@ -618,42 +590,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn download_plan_executor_runs_independent_files_concurrently() {
-        let root = tempfile::tempdir().expect("tempdir should be available");
-        let plan = DownloadPlan {
-            version_id: "fast-pack".to_owned(),
-            items: (0..3)
-                .map(|index| DownloadItem {
-                    id: format!("file-{index}"),
-                    kind: DownloadKind::PackFile,
-                    url: format!("https://example.invalid/file-{index}.toml"),
-                    sha1: None,
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: Some(5),
-                    destination: display_path(
-                        &root.path().join(format!("config/file-{index}.toml")),
-                    ),
-                })
-                .collect(),
-        };
-        let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let max_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let active_for_writer = std::sync::Arc::clone(&active);
-        let max_for_writer = std::sync::Arc::clone(&max_active);
-
+    async fn peak_workers(plan: &DownloadPlan) -> usize {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let recorded = peak.clone();
         let operation = execute_download_plan_with_writer_and_events(
-            &plan,
+            plan,
             move |_item| {
-                let active = std::sync::Arc::clone(&active_for_writer);
-                let max_active = std::sync::Arc::clone(&max_for_writer);
+                let active = active.clone();
+                let peak = recorded.clone();
                 async move {
                     let current = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    max_active.fetch_max(current, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    peak.fetch_max(current, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                     active.fetch_sub(1, Ordering::SeqCst);
                     Ok(DownloadOutcome::Downloaded)
                 }
@@ -663,58 +612,29 @@ mod tests {
         .await
         .expect("plan should execute");
 
-        assert!(max_active.load(Ordering::SeqCst) > 1);
         assert_eq!(
             operation.events.last().map(|event| &event.kind),
             Some(&LauncherEventKind::Completed)
+        );
+        peak.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn download_plan_executor_runs_independent_files_concurrently() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = client_plan(root.path());
+        assert_eq!(
+            peak_workers(&plan).await,
+            download_concurrency_limit().min(plan.items.len())
         );
     }
 
     #[tokio::test]
     async fn download_plan_executor_serializes_duplicate_destinations() {
-        let root = tempfile::tempdir().expect("tempdir should be available");
-        let shared_destination = display_path(&root.path().join("config/shared.toml"));
-        let plan = DownloadPlan {
-            version_id: "duplicate-pack".to_owned(),
-            items: (0..2)
-                .map(|index| DownloadItem {
-                    id: format!("file-{index}"),
-                    kind: DownloadKind::PackFile,
-                    url: format!("https://example.invalid/file-{index}.toml"),
-                    sha1: None,
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: Some(5),
-                    destination: shared_destination.clone(),
-                })
-                .collect(),
-        };
-        let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let max_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let active_for_writer = std::sync::Arc::clone(&active);
-        let max_for_writer = std::sync::Arc::clone(&max_active);
-
-        execute_download_plan_with_writer_and_events(
-            &plan,
-            move |_item| {
-                let active = std::sync::Arc::clone(&active_for_writer);
-                let max_active = std::sync::Arc::clone(&max_for_writer);
-                async move {
-                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    max_active.fetch_max(current, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    Ok(DownloadOutcome::Downloaded)
-                }
-            },
-            |_event| Ok(()),
-        )
-        .await
-        .expect("plan should execute");
-
-        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+        let root = tempfile::tempdir().unwrap();
+        let mut plan = client_plan(root.path());
+        plan.items[1].destination = plan.items[0].destination.clone();
+        assert_eq!(peak_workers(&plan).await, 1);
     }
 
     #[test]
@@ -779,21 +699,8 @@ mod tests {
     #[tokio::test]
     async fn download_plan_executor_streams_failed_event_before_error() {
         let root = tempfile::tempdir().expect("tempdir should be available");
-        let plan = DownloadPlan {
-            version_id: "1.21.8".to_owned(),
-            items: vec![DownloadItem {
-                id: "client-1.21.8".to_owned(),
-                kind: DownloadKind::ClientJar,
-                url: "https://example.invalid/client.jar".to_owned(),
-                sha1: None,
-                sha256: None,
-                sha512: None,
-                md5: None,
-                murmur2: None,
-                size: Some(6),
-                destination: display_path(&root.path().join("versions/1.21.8/client.jar")),
-            }],
-        };
+        let mut plan = client_plan(root.path());
+        plan.items.truncate(1);
         let mut streamed = Vec::new();
 
         let error = execute_download_plan_with_writer_and_events(
@@ -834,25 +741,12 @@ mod tests {
     #[test]
     fn download_plan_executor_reuses_existing_valid_items() {
         let root = tempfile::tempdir().expect("tempdir should be available");
-        let bytes = b"client";
+        let mut plan = client_plan(root.path());
+        plan.items.truncate(1);
         let destination = root.path().join("client.jar");
-        fs::write(&destination, bytes).expect("fixture should write");
-        let plan = DownloadPlan {
-            version_id: "1.21.8".to_owned(),
-            items: vec![DownloadItem {
-                id: "client-1.21.8".to_owned(),
-                kind: DownloadKind::ClientJar,
-                url: "https://example.invalid/client.jar".to_owned(),
-                sha1: Some(sha1_hex(bytes)),
-                sha256: None,
-                sha512: None,
-                md5: None,
-                murmur2: None,
-                size: Some(bytes.len() as u64),
-                destination: display_path(&destination),
-            }],
-        };
-        let bytes_by_id = HashMap::from([("client-1.21.8".to_owned(), bytes.to_vec())]);
+        fs::write(&destination, b"client").unwrap();
+        plan.items[0].destination = crate::display_path(&destination);
+        let bytes_by_id = HashMap::from([("client-1.21.8".to_owned(), b"client".to_vec())]);
 
         let operation =
             execute_download_plan_with_bytes(&plan, &bytes_by_id).expect("plan should execute");
@@ -878,14 +772,9 @@ mod tests {
             items: vec![DownloadItem {
                 id: "winterpack-preserved-config-user-options".to_owned(),
                 kind: DownloadKind::PreservedPackFile,
-                url: "https://example.invalid/config/user-options.txt".to_owned(),
                 sha1: Some(sha1_hex(remote_bytes)),
-                sha256: None,
-                sha512: None,
-                md5: None,
-                murmur2: None,
                 size: Some(remote_bytes.len() as u64),
-                destination: display_path(&destination),
+                ..fixture(&destination)
             }],
         };
         let bytes_by_id = HashMap::from([(
@@ -909,14 +798,8 @@ mod tests {
         let item = DownloadItem {
             id: "java-runtime".to_owned(),
             kind: DownloadKind::JavaRuntimeArchive,
-            url: "https://example.invalid/java.zip".to_owned(),
-            sha1: None,
-            sha256: None,
-            sha512: None,
-            md5: None,
-            murmur2: None,
             size: Some(5 * 1024 * 1024),
-            destination: "C:/data/runtimes/java/downloads/java.zip".to_owned(),
+            ..fixture(Path::new("java.zip"))
         };
 
         assert_eq!(
@@ -929,35 +812,8 @@ mod tests {
 
     #[test]
     fn download_plan_summary_includes_known_and_unknown_sizes() {
-        let plan = DownloadPlan {
-            version_id: "mixed-pack".to_owned(),
-            items: vec![
-                DownloadItem {
-                    id: "client".to_owned(),
-                    kind: DownloadKind::ClientJar,
-                    url: "https://example.invalid/client.jar".to_owned(),
-                    sha1: None,
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: Some(6),
-                    destination: "C:/cache/client.jar".to_owned(),
-                },
-                DownloadItem {
-                    id: "metadata".to_owned(),
-                    kind: DownloadKind::ModLoaderMetadata,
-                    url: "https://example.invalid/metadata.json".to_owned(),
-                    sha1: None,
-                    sha256: None,
-                    sha512: None,
-                    md5: None,
-                    murmur2: None,
-                    size: None,
-                    destination: "C:/cache/metadata.json".to_owned(),
-                },
-            ],
-        };
+        let mut plan = client_plan(Path::new("cache"));
+        plan.items[1].size = None;
 
         assert_eq!(
             download_plan_summary_message(&plan),
@@ -972,22 +828,7 @@ mod tests {
     #[test]
     fn download_plan_executor_rejects_missing_fixture_bytes() {
         let root = tempfile::tempdir().expect("tempdir should be available");
-        let plan = DownloadPlan {
-            version_id: "1.21.8".to_owned(),
-            items: vec![DownloadItem {
-                id: "client-1.21.8".to_owned(),
-                kind: DownloadKind::ClientJar,
-                url: "https://example.invalid/client.jar".to_owned(),
-                sha1: None,
-                sha256: None,
-                sha512: None,
-                md5: None,
-                murmur2: None,
-                size: None,
-                destination: display_path(&root.path().join("client.jar")),
-            }],
-        };
-
+        let plan = client_plan(root.path());
         assert!(execute_download_plan_with_bytes(&plan, &HashMap::new()).is_err());
     }
 }
