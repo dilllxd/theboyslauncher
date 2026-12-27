@@ -1353,14 +1353,13 @@ impl Desktop {
                 ))),
         );
         if filtered.is_empty() {
-            return page.child(
-                panel()
-                    .p_8()
-                    .child(muted("No packs match. Try a different name or category.")),
-            );
-        }
-        let single = self.packs.len() == 1;
-        if single {
+            let message = if self.packs.is_empty() {
+                "No packs are available right now."
+            } else {
+                "No packs match. Try a different name or category."
+            };
+            page = page.child(panel().p_8().child(muted(message)));
+        } else if self.packs.len() == 1 {
             let (i, p) = filtered[0];
             page = page.child(
                 panel()
@@ -1490,7 +1489,7 @@ impl Desktop {
                         "Refresh store",
                         Act::Refresh,
                         false,
-                        !self.busy,
+                        !self.catalog_loading && !self.preview,
                         cx,
                     )
                     .h(px(34.))
@@ -1959,6 +1958,7 @@ impl Desktop {
                     }
                     if !app.preview {
                         app.dispatch(Command::Refresh, cx);
+                        app.refresh_catalog(true);
                     }
                 });
             });

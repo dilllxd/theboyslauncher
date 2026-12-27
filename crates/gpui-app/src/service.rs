@@ -69,7 +69,6 @@ enum InstallSource {
 }
 
 pub enum Command {
-    Catalog,
     StoreInstall(crate::store::Pack, bool),
     StoreCheckUpdates(crate::store::Pack),
     Edit(UpdateProfileRequest, crate::ram::Policy),
@@ -107,7 +106,8 @@ pub enum Message {
     PendingPreparations(Vec<String>),
     InstallQueued(ProfileSummary),
     InstallRegistered(String, ProfileSummary),
-    Catalog(Vec<crate::store::Pack>, String),
+    CachedCatalog(Vec<crate::store::Pack>),
+    Catalog(Option<Vec<crate::store::Pack>>),
     StoreChecked(crate::store::Pack, bool),
     StoreUpdateBlocked(crate::store::Pack),
     Progress(String, Option<u8>),
@@ -243,17 +243,6 @@ impl Service {
     }
     async fn execute(&self, command: Command) -> Result<String> {
         match command {
-            Command::Catalog => {
-                if let Some(packs) = crate::store::cached() {
-                    self.send(Message::Catalog(
-                        packs,
-                        "Saved store. Checking for updates.".into(),
-                    ))?;
-                }
-                let (packs, source) = crate::store::fetch().await?;
-                self.send(Message::Catalog(packs, source))?;
-                Ok("Store refreshed".into())
-            }
             Command::StoreCheckUpdates(pack) => {
                 let installed = core::load_profiles()?
                     .into_iter()

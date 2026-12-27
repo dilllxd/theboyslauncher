@@ -184,7 +184,8 @@ struct Desktop {
     title_drag_origin: Option<Point<Pixels>>,
     preferences: store::Preferences,
     packs: Vec<store::Pack>,
-    catalog_status: String,
+    catalog_status: &'static str,
+    catalog_loading: bool,
     detail: Option<usize>,
     category: String,
     version: usize,
@@ -368,8 +369,8 @@ impl Desktop {
                 "Bundled catalog · preview"
             } else {
                 "Loading your store"
-            }
-            .into(),
+            },
+            catalog_loading: false,
             detail: if requested == "pack-detail" {
                 Some(0)
             } else {
@@ -610,10 +611,20 @@ impl Desktop {
                 self.store_pending = Some((pack, true));
                 self.modal = Some(Modal::CloseForUpdate);
             }
-            Message::Catalog(packs, source) => {
-                self.packs = packs;
-                self.catalog_status = source;
-                self.detail = self.detail.filter(|i| *i < self.packs.len());
+            Message::CachedCatalog(packs) => {
+                self.replace_catalog(packs);
+                self.catalog_status = "Saved store. Checking for updates.";
+            }
+            Message::Catalog(result) => {
+                self.catalog_loading = false;
+                if let Some(packs) = result {
+                    self.replace_catalog(packs);
+                    self.catalog_status = "Up to date";
+                } else {
+                    // Keep the last visible catalog, including any cached copy.
+                    self.catalog_status =
+                        "Couldn’t refresh the store. Try again when you’re online.";
+                }
             }
             Message::PackDetails(details) => self.pack_details = details,
             Message::Artwork(id, details) => {
@@ -798,8 +809,6 @@ impl Desktop {
                 } else if self.editor_dirty(cx) && self.editor_save_error.is_none() {
                     self.queue_autosave(cx);
                 }
-                // Fetch the store only once after initial snapshot, without delaying
-                // the first frame or making provider network requests before opt-in.
                 // Discovery follows refresh rather than racing the single-flight
                 // service. Persist even an empty scan so later launches stay quiet.
                 if self.auto_import && !self.preferences.importer_checked {
@@ -814,14 +823,42 @@ impl Desktop {
                     }
                     self.auto_import = false;
                 }
-                if self.catalog_status == "Loading your store" {
-                    self.catalog_status = "Refreshing catalog".into();
-                    self.dispatch(Command::Catalog, cx);
-                }
             }
         }
         cx.notify();
     }
+    fn replace_catalog(&mut self, packs: Vec<store::Pack>) {
+        let selection = store::restored_selection(&self.packs, self.detail, self.version, &packs);
+        self.detail = selection.map(|s| s.0);
+        self.version = selection.map_or(0, |s| s.1);
+        if !packs
+            .iter()
+            .any(|p| p.entry.category.as_ref() == Some(&self.category))
+        {
+            self.category = "All packs".into();
+        }
+        self.packs = packs;
+    }
+
+    // A slow store should never hold the service busy or overwrite the result
+    // of a foreground operation like sign-in, Play or a settings save.
+    fn refresh_catalog(&mut self, initial: bool) {
+        if self.preview || self.catalog_loading {
+            return;
+        }
+        self.catalog_loading = true;
+        self.catalog_status = "Checking for updates…";
+        let tx = self.result_tx.clone();
+        self.runtime.spawn(async move {
+            if initial {
+                if let Some(packs) = store::cached() {
+                    let _ = tx.send(Message::CachedCatalog(packs));
+                }
+            }
+            let _ = tx.send(Message::Catalog(store::fetch().await.ok()));
+        });
+    }
+
     fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.preview {
             self.status = match &command {
@@ -1076,10 +1113,7 @@ impl Desktop {
                     self.dispatch(Command::Login, cx);
                 }
             }
-            Act::Refresh => {
-                self.catalog_status = "Loading your store".into();
-                self.dispatch(Command::Refresh, cx);
-            }
+            Act::Refresh => self.refresh_catalog(false),
             Act::Play | Act::Prepare => {
                 if let Some(p) = self.profiles.get(self.selected).cloned() {
                     self.dispatch(
