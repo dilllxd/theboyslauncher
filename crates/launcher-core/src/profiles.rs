@@ -1,7 +1,7 @@
 //! Profile catalog persistence, validation and managed pack directories.
 use crate::{
     current_unix_seconds, default_settings, demo_profiles, display_path, ensure_safe_path_segment,
-    launcher_config_dir, path_starts_with, prepare_launcher_directories, profile_id_from_name,
+    launcher_config_dir, prepare_launcher_directories, profile_id_from_name,
     server_launch_arguments, storage::write_private_file_atomic,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -415,7 +415,7 @@ pub(super) fn profile_data_dir(
     let profile_root = profile_data_root(directories);
     let profile_dir = profile_root.join(profile_id);
     ensure!(
-        path_starts_with(&profile_dir, &profile_root),
+        profile_dir.starts_with(&profile_root),
         "profile data directory is outside the managed profiles root"
     );
     Ok(profile_dir)

@@ -778,7 +778,7 @@ fn build_curseforge_modpack_mod_download_plan(
         ensure_safe_path_segment(&filename, "CurseForge mod filename")?;
         let destination = mods_dir.join(filename);
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "CurseForge mod destination is outside the profile directory"
         );
         items.push(DownloadItem {
@@ -938,7 +938,7 @@ fn curseforge_manifest_download_item_from_parts(
     ensure_safe_path_segment(file_name, "CurseForge mod filename")?;
     let destination = mods_dir.join(file_name);
     ensure!(
-        path_starts_with(&destination, profile_root),
+        destination.starts_with(profile_root),
         "CurseForge mod destination is outside the profile directory"
     );
     Ok(DownloadItem {
@@ -1058,7 +1058,7 @@ fn extract_curseforge_overrides_from_archive(
         ensure_safe_relative_path(relative.trim_end_matches('/'), "CurseForge override path")?;
         let destination = profile_root.join(relative);
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "CurseForge override destination is outside the profile directory"
         );
         if entry.is_dir() {
@@ -1276,7 +1276,7 @@ fn build_modrinth_modpack_file_download_plan(
         ensure_safe_relative_path(relative_path, "Modrinth file path")?;
         let destination = profile_root.join(relative_path);
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "Modrinth file destination is outside the profile directory"
         );
         items.push(DownloadItem {
@@ -1358,7 +1358,7 @@ fn extract_modrinth_overrides_from_archive(archive_path: &Path, profile_root: &P
         ensure_safe_relative_path(relative.trim_end_matches('/'), "Modrinth override path")?;
         let destination = profile_root.join(relative);
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "Modrinth override destination is outside the profile directory"
         );
         if entry.is_dir() {
@@ -3917,7 +3917,7 @@ fn extract_modloader_installer_data_files_for_profile<R: Read + std::io::Seek>(
         }
         let destination = data_root.join(&relative);
         ensure!(
-            path_starts_with(&destination, &data_root),
+            destination.starts_with(&data_root),
             "modloader installer data file escapes the data directory"
         );
         if let Some(parent) = destination.parent() {
@@ -4874,7 +4874,7 @@ pub fn build_managed_java_runtime_download_plan(
         .join(&runtime_id);
     let destination = runtime_root.join("downloads").join(archive_file_name);
     ensure!(
-        path_starts_with(&destination, &runtime_root),
+        destination.starts_with(&runtime_root),
         "runtime archive destination is outside the runtime directory"
     );
 
@@ -5061,7 +5061,7 @@ fn extract_managed_java_runtime_zip(item: &DownloadItem, runtime_root: &Path) ->
         ensure_safe_archive_path(&enclosed_name)?;
         let destination = runtime_root.join(enclosed_name);
         ensure!(
-            path_starts_with(&destination, runtime_root),
+            destination.starts_with(runtime_root),
             "Java runtime archive entry escapes the runtime directory"
         );
 
@@ -5119,7 +5119,7 @@ fn extract_managed_java_runtime_tar_gz(item: &DownloadItem, runtime_root: &Path)
         ensure_safe_archive_path(&entry_path)?;
         let destination = runtime_root.join(&entry_path);
         ensure!(
-            path_starts_with(&destination, runtime_root),
+            destination.starts_with(runtime_root),
             "Java runtime archive entry escapes the runtime directory"
         );
 
@@ -5276,7 +5276,7 @@ fn extract_native_library_archive(item: &DownloadItem, version_id: &str) -> Resu
                 .ok_or_else(|| anyhow!("native library archive entry must include a file name"))?,
         );
         ensure!(
-            path_starts_with(&destination, &natives_root),
+            destination.starts_with(&natives_root),
             "native library archive entry escapes the natives directory"
         );
 
@@ -5392,7 +5392,7 @@ fn managed_runtime_root_from_archive_plan(plan: &DownloadPlan) -> Result<PathBuf
     for item in &plan.items {
         let item_destination = PathBuf::from(&item.destination);
         ensure!(
-            path_starts_with(&item_destination, runtime_root),
+            item_destination.starts_with(runtime_root),
             "runtime archive destination is outside the managed runtime directory"
         );
         ensure!(
@@ -7119,7 +7119,7 @@ pub fn build_ftb_legacy_modpack_archive_install_plan(
     validate_profiles(std::slice::from_ref(&profile))?;
     let profile_root = profile_data_dir(directories, &profile.id)?;
     ensure!(
-        path_starts_with(&profile_root, &PathBuf::from(&directories.data_dir)),
+        profile_root.starts_with(&directories.data_dir),
         "FTB Legacy profile destination is outside launcher data"
     );
     Ok(FtbLegacyModpackArchiveInstallPlan {
@@ -7296,7 +7296,7 @@ pub fn build_technic_modpack_archive_install_plan(
     validate_profiles(std::slice::from_ref(&profile))?;
     let profile_root = profile_data_dir(directories, &profile.id)?;
     ensure!(
-        path_starts_with(&profile_root, &PathBuf::from(&directories.data_dir)),
+        profile_root.starts_with(&directories.data_dir),
         "Technic profile destination is outside launcher data"
     );
     Ok(TechnicModpackArchiveInstallPlan {
@@ -8133,7 +8133,7 @@ fn build_atlauncher_modpack_file_download_plan(
             profile_root.join(&destination_dir).join(file_name)
         };
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "ATLauncher file destination is outside the profile directory"
         );
         items.push(DownloadItem {
@@ -8170,7 +8170,7 @@ pub fn extract_atlauncher_archives(
     validate_profiles(std::slice::from_ref(profile))?;
     let profile_root = profile_data_dir(directories, &profile.id)?;
     ensure!(
-        path_starts_with(&profile_root, &PathBuf::from(&directories.data_dir)),
+        profile_root.starts_with(&directories.data_dir),
         "ATLauncher profile destination is outside launcher data"
     );
     let mut copied = 0usize;
@@ -8215,7 +8215,7 @@ fn extract_atlauncher_archive_to_profile(
     }
     let destination_root = profile_root.join(&extract_archive.destination_dir);
     ensure!(
-        path_starts_with(&destination_root, profile_root),
+        destination_root.starts_with(profile_root),
         "ATLauncher extract destination is outside the profile directory"
     );
     let file = fs::File::open(&extract_archive.archive_path)?;
@@ -8248,7 +8248,7 @@ fn extract_atlauncher_archive_to_profile(
         ensure_safe_relative_path(relative.trim_end_matches('/'), "ATLauncher extract path")?;
         let destination = destination_root.join(relative);
         ensure!(
-            path_starts_with(&destination, &destination_root),
+            destination.starts_with(&destination_root),
             "ATLauncher extract entry is outside the profile directory"
         );
         if entry.is_dir() {
@@ -9125,7 +9125,7 @@ fn extract_technic_zip_root_to_profile(archive_path: &Path, profile_root: &Path)
         ensure_safe_relative_path(raw_name.trim_end_matches('/'), "Technic archive path")?;
         let destination = profile_root.join(&raw_name);
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "Technic archive destination is outside the profile directory"
         );
         if entry.is_dir() {
@@ -9432,7 +9432,7 @@ fn extract_ftb_legacy_minecraft_dir_from_archive(
         )?;
         let destination = profile_root.join(relative);
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "FTB Legacy archive destination is outside the profile directory"
         );
         if entry.is_dir() {
@@ -9600,7 +9600,7 @@ fn build_ftb_modpack_file_download_plan(
         };
         let destination = profile_root.join(&relative_path);
         ensure!(
-            path_starts_with(&destination, profile_root),
+            destination.starts_with(profile_root),
             "FTB file destination is outside the profile directory"
         );
         items.push(DownloadItem {
@@ -9858,7 +9858,7 @@ fn packwiz_metafile_destination(metafile_item: &DownloadItem, filename: &str) ->
         .ok_or_else(|| anyhow!("packwiz metafile destination must have a parent directory"))?;
     let resolved = parent.join(filename);
     ensure!(
-        path_starts_with(&resolved, parent),
+        resolved.starts_with(parent),
         "packwiz metafile filename escapes the metafile directory"
     );
     Ok(display_path(&resolved))
@@ -10976,13 +10976,6 @@ fn next_available_import_destination(destination: &Path) -> Result<PathBuf> {
     ))
 }
 
-fn path_starts_with(path: &Path, root: &Path) -> bool {
-    path.components()
-        .zip(root.components())
-        .all(|(left, right)| left == right)
-        && path.components().count() >= root.components().count()
-}
-
 fn ensure_safe_path_segment(value: &str, label: &str) -> Result<()> {
     ensure!(
         !value.trim().is_empty()
@@ -12089,7 +12082,7 @@ fn pack_file_download_item(profile_root: &Path, file: CuratedPackFile) -> Result
     ensure_safe_relative_path(&file.target_path, "pack file target path")?;
     let destination = profile_root.join(&file.target_path);
     ensure!(
-        path_starts_with(&destination, profile_root),
+        destination.starts_with(profile_root),
         "pack file destination is outside the profile directory"
     );
 
