@@ -86,10 +86,11 @@ def publish(root, repo, channel):
     pending = [path for name, path in uploads.items() if not already_uploaded(path, remote.get(name))]
     if pending:
         gh("release", "upload", tag, *pending, "--repo", repo, "--clobber")
+    # --clobber deletes before replacing. Keep feed replacements sequential so
+    # one failed transfer cannot leave several platforms without an index.
     for feed, combined in indexes.values():
         feed.write_text(json.dumps(combined, indent=2) + "\n")
-    gh("release", "upload", tag, *feeds, "--repo", repo, "--clobber")
-    for feed, combined in indexes.values():
+        gh("release", "upload", tag, feed, "--repo", repo, "--clobber")
         print("Published", feed.name, "with", len(combined["Assets"]), "entries")
 
 if __name__ == "__main__":

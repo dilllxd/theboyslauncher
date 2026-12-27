@@ -91,11 +91,19 @@ class FeedTests(unittest.TestCase):
                     asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
                 assets.append(asset)
 
-            gh.side_effect = [json.dumps({"prerelease": True, "assets": assets}), "", ""]
+            release = json.dumps({"prerelease": True, "assets": assets})
+            gh.side_effect = [release, "", RuntimeError("feed upload failed")]
+            with self.assertRaisesRegex(RuntimeError, "feed upload failed"):
+                publisher.publish(Path(root), "owner/repo", "dev")
+            self.assertEqual(gh.call_count, 3)
+            self.assertEqual(gh.call_args.args[3:-3], (sorted(feeds)[0],))
+
+            gh.reset_mock()
+            gh.side_effect = [release, "", "", "", ""]
             publisher.publish(Path(root), "owner/repo", "dev")
-            _, uploads, indexes = gh.call_args_list
+            _, uploads, *indexes = gh.call_args_list
             self.assertEqual(set(uploads.args[3:-3]), {packages["windows"], packages["mac"]})
-            self.assertEqual(set(indexes.args[3:-3]), feeds)
+            self.assertEqual([call.args[3:-3] for call in indexes], [(p,) for p in sorted(feeds)])
 
     def test_package_batch_must_succeed_before_feed_upload(self):
         with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
