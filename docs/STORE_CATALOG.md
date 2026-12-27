@@ -30,7 +30,7 @@ Optional desktop additions
 
 `effect` accepts `snow`, `boo`, or `none`. Unknown values behave as none. Without a field WinterPack defaults to snow, while other packs default to none. Five small particles animate on Play hover, and pressing Play produces a short ten-particle burst. Explicit none disables a pack's effect.
 
-`featured` is a boolean. `versions` is an array of objects with `id` and HTTPS `packUrl`; the schema accepts these, but there is not yet a version-picker UI. HTTPS `art` and `banner` are accepted extension fields, but remote catalog images are not downloaded by this prototype. WinterPack and Dylans-Modpack use genuine bundled artwork from their existing pack sources; other packs can use local Change art. Dylans-Modpack is only sample-library data, not a fictional entry in the hosted store.
+`featured` is a boolean. `versions` is an array of objects with `id` and HTTPS `packUrl`. When a pack lists versions, its detail page offers Current release and a button for each listed version. The choice sets the URL for installation. HTTPS `art` and `banner` are accepted extension fields, but the desktop does not download remote catalog images. WinterPack and Dylans-Modpack use genuine bundled artwork from their existing pack sources; other packs can use local Change art. Dylans-Modpack is only sample-library data, not a fictional entry in the hosted store.
 
 Motion preferences
 
