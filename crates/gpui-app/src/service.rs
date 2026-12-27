@@ -38,7 +38,44 @@ struct RecipeSnapshot {
 
 fn collect_recipes(
     profiles: &[ProfileSummary],
-    mut read_recipe: impl FnMut(&str) -> Result<Option<PreparationRecipe>>,
+    read_recipe: impl Fn(&str) -> Result<Option<PreparationRecipe>> + Sync,
+) -> RecipeSnapshot {
+    // A preparation file can contain hundreds of mod downloads. Keep full
+    // validation and cap the scan at four readers including the caller.
+    let readers = (profiles.len() / 32).min(4);
+    if readers < 2 {
+        return recipe_batch(profiles, &read_recipe);
+    }
+    let batch_size = profiles.len().div_ceil(readers);
+    let (first, rest) = profiles.split_at(batch_size);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = rest
+            .chunks(batch_size)
+            .map(|chunk| {
+                let read = &read_recipe;
+                let worker = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || recipe_batch(chunk, read));
+                (chunk, worker)
+            })
+            .collect();
+        let mut result = recipe_batch(first, &read_recipe);
+        // Merge in profile order. Fall back to the calling thread if a worker
+        // could not start.
+        for (chunk, worker) in workers {
+            let part = match worker {
+                Ok(worker) => worker.join().expect("recipe scan panicked"),
+                Err(_) => recipe_batch(chunk, &read_recipe),
+            };
+            result.origins.extend(part.origins);
+            result.pending.extend(part.pending);
+        }
+        result
+    })
+}
+
+fn recipe_batch(
+    profiles: &[ProfileSummary],
+    read_recipe: &impl Fn(&str) -> Result<Option<PreparationRecipe>>,
 ) -> RecipeSnapshot {
     let mut snapshot = RecipeSnapshot::default();
     for profile in profiles {
@@ -1685,16 +1722,19 @@ mod tests {
                 _ => anyhow::bail!("fixture unreadable receipt"),
             }
         };
-        let mut reads = Vec::new();
+        let reads = std::sync::Mutex::new(Vec::new());
         let snapshot = collect_recipes(&profiles, |id| {
-            reads.push(id.to_owned());
+            reads.lock().unwrap().push(id.to_owned());
             let mut recipe = lookup(id)?;
             if let Some(recipe) = &mut recipe {
                 recipe.pending = id == "stable-id";
             }
             Ok(recipe)
         });
-        assert_eq!(reads, ["stable-id", "legacy", "missing", "damaged"]);
+        assert_eq!(
+            reads.into_inner().unwrap(),
+            ["stable-id", "legacy", "missing", "damaged"]
+        );
         assert_eq!(snapshot.pending, ["stable-id", "damaged"]);
         let original = snapshot.origins;
         profiles[0].name = "Renamed locally".into();
@@ -1706,6 +1746,30 @@ mod tests {
             .origins
             .is_empty());
     }
+    #[test]
+    fn large_library_keeps_pending_order_and_validates_nested_plan_data() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profiles: Vec<_> = (0..131)
+            .map(|i| Service::pending_profile(format!("profile-{i}"), "Pack".into()))
+            .collect();
+        for index in [0, 66, 130] {
+            let id = &profiles[index].id;
+            let mut recipe = origin_recipe(Some(("modrinth", id)));
+            recipe.pending = index != 66;
+            crate::store::atomic_json(&Service::recipe_path_in(root.path(), id)?, &recipe)?;
+        }
+        // Valid JSON with an invalid download plan still blocks Play.
+        std::fs::write(
+            Service::recipe_path_in(root.path(), "profile-35")?,
+            br#"{"pending":false,"files":{"versionId":"1.21.8","items":[{}]}}"#,
+        )?;
+        let snapshot = collect_recipes(&profiles, |id| Service::load_recipe_in(root.path(), id));
+        assert_eq!(snapshot.pending, ["profile-0", "profile-35", "profile-130"]);
+        assert_eq!(snapshot.origins.len(), 3);
+        assert_eq!(snapshot.origins["profile-66"].1, "profile-66");
+        Ok(())
+    }
+
     #[test]
     fn phase_percentages_are_monotonic_and_never_ready_early() {
         let mut progress = PreparationProgress::default();
