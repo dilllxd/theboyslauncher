@@ -292,6 +292,8 @@ impl Desktop {
         if preview {
             update_state.text = "Ready when you are. Your game can keep running.".into();
             update_state.ready = true;
+        } else if updater.is_none() {
+            update_state.text = "Updates are unavailable. Check that the launcher can save files in its folder, then reopen it.".into();
         }
         if let Some(u) = &updater {
             u.start();
@@ -1032,7 +1034,7 @@ impl Desktop {
                         self.error = true;
                     }
                     self.update_state = u.snapshot();
-                } else {
+                } else if self.preview {
                     self.update_state.channel = next;
                 }
             }

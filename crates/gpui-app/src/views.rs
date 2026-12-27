@@ -1915,14 +1915,27 @@ impl Desktop {
                     .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
 
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Version {} · {}", self.update_state.version, if self.update_state.channel == launcher_update::Channel::Dev { "Early updates" } else { "Stable" })))
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(
+                            if self.updater.is_none() && !self.preview {
+                                format!("Version {}", self.update_state.version)
+                            } else {
+                                format!("Version {} · {}", self.update_state.version, if self.update_state.channel == launcher_update::Channel::Dev { "Early updates" } else { "Stable" })
+                            }
+                        ))
                         .child(muted(self.update_state.text.clone()))
                         .when_some(self.update_state.download_percent, |d, pct| d.child(
                             div().flex().flex_col().gap_2()
                                 .child(div().flex().justify_between().text_xs().child(div().child("Downloading update")).child(div().text_color(rgb(MUTED)).child(format!("{}%", pct.min(100)))))
                                 .child(progress_bar(pct))))
-                        .child(self.button("update-channel",if self.update_state.channel==launcher_update::Channel::Dev {"Get early updates (dev) · On"}else{"Get early updates (dev) · Off"},Act::UpdateChannel,false,!self.update_state.working && !self.confirm_stable,cx))
-                        .child(muted("Updates download in the background and install next time you open the launcher."))
+                        .when(self.updater.is_some() || self.preview, |d| {
+                            let label = if self.update_state.channel == launcher_update::Channel::Dev {
+                                "Get early updates (dev) · On"
+                            } else {
+                                "Get early updates (dev) · Off"
+                            };
+                            d.child(self.button("update-channel", label, Act::UpdateChannel, false, !self.update_state.working && !self.confirm_stable, cx))
+                                .child(muted("Updates download in the background and install next time you open the launcher."))
+                        })
                         .when(self.confirm_stable, |d| d.child(
                             div().p_4().bg(rgb(SELECT)).border_1().border_color(rgb(EDGE)).rounded_lg().flex().flex_col().gap_3()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Switch to stable?"))
