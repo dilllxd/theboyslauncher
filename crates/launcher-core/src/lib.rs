@@ -5529,7 +5529,9 @@ pub async fn download_item(item: &DownloadItem) -> Result<DownloadOutcome> {
 }
 
 fn should_retry_reqwest_error(error: &reqwest::Error, attempt: usize) -> bool {
-    attempt < DOWNLOAD_MAX_ATTEMPTS && (error.is_timeout() || error.is_connect() || error.is_body())
+    // Response::bytes reports a truncated transfer as a decode error.
+    attempt < DOWNLOAD_MAX_ATTEMPTS
+        && (error.is_timeout() || error.is_connect() || error.is_body() || error.is_decode())
 }
 
 fn is_retryable_download_status(status: reqwest::StatusCode) -> bool {
@@ -24445,11 +24447,13 @@ version = "safeVersion"
     }
 
     #[tokio::test]
-    async fn download_item_retries_transient_http_status_and_writes_success() {
+    async fn download_item_retries_transient_status_and_interrupted_body() {
         let root = tempfile::tempdir().expect("tempdir should be available");
         let bytes = b"hello retry";
         let (url, request_count) = serve_http_responses(vec![
             http_response("503 Service Unavailable", ""),
+            // The connection closes before all 11 promised bytes arrive.
+            "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello".to_owned(),
             http_response(
                 "200 OK",
                 std::str::from_utf8(bytes).expect("fixture is utf8"),
@@ -24473,7 +24477,7 @@ version = "safeVersion"
             .expect("transient failure should retry");
 
         assert_eq!(outcome, DownloadOutcome::Downloaded);
-        assert_eq!(request_count.load(Ordering::SeqCst), 2);
+        assert_eq!(request_count.load(Ordering::SeqCst), 3);
         assert_eq!(
             fs::read(Path::new(&item.destination)).expect("download should write"),
             bytes
