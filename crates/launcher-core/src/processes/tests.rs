@@ -1134,7 +1134,7 @@ fn process_log_export_writes_summary_and_output_lines() {
             },
             ProcessOutputLine {
                 stream: ProcessOutputStream::Stderr,
-                line: "warning".to_owned(),
+                line: "warning X-Api-Key: privatefixture".to_owned(),
             },
         ],
     };
@@ -1164,6 +1164,15 @@ fn process_log_export_writes_summary_and_output_lines() {
     assert!(!content.contains("env-secret-token"));
     assert!(content.contains("Stdout: hello"));
     assert!(content.contains("Stderr: warning"));
+    assert!(!content.contains("privatefixture"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&exported.path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
 }
 
 #[test]
@@ -1177,7 +1186,7 @@ fn process_arg_redaction_hides_access_tokens() {
         "--token=inline-secret".to_owned(),
     ];
 
-    let redacted = redact_process_args(&args);
+    let redacted = log::redact_process_args(&args);
 
     assert_eq!(
         redacted,
