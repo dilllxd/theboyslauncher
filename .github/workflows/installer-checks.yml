@@ -22,7 +22,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tools -p 'test_*launcher.py'
@@ -45,7 +45,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_GPUI_RELEASE_DEBUG: '0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/installer-rust

@@ -68,12 +68,12 @@ jobs:
             trap 'echo "$?" > "$RUNNER_TEMP/rust.status"' EXIT
             rustup toolchain install stable --profile minimal --no-self-update
           ) </dev/null >"$RUNNER_TEMP/rust.log" 2>&1 &
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Restore latest Windows dependencies
         if: runner.os == 'Windows' && github.event_name == 'pull_request'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.NATIVE_CACHE_PATHS }}
           key: native-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
@@ -103,7 +103,7 @@ jobs:
       - name: Restore native dependencies
         if: runner.os != 'Windows' || github.event_name != 'pull_request'
         id: deps
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.NATIVE_CACHE_PATHS }}
           key: native-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
@@ -124,7 +124,7 @@ jobs:
         run: cargo clean --locked --workspace
       - name: Save native dependencies for pull requests
         if: github.event_name == 'push' && steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.NATIVE_CACHE_PATHS }}
           key: ${{ steps.deps.outputs.cache-primary-key }}
