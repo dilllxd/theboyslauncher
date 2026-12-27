@@ -1185,16 +1185,18 @@ impl Desktop {
                     ))
                 }),
         );
-        // Follow long lists without introducing a second scrolling surface.
-        // Stop at the last screen of rows so the bottom actions stay reachable.
-        let follow = (scroll - 96.).clamp(0., (top - f32::from(viewport)).max(0.));
+        // Show the chosen pack next to the selection, without repositioning
+        // the whole panel on every wheel event or extending the list.
+        let anchor = self
+            .library_detail_y
+            .min((top - f32::from(viewport)).max(0.));
         page = page.child(
             div()
                 .flex()
                 .items_start()
                 .gap_6()
                 .child(pack_list)
-                .child(detail.mt(px(follow))),
+                .child(detail.mt(px(anchor))),
         );
         page
     }

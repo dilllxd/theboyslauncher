@@ -160,6 +160,7 @@ struct Desktop {
     root_focus: FocusHandle,
     memory_focus: FocusHandle,
     page_scroll: ScrollHandle,
+    library_detail_y: f32,
     started: std::time::Instant,
     startup_report: bool,
     first_frame_queued: bool,
@@ -330,6 +331,7 @@ impl Desktop {
             root_focus: cx.focus_handle(),
             memory_focus: cx.focus_handle().tab_stop(true),
             page_scroll: ScrollHandle::new(),
+            library_detail_y: 0.,
             started,
             startup_report: args.iter().any(|a| a == "--startup-report"),
             first_frame_queued: false,
@@ -424,6 +426,7 @@ impl Desktop {
         };
         cx.observe(&app.search, |_, _, cx| cx.notify()).detach();
         cx.observe(&app.library_search, |app, _, cx| {
+            app.library_detail_y = 0.;
             app.page_scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         })
@@ -1015,6 +1018,7 @@ impl Desktop {
             Act::Page(_) | Act::Back | Act::StoreDetail(_) | Act::OpenProfile(_) | Act::EditProfile
         ) {
             self.page_scroll.set_offset(point(px(0.), px(0.)));
+            self.library_detail_y = 0.;
             self.recovery = None;
         }
         match action {
@@ -1120,7 +1124,10 @@ impl Desktop {
                 self.editing = None;
                 self.detail = None;
             }
-            Act::Select(i) => self.selected = i,
+            Act::Select(i) => {
+                self.selected = i;
+                self.library_detail_y = (-f32::from(self.page_scroll.offset().y) - 96.).max(0.);
+            }
             Act::Provider(i) => {
                 self.provider = i;
                 self.hits = Load::Ready(Vec::new());
