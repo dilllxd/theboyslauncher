@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -24,7 +25,7 @@ class FeedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publisher.merged_feed({"Assets": []}, feed)
 
-    def test_missing_or_truncated_package_blocks_every_platform_before_upload(self):
+    def test_missing_or_corrupt_package_blocks_every_platform_before_upload(self):
         with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
             gh.return_value = '{"prerelease":true,"assets":[]}'
             for target in ("dev-linux-x64", "dev-win-x64"):
@@ -33,12 +34,13 @@ class FeedTests(unittest.TestCase):
                 package = platform / f"TheBoysLauncher-5.0.0-dev.10-{target}-full.nupkg"
                 package.write_bytes(b"full")
                 feed = platform / f"releases.{target}.json"
-                feed.write_text(json.dumps({"Assets": [{"FileName": package.name, "Size": 4}]}))
+                feed.write_text(json.dumps({"Assets": [{"FileName": package.name, "Size": 4,
+                    "SHA256": hashlib.sha256(b"full").hexdigest().upper()}]}))
 
             # The last platform still has an installer, but lacks a valid package.
             (platform / "Setup.exe").touch()
             package.unlink()
-            for contents in (None, b"cut"):
+            for contents in (None, b"cut", b"fake"):
                 if contents:
                     package.write_bytes(contents)
                 with self.assertRaisesRegex(ValueError, package.name):
@@ -69,6 +71,40 @@ class FeedTests(unittest.TestCase):
             publisher.publish(Path(root), "owner/repo", "dev")
             self.assertEqual([a["FileName"] for a in json.loads(feed.read_text())["Assets"]],
                              [old, new.name])
+
+    def test_cross_platform_upload_skips_only_confirmed_copies_then_publishes_feeds(self):
+        with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
+            feeds = set()
+            packages = {}
+            assets = []
+            for name in ("linux", "windows", "mac"):
+                folder = Path(root) / name
+                folder.mkdir()
+                package = folder / f"{name}.nupkg"
+                package.write_bytes(b"new")
+                packages[name] = package
+                feed = folder / f"releases.{name}.json"
+                feed.write_text(json.dumps({"Assets": [{"FileName": package.name, "Size": 3}]}))
+                feeds.add(feed)
+                asset = {"name": package.name, "size": 3, "state": "uploaded"}
+                if name != "mac":
+                    data = b"new" if name == "linux" else b"old"
+                    asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+                assets.append(asset)
+
+            release = json.dumps({"prerelease": True, "assets": assets})
+            gh.side_effect = [release, "", RuntimeError("feed upload failed")]
+            with self.assertRaisesRegex(RuntimeError, "feed upload failed"):
+                publisher.publish(Path(root), "owner/repo", "dev")
+            self.assertEqual(gh.call_count, 3)
+            self.assertEqual(gh.call_args.args[3:-3], (sorted(feeds)[0],))
+
+            gh.reset_mock()
+            gh.side_effect = [release, "", "", "", ""]
+            publisher.publish(Path(root), "owner/repo", "dev")
+            _, uploads, *indexes = gh.call_args_list
+            self.assertEqual(set(uploads.args[3:-3]), {packages["windows"], packages["mac"]})
+            self.assertEqual([call.args[3:-3] for call in indexes], [(p,) for p in sorted(feeds)])
 
     def test_package_batch_must_succeed_before_feed_upload(self):
         with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
