@@ -10697,37 +10697,7 @@ pub fn download_item_matches(path: &Path, item: &DownloadItem) -> Result<bool> {
     }
 
     let bytes = fs::read(path)?;
-    if let Some(expected_size) = item.size {
-        if bytes.len() as u64 != expected_size {
-            return Ok(false);
-        }
-    }
-    if let Some(expected_sha1) = item.sha1.as_deref() {
-        if sha1_hex(&bytes) != expected_sha1 {
-            return Ok(false);
-        }
-    }
-    if let Some(expected_sha256) = item.sha256.as_deref() {
-        if sha256_hex(&bytes) != expected_sha256 {
-            return Ok(false);
-        }
-    }
-    if let Some(expected_sha512) = item.sha512.as_deref() {
-        if sha512_hex(&bytes) != expected_sha512 {
-            return Ok(false);
-        }
-    }
-    if let Some(expected_md5) = item.md5.as_deref() {
-        if md5_hex(&bytes) != expected_md5 {
-            return Ok(false);
-        }
-    }
-    if let Some(expected_murmur2) = item.murmur2.as_deref() {
-        if murmur2_fingerprint(&bytes).to_string() != expected_murmur2 {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(validate_download_bytes(item, &bytes).is_ok())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10778,6 +10748,12 @@ fn validate_download_bytes(item: &DownloadItem, bytes: &[u8]) -> Result<()> {
             "download '{}' murmur2 mismatch",
             item.id
         );
+    }
+    // Forge and NeoForge installer URLs have no expected size or digest.
+    // Check the same metadata that launch preparation needs before caching.
+    if item.kind == DownloadKind::ModLoaderInstaller {
+        extract_modloader_installer_metadata(bytes)
+            .with_context(|| format!("Invalid installer for '{}'", item.id))?;
     }
     Ok(())
 }
@@ -24627,6 +24603,41 @@ version = "safeVersion"
             bytes
         );
         assert!(download_item_matches(&destination, &item).expect("match checks"));
+    }
+
+    #[test]
+    fn damaged_installer_can_be_repaired_without_accepting_bad_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installer.jar");
+        let item = DownloadItem {
+            id: "forge-installer".into(),
+            kind: DownloadKind::ModLoaderInstaller,
+            url: "https://example.invalid/installer.jar".into(),
+            destination: display_path(&path),
+            sha1: None,
+            sha256: None,
+            sha512: None,
+            md5: None,
+            murmur2: None,
+            size: None,
+        };
+        fs::write(&path, b"interrupted").unwrap();
+        assert!(!download_item_matches(&path, &item).unwrap());
+        assert!(write_download_item_bytes(&item, b"not a jar").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"interrupted");
+        let valid = dir.path().join("valid.jar");
+        write_zip_archive(
+            &valid,
+            &[(
+                "version.json",
+                generated_forge_version_json_fixture().as_bytes(),
+            )],
+        );
+        assert_eq!(
+            write_download_item_bytes(&item, &fs::read(valid).unwrap()).unwrap(),
+            DownloadOutcome::Downloaded
+        );
+        assert!(download_item_matches(&path, &item).unwrap());
     }
 
     #[test]
