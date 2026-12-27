@@ -119,15 +119,17 @@ pub fn with_manifest(root: &std::path::Path, mut policy: Policy) -> Policy {
     policy
 }
 pub fn load(id: &str) -> Policy {
-    let policy = crate::library::profile_root(id)
+    crate::library::profile_root(id)
+        .map(|root| load_at(&root))
+        .unwrap_or_default()
+}
+pub fn load_at(root: &std::path::Path) -> Policy {
+    let policy = crate::library::child(root, std::path::Path::new(".memory.json"))
         .ok()
-        .and_then(|r| crate::library::child(&r, std::path::Path::new(".memory.json")).ok())
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    crate::library::profile_root(id)
-        .map(|root| with_manifest(&root, policy))
-        .unwrap_or(policy)
+    with_manifest(root, policy)
 }
 pub fn save(id: &str, p: Policy) -> anyhow::Result<()> {
     let root = crate::library::profile_root(id)?;

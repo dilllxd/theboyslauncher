@@ -173,7 +173,7 @@ struct Desktop {
     machine: ram::Machine,
     illustrations: [Arc<Image>; 2],
     app_mark: Arc<Image>,
-    icons: std::collections::HashMap<String, std::path::PathBuf>,
+    pack_details: std::collections::HashMap<String, library::PackDetails>,
     store_pending: Option<(store::Pack, bool)>,
 
     hovered_play: Option<String>,
@@ -182,7 +182,6 @@ struct Desktop {
     console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
-    art_accents: std::collections::HashMap<String, u32>,
     editor_saved: String,
     editor_saving: Option<String>,
     editor_save_task: Option<Task<()>>,
@@ -383,7 +382,7 @@ impl Desktop {
                     include_bytes!("../assets/dylan.jpg").to_vec(),
                 )),
             ],
-            icons: std::collections::HashMap::new(),
+            pack_details: Default::default(),
             store_pending: None,
 
             hovered_play: None,
@@ -392,11 +391,6 @@ impl Desktop {
             console,
             burst_play: None,
             effect_nonce: 0,
-            art_accents: [
-                ("winterpack".into(), theme::accessible_accent(0xa6a6bb)),
-                ("dylans-modpack".into(), theme::accessible_accent(0xa6a6b0)),
-            ]
-            .into(),
             editor_saved: String::new(),
             editor_saving: None,
             editor_save_task: None,
@@ -603,6 +597,10 @@ impl Desktop {
                 self.catalog_status = source;
                 self.detail = self.detail.filter(|i| *i < self.packs.len());
             }
+            Message::PackDetails(details) => self.pack_details = details,
+            Message::Artwork(id, details) => {
+                self.pack_details.insert(id, details);
+            }
             Message::Snapshot(profiles, settings, account) => {
                 let selected_id = self.profiles.get(self.selected).map(|p| p.id.clone());
                 self.profiles = profiles;
@@ -613,20 +611,6 @@ impl Desktop {
                 }
                 self.profiles
                     .sort_by(|a, b| b.last_played.cmp(&a.last_played));
-                self.icons.clear();
-                for p in &self.profiles {
-                    if let Some(accent) = library::metadata(&p.id).accent {
-                        self.art_accents
-                            .insert(p.id.clone(), theme::accessible_accent(accent));
-                    }
-                    if let (Ok(root), Some(icon)) =
-                        (library::profile_root(&p.id), library::metadata(&p.id).icon)
-                    {
-                        if let Ok(path) = library::child(&root, std::path::Path::new(&icon)) {
-                            self.icons.insert(p.id.clone(), path);
-                        }
-                    }
-                }
                 self.selected = selected_id
                     .and_then(|id| self.profiles.iter().position(|p| p.id == id))
                     .unwrap_or(self.selected.min(self.profiles.len().saturating_sub(1)));
@@ -771,19 +755,6 @@ impl Desktop {
                 self.auth_url = None;
                 self.error = result.is_err();
                 self.status = model::clean(&result.unwrap_or_else(|e| e));
-                if let Some(p) = self.profiles.get(self.selected) {
-                    if let Some(accent) = library::metadata(&p.id).accent {
-                        self.art_accents
-                            .insert(p.id.clone(), theme::accessible_accent(accent));
-                    }
-                    if let (Ok(root), Some(icon)) =
-                        (library::profile_root(&p.id), library::metadata(&p.id).icon)
-                    {
-                        if let Ok(path) = library::child(&root, std::path::Path::new(&icon)) {
-                            self.icons.insert(p.id.clone(), path);
-                        }
-                    }
-                }
                 if let Some(fingerprint) = self.editor_saving.take() {
                     if self.error {
                         self.editor_save_error = Some(self.status.clone());

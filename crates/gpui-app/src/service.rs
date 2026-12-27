@@ -30,17 +30,34 @@ struct PreparationRecipe {
     pending: bool,
 }
 
-fn collect_discovery_origins(
+#[derive(Default)]
+struct RecipeSnapshot {
+    origins: std::collections::HashMap<String, (String, String)>,
+    pending: Vec<String>,
+}
+
+fn collect_recipes(
     profiles: &[ProfileSummary],
     mut read_recipe: impl FnMut(&str) -> Result<Option<PreparationRecipe>>,
-) -> std::collections::HashMap<String, (String, String)> {
-    profiles
-        .iter()
-        .filter_map(|profile| {
-            let recipe = read_recipe(&profile.id).ok().flatten()?;
-            Some((profile.id.clone(), recipe.discovery_origin?))
-        })
-        .collect()
+) -> RecipeSnapshot {
+    let mut snapshot = RecipeSnapshot::default();
+    for profile in profiles {
+        let id = &profile.id;
+        match read_recipe(id) {
+            Ok(Some(recipe)) => {
+                if let Some(origin) = recipe.discovery_origin {
+                    snapshot.origins.insert(id.clone(), origin);
+                }
+                if recipe.pending {
+                    snapshot.pending.push(id.clone());
+                }
+            }
+            Ok(None) => {}
+            // A damaged recipe must not expose Play as ready.
+            Err(_) => snapshot.pending.push(id.clone()),
+        }
+    }
+    snapshot
 }
 
 #[derive(Clone)]
@@ -75,6 +92,8 @@ pub enum Command {
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
+    PackDetails(std::collections::HashMap<String, crate::library::PackDetails>),
+    Artwork(String, crate::library::PackDetails),
     ModsChanged(String),
     Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     ImportFound(Vec<launcher_core::imports::ImportSource>),
@@ -360,6 +379,11 @@ impl Service {
                     .context("Pack not found")?;
                 self.ensure_mutable(&p)?;
                 crate::library::set_icon(&id, &path)?;
+                let root =
+                    PathBuf::from(core::prepare_launcher_directories()?.data_dir).join("profiles");
+                if let Some(details) = crate::library::details_at(&root, &id) {
+                    self.send(Message::Artwork(id, details))?;
+                }
                 Ok("Pack artwork saved".into())
             }
             Command::ImportScan => {
@@ -431,8 +455,10 @@ impl Service {
                 // first frame or turn a temporary outage into a signed-out UI.
                 self.snapshot()?;
                 let _account = self.account_lock.lock().await;
-                let _ = self.current_minecraft_session().await;
-                self.snapshot()?;
+                let saved = core::load_minecraft_session()?;
+                if let Ok(Some(_)) = self.refresh_if_needed(saved.as_ref()).await {
+                    self.snapshot()?;
+                }
                 Ok("Library refreshed".into())
             }
             Command::Search(provider, query) => {
@@ -820,19 +846,28 @@ impl Service {
         }
         Ok(recipe)
     }
-    fn recipe_path(&self, id: &str) -> Result<PathBuf> {
-        ensure!(crate::store::safe_id(id), "Unsafe pack id");
+    fn recipe_root() -> Result<PathBuf> {
         let dirs = core::prepare_launcher_directories()?;
         let root = PathBuf::from(dirs.data_dir).join("preparations");
         std::fs::create_dir_all(&root)?;
+        Ok(root)
+    }
+    fn recipe_path(&self, id: &str) -> Result<PathBuf> {
+        Self::recipe_path_in(&Self::recipe_root()?, id)
+    }
+    fn recipe_path_in(root: &std::path::Path, id: &str) -> Result<PathBuf> {
+        ensure!(crate::store::safe_id(id), "Unsafe pack id");
         // Not under the instance root, where imported archive overrides are untrusted.
-        crate::library::child(&root, std::path::Path::new(&format!("{id}.json")))
+        crate::library::child(root, std::path::Path::new(&format!("{id}.json")))
     }
     fn save_recipe(&self, id: &str, recipe: &PreparationRecipe) -> Result<()> {
         crate::store::atomic_json(&self.recipe_path(id)?, recipe)
     }
     fn load_recipe(&self, id: &str) -> Result<Option<PreparationRecipe>> {
-        let path = self.recipe_path(id)?;
+        Self::load_recipe_in(&Self::recipe_root()?, id)
+    }
+    fn load_recipe_in(root: &std::path::Path, id: &str) -> Result<Option<PreparationRecipe>> {
+        let path = Self::recipe_path_in(root, id)?;
         match std::fs::read(path) {
             Ok(bytes) => Ok(Some(
                 serde_json::from_slice(&bytes).context("Pack preparation record is damaged")?,
@@ -905,11 +940,19 @@ impl Service {
     // switching/removal. Never refresh a snapshot over a newly selected account.
     async fn current_minecraft_session(&self) -> Result<Option<StoredMinecraftSession>> {
         let saved = core::load_minecraft_session()?;
-        let Some(session) = &saved else {
+        Ok(self.refresh_if_needed(saved.as_ref()).await?.or(saved))
+    }
+
+    // Return only a replacement session. Startup already published the saved one.
+    async fn refresh_if_needed(
+        &self,
+        saved: Option<&StoredMinecraftSession>,
+    ) -> Result<Option<StoredMinecraftSession>> {
+        let Some(session) = saved else {
             return Ok(None);
         };
         if !session_needs_refresh(session.expires_at_unix_seconds, now()) {
-            return Ok(saved);
+            return Ok(None);
         }
         match core::refresh_saved_minecraft_session().await {
             Ok(session) => Ok(Some(session)),
@@ -950,23 +993,31 @@ impl Service {
     fn snapshot(&self) -> Result<()> {
         // Rebuild the complete identity map, including an empty map, to clear deleted packs.
         let profiles = core::load_profiles()?;
-        let origins = collect_discovery_origins(&profiles, |id| self.load_recipe(id));
+        let root = Self::recipe_root().ok();
+        let RecipeSnapshot {
+            origins,
+            mut pending,
+        } = collect_recipes(&profiles, |id| {
+            Self::load_recipe_in(root.as_deref().context("Pack records unavailable")?, id)
+        });
+        let profiles_root =
+            PathBuf::from(core::prepare_launcher_directories()?.data_dir).join("profiles");
+        let details = profiles
+            .iter()
+            .filter_map(|p| {
+                crate::library::details_at(&profiles_root, &p.id)
+                    .map(|details| (p.id.clone(), details))
+            })
+            .collect();
+        self.send(Message::PackDetails(details))?;
         // Never forward stored sessions or tokens to the UI.
         self.send(Message::Snapshot(
-            profiles.clone(),
+            profiles,
             core::load_settings()?,
             core::load_minecraft_session()?.map(|s| s.session.username),
         ))?;
         self.send(Message::DiscoveryOrigins(origins))?;
-        let pending = profiles
-            .into_iter()
-            .filter(|p| self.preparations.existing(&p.id).is_none())
-            .filter_map(|p| match self.load_recipe(&p.id) {
-                Ok(Some(recipe)) if recipe.pending => Some(p.id),
-                Err(_) => Some(p.id), // A damaged recipe must not expose Play as ready.
-                _ => None,
-            })
-            .collect();
+        pending.retain(|id| self.preparations.existing(id).is_none());
         self.send(Message::PendingPreparations(pending))?;
         self.send_accounts()?;
         Ok(())
@@ -1561,7 +1612,7 @@ mod tests {
             Service::pending_profile("second".into(), "Same title".into()),
             Service::pending_profile("third".into(), "Same title".into()),
         ];
-        let origins = collect_discovery_origins(&profiles, |id| {
+        let RecipeSnapshot { origins, .. } = collect_recipes(&profiles, |id| {
             Ok(Some(origin_recipe(Some(if id == "first" {
                 ("modrinth", "123")
             } else if id == "second" {
@@ -1593,13 +1644,26 @@ mod tests {
                 _ => anyhow::bail!("fixture unreadable receipt"),
             }
         };
-        let original = collect_discovery_origins(&profiles, lookup);
+        let mut reads = Vec::new();
+        let snapshot = collect_recipes(&profiles, |id| {
+            reads.push(id.to_owned());
+            let mut recipe = lookup(id)?;
+            if let Some(recipe) = &mut recipe {
+                recipe.pending = id == "stable-id";
+            }
+            Ok(recipe)
+        });
+        assert_eq!(reads, ["stable-id", "legacy", "missing", "damaged"]);
+        assert_eq!(snapshot.pending, ["stable-id", "damaged"]);
+        let original = snapshot.origins;
         profiles[0].name = "Renamed locally".into();
-        assert_eq!(collect_discovery_origins(&profiles, lookup), original);
+        assert_eq!(collect_recipes(&profiles, lookup).origins, original);
         assert_eq!(original.len(), 1);
         profiles.remove(0);
-        assert!(collect_discovery_origins(&profiles, lookup).is_empty());
-        assert!(collect_discovery_origins(&[], |_| panic!("no orphan receipt reads")).is_empty());
+        assert!(collect_recipes(&profiles, lookup).origins.is_empty());
+        assert!(collect_recipes(&[], |_| panic!("no orphan receipt reads"))
+            .origins
+            .is_empty());
     }
     #[test]
     fn phase_percentages_are_monotonic_and_never_ready_early() {
@@ -1771,9 +1835,14 @@ mod tests {
         settings.offline_username = "TerminalPlayer".into();
         core::save_settings(&settings).unwrap();
         s.run(Command::Refresh).await;
-        assert!(rx
+        let refreshed = rx
             .try_iter()
-            .any(|m| matches!(m,Message::Snapshot(_,s,_) if s.offline_username=="TerminalPlayer")));
+            .filter_map(|msg| match msg {
+                Message::Snapshot(_, settings, _) => Some(settings.offline_username),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(refreshed, ["TerminalPlayer"]);
         let brand_new = core::create_profile(CreateProfileRequest {
             name: "Immediate cancellation fixture".into(),
             game_version: "1.21.8".into(),

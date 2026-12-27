@@ -77,7 +77,7 @@ fn field(label: &str, input: &Entity<TextInput>) -> Div {
 
 impl Desktop {
     fn art(&self, _index: usize, id: Option<&str>) -> AnyElement {
-        let image = if let Some(path) = id.and_then(|id| self.icons.get(id)) {
+        let image = if let Some(path) = id.and_then(|id| self.pack_details.get(id)?.icon.as_ref()) {
             Some(img(path.clone()))
         } else {
             match id {
@@ -188,13 +188,12 @@ impl Desktop {
             .and_then(|p| p.accent.as_deref())
             .and_then(theme::parse_hex)
             .map(theme::accessible_accent)
-            .or_else(|| self.art_accents.get(id).copied())
-            .unwrap_or_else(|| {
-                if id.is_empty() {
-                    LIME
-                } else {
-                    theme::fallback_accent(id)
-                }
+            .or_else(|| self.pack_details.get(id).and_then(|d| d.accent))
+            .unwrap_or_else(|| match id {
+                "winterpack" => theme::accessible_accent(0xa6a6bb),
+                "dylans-modpack" => theme::accessible_accent(0xa6a6b0),
+                "" => LIME,
+                _ => theme::fallback_accent(id),
             })
     }
     fn pack_effect(&self, id: &str) -> theme::Effect {
@@ -775,7 +774,10 @@ impl Desktop {
                     manual_mb: None,
                 }
             } else {
-                ram::load(&p.id)
+                self.pack_details
+                    .get(&p.id)
+                    .map(|d| d.memory)
+                    .unwrap_or_default()
             },
         );
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
