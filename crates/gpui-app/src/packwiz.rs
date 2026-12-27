@@ -131,6 +131,27 @@ pub struct Delta {
     pub owned: BTreeMap<String, String>,
     expected: BTreeMap<String, Option<String>>,
 }
+// Defaults can seed a fresh pack. Once installed, the player owns the
+// whole world, including region files that don't exist in it yet.
+fn personal(name: &str) -> bool {
+    let first = name
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '.']);
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "saves"
+            | "screenshots"
+            | "options.txt"
+            | "optionsof.txt"
+            | "optionsshaders.txt"
+            | "servers.dat"
+            | "servers.dat_old"
+            | "hotbar.nbt"
+    )
+}
+
 pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delta> {
     let previous = normalized_ledger(root, previous)?;
     let mut d = Delta::default();
@@ -143,6 +164,15 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
         let target = child(root, relative)?;
         let name = relative_key(relative)?;
         ensure!(seen.insert(name.clone()), "Duplicate pack file");
+        if personal(&name) {
+            let top = name.split('/').next().context("Invalid pack file")?;
+            if !previous.source.is_empty() || root.join(top).try_exists()? {
+                if target.try_exists()? {
+                    d.kept.push(name);
+                }
+                continue;
+            }
+        }
         let disabled = if name.ends_with(".jar") {
             Some(child(root, &PathBuf::from(format!("{name}.disabled")))?)
         } else {
@@ -183,7 +213,7 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
     for (name, hash) in &previous.files {
         if !seen.contains(name) {
             let path = child(root, Path::new(name))?;
-            if path.is_file() && digest(&path)? == *hash {
+            if !personal(name) && path.is_file() && digest(&path)? == *hash {
                 d.remove.push(path);
             } else if path.exists() {
                 d.kept.push(name.clone());
@@ -270,7 +300,9 @@ pub async fn apply(
                 installed_hash: result.is_ok().then(|| hash.clone()),
             });
             result?;
-            delta.owned.insert(name, hash);
+            if !personal(&name) {
+                delta.owned.insert(name, hash);
+            }
         }
         for target in &delta.remove {
             let relative = target.strip_prefix(root)?;
@@ -580,6 +612,40 @@ mod tests {
         crate::store::atomic_json(&ledger_path(root).unwrap(), &ledger).unwrap();
         ledger
     }
+    #[tokio::test]
+    async fn updates_leave_personal_files_alone_even_if_a_legacy_ledger_owns_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        let personal = [
+            "saves/My world/level.dat",
+            "saves/My world/region/r.0.0.mca",
+            "screenshots/memory.png",
+            "options.txt",
+            "optionsof.txt",
+            "servers.dat",
+        ];
+        owned(r, &personal);
+        let files = DownloadPlan {
+            version_id: "2".into(),
+            items: vec![
+                item(r, "saves/My world/level.dat", b"replacement"),
+                item(r, "saves/My world/region/r.0.1.mca", b"injected"),
+                item(r, "options.txt", b"replacement"),
+            ],
+        };
+        let delta = plan(r, &files, &load(r).unwrap()).unwrap();
+        assert!(delta.download.is_empty());
+        assert!(delta.remove.is_empty());
+        apply(r, &files, "fixture", "2", |_, _| Ok(()))
+            .await
+            .unwrap();
+        for file in personal {
+            assert_eq!(std::fs::read(r.join(file)).unwrap(), b"old");
+        }
+        assert!(load(r).unwrap().files.is_empty());
+        assert!(!r.join("saves/My world/region/r.0.1.mca").exists());
+    }
+
     #[tokio::test]
     async fn preserved_defaults_survive_removal_from_a_later_index() {
         let root = tempfile::tempdir().unwrap();
