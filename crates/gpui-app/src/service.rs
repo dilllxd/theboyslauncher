@@ -290,12 +290,15 @@ impl Service {
     pub async fn run(&self, command: Command) {
         // Error strings from OAuth/HTTP clients may include credentials or callback codes.
         let sensitive = matches!(command, Command::Login);
+        let refreshing = matches!(command, Command::Refresh);
         let result = self.execute(command).await;
         let result = result.map_err(|e| {
             if e.is::<core::MicrosoftSignInCancelled>() {
                 "Microsoft sign-in was cancelled.".to_owned()
             } else if sensitive {
                 "Sign-in failed. Check your connection and sign in again.".to_owned()
+            } else if refreshing && e.is::<serde_json::Error>() {
+                "Couldn’t read saved launcher data. Check your launcher files and try again.".into()
             } else {
                 operation_error(&e)
             }

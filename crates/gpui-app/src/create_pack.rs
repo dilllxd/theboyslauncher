@@ -685,10 +685,10 @@ impl Desktop {
         let mut mc = self.pack_section("Minecraft version");
         match &p.versions {
             Load::Loading => mc = mc.child(self.pack_note("Loading Minecraft versions...", MUTED)),
-            Load::Failed(e) => {
+            Load::Failed(_) => {
                 mc = mc
                     .child(self.pack_note(
-                        format!("Could not load Minecraft versions. Check your connection. {e}"),
+                        "Couldn’t load Minecraft versions. Check your connection and try again.",
                         RED,
                     ))
                     .child(div().flex().child(self.pack_chip(
