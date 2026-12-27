@@ -473,166 +473,75 @@ fn installed_pack_profile_updates_metadata_and_keeps_launch_customizations() {
 fn update_profile_rejects_invalid_or_empty_changes() {
     let root = tempfile::tempdir().expect("tempdir should be available");
     let path = root.path().join("profiles.json");
-    load_profiles_from_path(&path).expect("profiles should seed");
-
-    assert!(update_profile_at_path(
-        &path,
+    let pack = winterpack_profile_fixture();
+    save_profiles_to_path(&path, std::slice::from_ref(&pack)).unwrap();
+    let empty = UpdateProfileRequest {
+        id: pack.id.clone(),
+        name: None,
+        loader: None,
+        game_version: None,
+        memory_mb: None,
+        jvm_args: None,
+        resolution: None,
+        clear_resolution: false,
+        default_server: None,
+        clear_default_server: false,
+        java_runtime_override_path: None,
+        clear_java_runtime_override: false,
+    };
+    for request in [
+        empty.clone(),
         UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: None,
-            loader: None,
-            game_version: None,
-            memory_mb: None,
-            jvm_args: None,
-            resolution: None,
-            clear_resolution: false,
-            default_server: None,
-            clear_default_server: false,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
+            name: Some(" ".into()),
+            ..empty.clone()
         },
-    )
-    .is_err());
-    assert!(update_profile_at_path(
-        &path,
         UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: Some(" ".to_owned()),
-            loader: None,
-            game_version: None,
-            memory_mb: None,
-            jvm_args: None,
-            resolution: None,
-            clear_resolution: false,
-            default_server: None,
-            clear_default_server: false,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
-        },
-    )
-    .is_err());
-    assert!(update_profile_at_path(
-        &path,
-        UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: None,
-            loader: None,
-            game_version: None,
             memory_mb: Some(256),
-            jvm_args: None,
-            resolution: None,
-            clear_resolution: false,
-            default_server: None,
-            clear_default_server: false,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
+            ..empty.clone()
         },
-    )
-    .is_err());
-    assert!(update_profile_at_path(
-        &path,
         UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: None,
-            loader: None,
-            game_version: None,
-            memory_mb: None,
-            jvm_args: Some(vec!["-Xmx16G".to_owned()]),
-            resolution: None,
-            clear_resolution: false,
-            default_server: None,
-            clear_default_server: false,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
+            jvm_args: Some(vec!["-Xmx16G".into()]),
+            ..empty.clone()
         },
-    )
-    .is_err());
-    assert!(update_profile_at_path(
-        &path,
         UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: None,
-            loader: None,
-            game_version: None,
-            memory_mb: None,
-            jvm_args: None,
             resolution: Some(ProfileResolution {
                 width: 100,
                 height: 100,
             }),
-            clear_resolution: false,
-            default_server: None,
-            clear_default_server: false,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
+            ..empty.clone()
         },
-    )
-    .is_err());
-    assert!(update_profile_at_path(
-        &path,
         UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: None,
-            loader: None,
-            game_version: None,
-            memory_mb: None,
-            jvm_args: None,
-            resolution: None,
-            clear_resolution: false,
             default_server: Some(ServerLaunchTarget {
                 name: None,
-                address: "bad address".to_owned(),
+                address: "bad address".into(),
                 port: Some(25565),
             }),
-            clear_default_server: false,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
+            ..empty.clone()
         },
-    )
-    .is_err());
-    assert!(update_profile_at_path(
-        &path,
         UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: None,
-            loader: None,
-            game_version: None,
-            memory_mb: None,
-            jvm_args: None,
             resolution: Some(ProfileResolution {
                 width: 1280,
                 height: 720,
             }),
             clear_resolution: true,
-            default_server: None,
-            clear_default_server: false,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
+            ..empty.clone()
         },
-    )
-    .is_err());
-    assert!(update_profile_at_path(
-        &path,
         UpdateProfileRequest {
-            id: "winterpack".to_owned(),
-            name: None,
-            loader: None,
-            game_version: None,
-            memory_mb: None,
-            jvm_args: None,
-            resolution: None,
-            clear_resolution: false,
             default_server: Some(ServerLaunchTarget {
-                name: Some("Cabin".to_owned()),
-                address: "play.example.test".to_owned(),
+                name: Some("Cabin".into()),
+                address: "play.example.test".into(),
                 port: Some(25565),
             }),
             clear_default_server: true,
-            java_runtime_override_path: None,
-            clear_java_runtime_override: false,
+            ..empty
         },
-    )
-    .is_err());
+    ] {
+        assert!(
+            update_profile_at_path(&path, request.clone()).is_err(),
+            "accepted {request:?}"
+        );
+    }
+    assert_eq!(load_profiles_from_path(&path).unwrap(), [pack]);
 }
 
 #[test]
