@@ -33,8 +33,6 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 toml.workspace = true
 
 zip = { version = "2", default-features = false, features = ["deflate"] }
-
-[dev-dependencies]
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]

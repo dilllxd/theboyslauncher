@@ -804,8 +804,11 @@ impl Desktop {
                 // Discovery follows refresh rather than racing the single-flight
                 // service. Persist even an empty scan so later launches stay quiet.
                 if self.auto_import && !self.preferences.importer_checked {
-                    self.preferences.importer_checked = true;
-                    if store::save_preferences(&self.preferences).is_ok() {
+                    if self
+                        .preferences
+                        .change(|p| p.importer_checked = true, store::save_preferences)
+                        .is_ok()
+                    {
                         self.dispatch(Command::ImportScan, cx);
                         cx.notify();
                         return;
@@ -886,6 +889,24 @@ impl Desktop {
         }
     }
 
+    fn change_preferences(&mut self, edit: impl FnOnce(&mut store::Preferences)) -> bool {
+        if self.preview {
+            edit(&mut self.preferences);
+            return true;
+        }
+        if self
+            .preferences
+            .change(edit, store::save_preferences)
+            .is_err()
+        {
+            self.error = true;
+            self.status =
+                "Couldn’t save that setting. Your previous choice is still in use.".into();
+            return false;
+        }
+        true
+    }
+
     fn act(&mut self, action: Act, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_some()
             && !matches!(
@@ -927,17 +948,22 @@ impl Desktop {
             self.page_scroll.set_offset(point(px(0.), px(0.)));
         }
         match action {
-            Act::ToggleMotion | Act::ToggleSeason => {
-                if matches!(action, Act::ToggleMotion) {
-                    self.preferences.reduce_motion = !self.preferences.reduce_motion;
-                } else {
-                    self.preferences.season = self.preferences.season.next();
-                }
-                if !self.preview {
-                    if let Err(e) = store::save_preferences(&self.preferences) {
-                        self.error = true;
-                        self.status = e.to_string();
-                    }
+            Act::ToggleMotion => {
+                self.change_preferences(|p| p.reduce_motion = !p.reduce_motion);
+            }
+            Act::ToggleSeason => {
+                self.change_preferences(|p| p.season = p.season.next());
+            }
+            Act::ToggleSource(modrinth) => {
+                if self.change_preferences(|p| {
+                    let enabled = if modrinth {
+                        &mut p.modrinth
+                    } else {
+                        &mut p.curseforge
+                    };
+                    *enabled = !*enabled;
+                }) {
+                    self.provider = 0;
                 }
             }
             Act::Advanced => self.advanced = !self.advanced,
@@ -1341,20 +1367,6 @@ impl Desktop {
                         self.modal = Some(Modal::CloseForUpdate);
                     } else {
                         self.dispatch(Command::StoreInstall(pack, update), cx);
-                    }
-                }
-            }
-            Act::ToggleSource(modrinth) => {
-                if modrinth {
-                    self.preferences.modrinth = !self.preferences.modrinth;
-                } else {
-                    self.preferences.curseforge = !self.preferences.curseforge;
-                }
-                self.provider = 0;
-                if !self.preview {
-                    if let Err(e) = store::save_preferences(&self.preferences) {
-                        self.error = true;
-                        self.status = e.to_string();
                     }
                 }
             }

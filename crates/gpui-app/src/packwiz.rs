@@ -216,7 +216,7 @@ pub async fn apply(
         Path::new(&format!(".packwiz-stage-{}", uuid::Uuid::new_v4())),
     )?;
     std::fs::create_dir(&stage)?;
-    let cleanup = Stage(stage.clone());
+    let cleanup = Stage(Some(stage.clone()));
     let mut download = DownloadPlan {
         version_id: files.version_id.clone(),
         items: vec![],
@@ -234,13 +234,15 @@ pub async fn apply(
     // All network and hash validation succeeds before the first installed file changes.
     let backup = stage.join(".rollback");
     std::fs::create_dir(&backup)?;
-    let mut changes: Vec<(PathBuf, Option<PathBuf>)> = vec![];
+    let mut changes = Vec::new();
     let result = (|| -> Result<()> {
-        for (index, item) in delta.download.iter().enumerate() {
+        for item in &delta.download {
             let target = PathBuf::from(&item.destination);
             let relative = target.strip_prefix(root)?;
             child(root, relative)?;
             let name = relative_key(relative)?;
+            let staged = child(&stage, relative)?;
+            let hash = digest(&staged)?;
             let current = if target.exists() {
                 Some(digest(&target)?)
             } else {
@@ -251,18 +253,21 @@ pub async fn apply(
                 CHANGED_WHILE_DOWNLOADING
             );
             let prior = if current.is_some() {
-                let b = backup.join(index.to_string());
-                std::fs::rename(&target, &b)?;
-                Some(b)
+                Some(back_up(&target, &backup, relative)?)
             } else {
+                std::fs::create_dir_all(target.parent().context("Missing parent")?)?;
                 None
             };
-            changes.push((target.clone(), prior));
-            std::fs::create_dir_all(target.parent().context("Missing parent")?)?;
-            std::fs::rename(child(&stage, relative)?, &target)?;
-            delta.owned.insert(name, digest(&target)?);
+            let result = std::fs::rename(staged, &target);
+            changes.push(Change {
+                target,
+                prior,
+                installed_hash: result.is_ok().then(|| hash.clone()),
+            });
+            result?;
+            delta.owned.insert(name, hash);
         }
-        for (index, target) in delta.remove.iter().enumerate() {
+        for target in &delta.remove {
             let relative = target.strip_prefix(root)?;
             child(root, relative)?;
             ensure!(
@@ -270,9 +275,11 @@ pub async fn apply(
                     && old.files.get(&relative_key(relative)?) == Some(&digest(target)?),
                 CHANGED_WHILE_DOWNLOADING
             );
-            let b = backup.join(format!("removed-{index}"));
-            std::fs::rename(target, &b)?;
-            changes.push((target.clone(), Some(b)));
+            changes.push(Change {
+                target: target.clone(),
+                prior: Some(back_up(target, &backup, relative)?),
+                installed_hash: None,
+            });
         }
         crate::store::atomic_json(
             &ledger_path(root)?,
@@ -285,11 +292,12 @@ pub async fn apply(
         Ok(())
     })();
     if let Err(e) = result {
-        for (target, backup) in changes.into_iter().rev() {
-            let _ = std::fs::remove_file(&target);
-            if let Some(backup) = backup {
-                let _ = std::fs::rename(backup, target);
-            }
+        if !cleanup.rollback(root, changes) {
+            // Keep the originals under their pack-relative names for recovery.
+            return Err(e.context(format!(
+                "Couldn’t restore all pack files. Check {}/.rollback in the pack folder",
+                stage.file_name().unwrap_or_default().to_string_lossy()
+            )));
         }
         return Err(e);
     }
@@ -297,6 +305,43 @@ pub async fn apply(
     drop(cleanup);
     Ok(kept)
 }
+fn back_up(target: &Path, backup: &Path, relative: &Path) -> Result<PathBuf> {
+    let prior = child(backup, relative)?;
+    std::fs::create_dir_all(prior.parent().context("Missing backup folder")?)?;
+    std::fs::rename(target, &prior)?;
+    Ok(prior)
+}
+
+struct Change {
+    target: PathBuf,
+    prior: Option<PathBuf>,
+    installed_hash: Option<String>,
+}
+
+impl Change {
+    fn restore(&self, root: &Path) -> Result<()> {
+        child(root, self.target.strip_prefix(root)?)?;
+        if self.target.try_exists()? {
+            // A new or changed file belongs to the player, even on rollback.
+            let hash = self
+                .installed_hash
+                .as_ref()
+                .context(CHANGED_WHILE_DOWNLOADING)?;
+            ensure!(
+                self.target.is_file() && digest(&self.target)? == *hash,
+                CHANGED_WHILE_DOWNLOADING
+            );
+            if self.prior.is_none() {
+                std::fs::remove_file(&self.target)?;
+            }
+        }
+        if let Some(prior) = &self.prior {
+            std::fs::rename(prior, &self.target)?;
+        }
+        Ok(())
+    }
+}
+
 pub async fn apply_optional_download_with_progress(
     root: &Path,
     item: &DownloadItem,
@@ -311,7 +356,7 @@ pub async fn apply_optional_download_with_progress(
         Path::new(&format!(".optional-{}", uuid::Uuid::new_v4())),
     )?;
     std::fs::create_dir(&stage)?;
-    let _cleanup = Stage(stage.clone());
+    let _cleanup = Stage(Some(stage.clone()));
     let mut copy = item.clone();
     copy.destination = stage.join("mod.jar").to_string_lossy().into_owned();
     core::execute_download_plan_with_event_callback(
@@ -322,26 +367,43 @@ pub async fn apply_optional_download_with_progress(
         |event| note(event.message, event.progress_percent),
     )
     .await?;
+    let hash = digest(Path::new(&copy.destination))?;
     child(root, relative)?;
     ensure!(!destination.exists(), CHANGED_WHILE_DOWNLOADING);
     std::fs::create_dir_all(destination.parent().context("Missing mod folder")?)?;
     std::fs::rename(&copy.destination, destination)?;
+    let change = Change {
+        target: destination.to_owned(),
+        prior: None,
+        installed_hash: Some(hash.clone()),
+    };
     let result = (|| -> Result<()> {
         let mut ledger = load(root)?;
-        ledger
-            .files
-            .insert(relative_key(relative)?, digest(destination)?);
+        ledger.files.insert(relative_key(relative)?, hash);
         crate::store::atomic_json(&ledger_path(root)?, &ledger)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(destination);
+        change.restore(root)?;
     }
     result
 }
-struct Stage(PathBuf);
+struct Stage(Option<PathBuf>);
+impl Stage {
+    fn rollback(mut self, root: &Path, changes: Vec<Change>) -> bool {
+        for change in changes.iter().rev() {
+            if change.restore(root).is_err() {
+                // Continue recovering unrelated files, but retain the remaining backups.
+                self.0 = None;
+            }
+        }
+        self.0.is_some()
+    }
+}
 impl Drop for Stage {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
 }
 
@@ -659,6 +721,48 @@ mod tests {
             .to_string_lossy()
             .starts_with(".packwiz-stage-")));
     }
+    #[test]
+    fn rollback_keeps_concurrent_edits_and_backups_but_restores_other_files() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let stage = root.join(".packwiz-stage-test");
+        let backup = stage.join(".rollback");
+        let mut changes = vec![];
+        for name in [
+            "mods/unaffected.jar",
+            "mods/edited.jar",
+            "mods/recreated.jar",
+        ] {
+            let target = root.join(name);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"original").unwrap();
+            let prior = back_up(&target, &backup, Path::new(name)).unwrap();
+            let installed_hash = if name == "mods/recreated.jar" {
+                None
+            } else {
+                std::fs::write(&target, b"update").unwrap();
+                Some(digest(&target).unwrap())
+            };
+            changes.push(Change {
+                target,
+                prior: Some(prior),
+                installed_hash,
+            });
+        }
+        for name in ["mods/edited.jar", "mods/recreated.jar"] {
+            std::fs::write(root.join(name), b"personal").unwrap();
+        }
+        assert!(!Stage(Some(stage)).rollback(root, changes));
+        for name in ["mods/edited.jar", "mods/recreated.jar"] {
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), b"personal");
+            assert_eq!(std::fs::read(backup.join(name)).unwrap(), b"original");
+        }
+        assert_eq!(
+            std::fs::read(root.join("mods/unaffected.jar")).unwrap(),
+            b"original"
+        );
+    }
+
     #[tokio::test]
     async fn concurrent_removal_edit_rolls_back_replacement() {
         concurrent_change("removal").await;

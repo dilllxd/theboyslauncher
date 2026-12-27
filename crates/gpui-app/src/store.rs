@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use shared::ModpackCatalogEntry;
 use std::{
     collections::HashSet,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -152,18 +152,30 @@ pub fn load_preferences() -> Preferences {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
+impl Preferences {
+    pub fn change(
+        &mut self,
+        edit: impl FnOnce(&mut Self),
+        save: impl FnOnce(&Self) -> Result<()>,
+    ) -> Result<()> {
+        let mut next = self.clone();
+        edit(&mut next);
+        save(&next)?;
+        *self = next;
+        Ok(())
+    }
+}
+
 pub fn save_preferences(p: &Preferences) -> Result<()> {
     atomic_json(&path("desktop.json")?, p)
 }
+
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-    // Windows does not replace existing files with rename.
-    #[cfg(windows)]
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    std::fs::rename(tmp, path)?;
+    let dir = path.parent().context("Missing settings folder")?;
+    let bytes = serde_json::to_vec_pretty(value)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(&bytes)?;
+    tmp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 #[derive(Deserialize, Serialize)]
@@ -274,6 +286,34 @@ pub fn filter<'a>(packs: &'a [Pack], query: &str, category: &str) -> Vec<(usize,
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_replace_preserves_destination_and_cleans_staging_file() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("desktop.json");
+        std::fs::create_dir(&destination).unwrap();
+        assert!(atomic_json(&destination, &Preferences::default()).is_err());
+        assert!(destination.is_dir());
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_store_opt_in_does_not_leak_into_a_later_save() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("desktop.json");
+        let mut preferences = Preferences::default();
+        atomic_json(&path, &preferences).unwrap();
+        assert!(preferences
+            .change(|p| p.modrinth = true, |_| anyhow::bail!("disk full"))
+            .is_err());
+        assert!(!preferences.modrinth);
+        preferences
+            .change(|p| p.reduce_motion = true, |p| atomic_json(&path, p))
+            .unwrap();
+        let saved: Preferences = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(saved.reduce_motion);
+        assert!(!saved.modrinth);
+    }
+
     #[test]
     fn older_preferences_get_one_time_import_discovery() {
         let mut p: super::Preferences = serde_json::from_str("{}").unwrap();
