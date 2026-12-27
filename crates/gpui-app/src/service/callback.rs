@@ -40,25 +40,30 @@ pub(super) async fn receive(
         let Ok(path) = timeout(Duration::from_secs(5), request_path(&mut stream)).await else {
             continue;
         };
-        let plan = path.and_then(|path| {
+        let result = path.map(|path| {
             launcher_core::plan_microsoft_token_exchange(MicrosoftAuthCallback {
                 callback_url: format!("http://localhost:53682{path}"),
                 expected_state: flow.state.clone(),
                 code_verifier: flow.code_verifier.clone(),
                 client_id: flow.client_id.clone(),
             })
-            .ok()
         });
-        let (status, body) = if plan.is_some() {
-            (
+        let (outcome, status, body) = match result {
+            Some(Ok(plan)) => (
+                Some(Ok(plan)),
                 "200 OK",
                 "You can return to TheBoysLauncher to finish signing in.",
-            )
-        } else {
-            (
+            ),
+            Some(Err(error)) if error.is::<launcher_core::MicrosoftSignInCancelled>() => (
+                Some(Err(error)),
+                "200 OK",
+                "Sign-in cancelled. You can return to TheBoysLauncher.",
+            ),
+            _ => (
+                None,
                 "400 Bad Request",
                 "Return to TheBoysLauncher and try signing in again.",
-            )
+            ),
         };
         let response = format!(
             "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n{body}",
@@ -66,8 +71,8 @@ pub(super) async fn receive(
         );
         // Closing the browser tab must not invalidate a verified redirect.
         let _ = stream.write_all(response.as_bytes()).await;
-        if let Some(plan) = plan {
-            return Ok(plan);
+        if let Some(result) = outcome {
+            return result;
         }
     }
 }
@@ -88,6 +93,32 @@ mod tests {
         assert_eq!(request_path(&b"GET /?code=abc HTTP/1.1"[..]).await, None);
         let long = format!("GET /?code={} HTTP/1.1\r\n", "a".repeat(8192));
         assert_eq!(request_path(long.as_bytes()).await, None);
+    }
+
+    #[tokio::test]
+    async fn only_a_matching_denial_ends_the_sign_in_attempt() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let flow = launcher_core::start_microsoft_auth_flow("test-client").unwrap();
+        let browser = async {
+            for (state, status) in [("wrong", "400"), (flow.state.as_str(), "200")] {
+                let mut socket = TcpStream::connect(addr).await.unwrap();
+                let request = format!("GET /?error=access_denied&error_description=private-detail&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                socket.write_all(request.as_bytes()).await.unwrap();
+                let mut reply = String::new();
+                socket.read_to_string(&mut reply).await.unwrap();
+                assert!(reply.starts_with(&format!("HTTP/1.1 {status}")));
+                assert!(!reply.contains("private-detail"));
+            }
+        };
+        let (result, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(receive(Some(&listener), None, &flow), browser)
+        })
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        assert!(error.is::<launcher_core::MicrosoftSignInCancelled>());
+        assert!(!error.to_string().contains("private-detail"));
     }
 
     #[tokio::test]

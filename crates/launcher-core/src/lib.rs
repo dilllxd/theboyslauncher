@@ -17,7 +17,7 @@ pub use auth::{
     exchange_microsoft_authorization_code, fetch_minecraft_entitlements, fetch_minecraft_profile,
     login_minecraft_with_xbox, microsoft_refresh_requires_sign_in, plan_microsoft_token_exchange,
     refresh_microsoft_oauth_tokens, refresh_saved_minecraft_session, start_microsoft_auth_flow,
-    start_microsoft_login,
+    start_microsoft_login, MicrosoftSignInCancelled,
 };
 pub use events::LauncherEventLog;
 pub use java::{

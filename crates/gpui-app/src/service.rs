@@ -239,7 +239,9 @@ impl Service {
         let sensitive = matches!(command, Command::Login);
         let result = self.execute(command).await;
         let result = result.map_err(|e| {
-            if sensitive {
+            if e.is::<core::MicrosoftSignInCancelled>() {
+                "Microsoft sign-in was cancelled.".to_owned()
+            } else if sensitive {
                 "Sign-in failed. Check your connection and sign in again.".to_owned()
             } else {
                 format!("{e:#}")
@@ -1159,7 +1161,7 @@ impl Service {
         self.ensure_stopped(original)?;
         ensure!(
             core::load_minecraft_session()?.is_some(),
-            "Sign in with Microsoft in Settings to play"
+            "Sign in with Microsoft at the bottom left to play"
         );
         if self.preparations.existing(&original.id).is_none()
             && self.load_recipe(&original.id)?.is_some_and(|r| r.pending)
@@ -1195,7 +1197,7 @@ impl Service {
                 Some(s) => {
                     core::build_stored_authenticated_launch_plan(&p.id, &settings, &dirs, s, None)
                 }
-                None => bail!("Sign in with Microsoft in Settings to play"),
+                None => bail!("Sign in with Microsoft at the bottom left to play"),
             }
         };
         // Fully cached instances launch without network access.
@@ -1465,7 +1467,7 @@ fn session_needs_refresh(expires: Option<u64>, now: u64) -> bool {
 
 fn session_refresh_error_text(error: &anyhow::Error) -> &'static str {
     if core::microsoft_refresh_requires_sign_in(error) {
-        "Sign in again in Accounts to keep playing with this Microsoft account."
+        "Select your account at the bottom left, then choose Add Microsoft account to sign in again."
     } else {
         "Couldn't refresh your Microsoft session. Your account is still saved. Try again shortly. Details are in launcher-auth.log."
     }
