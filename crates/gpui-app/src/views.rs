@@ -2120,6 +2120,8 @@ impl Desktop {
             "Hide log"
         } else if running {
             "Game running. View log"
+        } else if self.console.crash_hint.is_some() {
+            "Game crashed. View help"
         } else if !self.console.lines.is_empty() {
             "View last log"
         } else {
