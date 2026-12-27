@@ -18,6 +18,14 @@ impl Desktop {
                 ("Preparing installation".into(), Some(0), true),
             );
         }
+        if self.preview {
+            self.preparations.insert(
+                profile.id.clone(),
+                ("Ready to play".into(), Some(100), false),
+            );
+            cx.notify();
+            return;
+        }
         let service = self.service.clone();
         let profile = profile.clone();
         self.runtime.spawn(async move {

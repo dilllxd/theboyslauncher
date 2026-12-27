@@ -931,6 +931,32 @@ impl Desktop {
                         )),
                 ),
         );
+        if let Some((summary, review)) = self.import_batch.summary(&self.preparations) {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .mb_3()
+                .child(div().flex_1().child(summary));
+            if let Some(id) = review {
+                row = row.child(self.button(
+                    "review-import",
+                    "Review",
+                    Act::ReviewImport(id),
+                    true,
+                    !self.busy,
+                    cx,
+                ));
+            }
+            page = page.child(row.child(self.button(
+                "dismiss-imports",
+                "Dismiss",
+                Act::DismissImports,
+                false,
+                true,
+                cx,
+            )));
+        }
         // A div border draws four masked copies of the whole list. A single
         // quad paints the fill and border together, including on long lists.
         let pack_list = div()
@@ -1024,7 +1050,17 @@ impl Desktop {
                 self.selected,
                 &p.id,
                 p.name.clone(),
-                model::last_played(p.last_played.as_deref()),
+                {
+                    let mut line = model::last_played(p.last_played.as_deref());
+                    if let Some(time) = import_batch::playtime(
+                        self.pack_details
+                            .get(&p.id)
+                            .and_then(|d| d.imported_seconds),
+                    ) {
+                        line.push_str(&format!(" · Played {time} before import"));
+                    }
+                    line
+                },
                 240.,
                 true,
             ))
