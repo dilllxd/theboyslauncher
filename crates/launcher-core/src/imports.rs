@@ -1116,7 +1116,7 @@ pub fn plan_import(
         warnings,
     })
 }
-fn absolute_resolved(path: &Path) -> Result<PathBuf> {
+pub(super) fn absolute_resolved(path: &Path) -> Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {

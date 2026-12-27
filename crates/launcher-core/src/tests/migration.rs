@@ -232,26 +232,34 @@ fn import_plan_execution_rejects_out_of_bounds_destination() {
 
     assert!(execute_import_plan(&plan).is_err());
 
+    plan.items[0].destination = display_path(&root.path().join("target/../outside/options.txt"));
+    assert!(execute_import_plan(&plan).is_err());
+    plan.destination_path = display_path(&source);
+    plan.items[0].destination = display_path(&source.join("options.txt"));
+    plan.items[0].resolution = Some(ImportConflictResolution::Overwrite);
+    assert!(execute_import_plan(&plan).is_err());
+    plan.destination_path = display_path(&root.path().join("target"));
     plan.items[0].destination = display_path(&root.path().join("target/options.txt"));
     assert!(execute_import_plan(&plan).is_ok());
 }
 
-#[test]
-fn import_plan_execution_rejects_existing_destinations() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let source = root.path().join("source");
-    let destination = root.path().join("target/profiles/winterpack/options.txt");
+fn import_conflict(
+    root: &Path,
+    resolution: Option<ImportConflictResolution>,
+) -> (ImportPlan, PathBuf) {
+    let source = root.join("source");
+    let destination = root.join("target/profiles/winterpack/options.txt");
     fs::create_dir_all(&source).expect("source fixture");
     fs::create_dir_all(destination.parent().expect("destination parent")).expect("target fixture");
     fs::write(source.join("options.txt"), "new").expect("source options");
     fs::write(&destination, "existing").expect("destination options");
     let directories = LauncherDirectories {
-        data_dir: display_path(&root.path().join("target")),
-        config_dir: display_path(&root.path().join("config")),
-        cache_dir: display_path(&root.path().join("cache")),
-        log_dir: display_path(&root.path().join("logs")),
+        data_dir: display_path(&root.join("target")),
+        config_dir: display_path(&root.join("config")),
+        cache_dir: display_path(&root.join("cache")),
+        log_dir: display_path(&root.join("logs")),
     };
-    let plan = build_import_plan(
+    let mut plan = build_import_plan(
         ImportPlanRequest {
             name: "WinterPack".to_owned(),
             source_path: display_path(&source),
@@ -260,142 +268,67 @@ fn import_plan_execution_rejects_existing_destinations() {
     )
     .expect("import plan should build");
 
-    assert!(plan
+    let item = plan
         .items
-        .iter()
-        .any(|item| { item.kind == ImportPlanItemKind::Options && item.destination_exists }));
+        .iter_mut()
+        .find(|item| item.kind == ImportPlanItemKind::Options)
+        .unwrap();
+    assert!(item.destination_exists);
+    item.resolution = resolution;
+    (plan, destination)
+}
+
+#[test]
+fn import_plan_execution_rejects_existing_destinations() {
+    let root = tempfile::tempdir().unwrap();
+    let (plan, destination) = import_conflict(root.path(), None);
     assert!(execute_import_plan(&plan).is_err());
-    assert_eq!(
-        fs::read_to_string(&destination).expect("destination reads"),
-        "existing"
-    );
+    assert_eq!(fs::read(destination).unwrap(), b"existing");
 }
 
 #[test]
 fn import_plan_execution_can_skip_existing_destinations() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let source = root.path().join("source");
-    let destination = root.path().join("target/profiles/winterpack/options.txt");
-    fs::create_dir_all(&source).expect("source fixture");
-    fs::create_dir_all(destination.parent().expect("destination parent")).expect("target fixture");
-    fs::write(source.join("options.txt"), "new").expect("source options");
-    fs::write(&destination, "existing").expect("destination options");
-    let directories = LauncherDirectories {
-        data_dir: display_path(&root.path().join("target")),
-        config_dir: display_path(&root.path().join("config")),
-        cache_dir: display_path(&root.path().join("cache")),
-        log_dir: display_path(&root.path().join("logs")),
-    };
-    let mut plan = build_import_plan(
-        ImportPlanRequest {
-            name: "WinterPack".to_owned(),
-            source_path: display_path(&source),
-        },
-        &directories,
-    )
-    .expect("import plan should build");
-    let item = plan
-        .items
-        .iter_mut()
-        .find(|item| item.kind == ImportPlanItemKind::Options)
-        .expect("options item exists");
-    item.resolution = Some(ImportConflictResolution::Skip);
-
-    let operation = execute_import_plan(&plan).expect("skip should execute");
-
-    assert!(operation
+    let root = tempfile::tempdir().unwrap();
+    let (plan, destination) = import_conflict(root.path(), Some(ImportConflictResolution::Skip));
+    let result = execute_import_plan(&plan).unwrap();
+    assert!(result
         .events
         .iter()
         .any(|event| event.message == "Skipped existing options."));
-    assert_eq!(
-        fs::read_to_string(&destination).expect("destination reads"),
-        "existing"
-    );
+    assert_eq!(fs::read(destination).unwrap(), b"existing");
 }
 
 #[test]
 fn import_plan_execution_can_overwrite_existing_destinations() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let source = root.path().join("source");
-    let destination = root.path().join("target/profiles/winterpack/options.txt");
-    fs::create_dir_all(&source).expect("source fixture");
-    fs::create_dir_all(destination.parent().expect("destination parent")).expect("target fixture");
-    fs::write(source.join("options.txt"), "new").expect("source options");
-    fs::write(&destination, "existing").expect("destination options");
-    let directories = LauncherDirectories {
-        data_dir: display_path(&root.path().join("target")),
-        config_dir: display_path(&root.path().join("config")),
-        cache_dir: display_path(&root.path().join("cache")),
-        log_dir: display_path(&root.path().join("logs")),
-    };
-    let mut plan = build_import_plan(
-        ImportPlanRequest {
-            name: "WinterPack".to_owned(),
-            source_path: display_path(&source),
-        },
-        &directories,
-    )
-    .expect("import plan should build");
-    let item = plan
-        .items
-        .iter_mut()
-        .find(|item| item.kind == ImportPlanItemKind::Options)
-        .expect("options item exists");
-    item.resolution = Some(ImportConflictResolution::Overwrite);
+    let root = tempfile::tempdir().unwrap();
+    let (plan, destination) =
+        import_conflict(root.path(), Some(ImportConflictResolution::Overwrite));
+    execute_import_plan(&plan).unwrap();
+    assert_eq!(fs::read(destination).unwrap(), b"new");
+}
 
-    execute_import_plan(&plan).expect("overwrite should execute");
-
-    assert_eq!(
-        fs::read_to_string(&destination).expect("destination reads"),
-        "new"
-    );
+#[test]
+fn import_overwrite_keeps_the_old_file_when_the_source_disappears() {
+    let root = tempfile::tempdir().unwrap();
+    let (plan, destination) =
+        import_conflict(root.path(), Some(ImportConflictResolution::Overwrite));
+    fs::remove_file(root.path().join("source/options.txt")).unwrap();
+    assert!(execute_import_plan(&plan).is_err());
+    assert_eq!(fs::read(destination).unwrap(), b"existing");
 }
 
 #[test]
 fn import_plan_execution_can_rename_existing_destinations() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let source = root.path().join("source");
-    let destination = root.path().join("target/profiles/winterpack/options.txt");
-    let renamed_destination = root
-        .path()
-        .join("target/profiles/winterpack/options-imported.txt");
-    fs::create_dir_all(&source).expect("source fixture");
-    fs::create_dir_all(destination.parent().expect("destination parent")).expect("target fixture");
-    fs::write(source.join("options.txt"), "new").expect("source options");
-    fs::write(&destination, "existing").expect("destination options");
-    let directories = LauncherDirectories {
-        data_dir: display_path(&root.path().join("target")),
-        config_dir: display_path(&root.path().join("config")),
-        cache_dir: display_path(&root.path().join("cache")),
-        log_dir: display_path(&root.path().join("logs")),
-    };
-    let mut plan = build_import_plan(
-        ImportPlanRequest {
-            name: "WinterPack".to_owned(),
-            source_path: display_path(&source),
-        },
-        &directories,
-    )
-    .expect("import plan should build");
-    let item = plan
-        .items
-        .iter_mut()
-        .find(|item| item.kind == ImportPlanItemKind::Options)
-        .expect("options item exists");
-    item.resolution = Some(ImportConflictResolution::Rename);
-
-    let operation = execute_import_plan(&plan).expect("rename should execute");
-
-    assert!(operation
+    let root = tempfile::tempdir().unwrap();
+    let (plan, destination) = import_conflict(root.path(), Some(ImportConflictResolution::Rename));
+    let result = execute_import_plan(&plan).unwrap();
+    assert!(result
         .events
         .iter()
         .any(|event| event.message == "Copied options to renamed destination."));
+    assert_eq!(fs::read(&destination).unwrap(), b"existing");
     assert_eq!(
-        fs::read_to_string(&destination).expect("destination reads"),
-        "existing"
-    );
-    assert_eq!(
-        fs::read_to_string(&renamed_destination).expect("renamed destination reads"),
-        "new"
+        fs::read(destination.with_file_name("options-imported.txt")).unwrap(),
+        b"new"
     );
 }

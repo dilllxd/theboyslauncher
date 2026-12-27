@@ -360,7 +360,8 @@ pub fn build_import_plan(
     for (kind, relative_path) in IMPORTABLE_PROFILE_PATHS {
         let source = source_data_path.join(relative_path);
         let destination = destination_path.join(relative_path);
-        let source_stats = collect_path_stats(&source);
+        let (mut file_count, mut total_bytes) = (0, 0);
+        collect_import_path_metadata(&source, &mut file_count, &mut total_bytes, &mut None);
         items.push(ImportPlanItem {
             kind: kind.clone(),
             source: display_path(&source),
@@ -368,8 +369,8 @@ pub fn build_import_plan(
             exists: source.exists(),
             destination_exists: destination.exists(),
             resolution: None,
-            file_count: Some(source_stats.file_count),
-            total_bytes: Some(source_stats.total_bytes),
+            file_count: Some(file_count),
+            total_bytes: Some(total_bytes),
         });
     }
 
@@ -1386,6 +1387,19 @@ pub fn execute_import_plan(plan: &ImportPlan) -> Result<OperationPlan> {
         "import source path must be a directory"
     );
 
+    let source_data = import_data_root(&source_root);
+    ensure!(
+        fs::symlink_metadata(&source_data)?.is_dir()
+            && !fs::symlink_metadata(&destination_root).is_ok_and(|m| m.is_symlink()),
+        "Linked instance folders are not supported."
+    );
+    let from = source_root.canonicalize()?;
+    let to = imports::absolute_resolved(&destination_root)?;
+    ensure!(
+        !to.starts_with(&from) && !from.starts_with(&to),
+        "Choose a separate folder for the imported pack."
+    );
+
     let operation_id = Uuid::new_v4();
     let mut events = vec![
         operation_event(
@@ -1412,50 +1426,35 @@ pub fn execute_import_plan(plan: &ImportPlan) -> Result<OperationPlan> {
         let source = PathBuf::from(&item.source);
         let mut destination = PathBuf::from(&item.destination);
         ensure!(
-            path_starts_with(&source, &source_root),
-            "import item source is outside the source profile"
+            IMPORTABLE_PROFILE_PATHS
+                .iter()
+                .any(|(kind, name)| kind == &item.kind
+                    && source == source_data.join(name)
+                    && destination == destination_root.join(name)),
+            "The import source has changed. Preview the pack again."
         );
-        ensure!(
-            path_starts_with(&destination, &destination_root),
-            "import item destination is outside the target profile"
-        );
-        let destination_conflicts = item.destination_exists || destination.exists();
-        let mut skipped = false;
-        if destination_conflicts {
-            match item.resolution.as_ref() {
-                Some(ImportConflictResolution::Skip) => {
-                    skipped = true;
-                }
-                Some(ImportConflictResolution::Overwrite) => {
-                    remove_existing_path(&destination)?;
-                }
-                Some(ImportConflictResolution::Rename) => {
-                    destination = next_available_import_destination(&destination)?;
-                    ensure!(
-                        path_starts_with(&destination, &destination_root),
-                        "renamed import destination is outside the target profile"
-                    );
-                }
-                Some(ImportConflictResolution::Abort) | None => {
-                    return Err(anyhow!(
-                        "import item destination already exists: {}",
-                        item.destination
-                    ));
-                }
+        let destination_conflicts = item.destination_exists || destination.try_exists()?;
+        let resolution = item.resolution.as_ref().filter(|_| destination_conflicts);
+        let skipped = matches!(resolution, Some(ImportConflictResolution::Skip));
+        match resolution {
+            Some(ImportConflictResolution::Skip) => {}
+            Some(ImportConflictResolution::Overwrite) => {
+                replace_import_item(&source, &destination)?
             }
-        }
-        if source.exists() && !skipped {
-            copy_path_recursively(&source, &destination)?;
+            Some(ImportConflictResolution::Rename) => {
+                destination = next_available_import_destination(&destination)?;
+                copy_path_recursively(&source, &destination)?;
+            }
+            _ if destination_conflicts => bail!(
+                "import item destination already exists: {}",
+                item.destination
+            ),
+            _ => copy_path_recursively(&source, &destination)?,
         }
         let progress = 25 + (((index + 1) * 60) / total) as u8;
         let message = if skipped {
             format!("Skipped existing {}.", import_plan_item_label(&item.kind))
-        } else if destination_conflicts
-            && matches!(
-                item.resolution.as_ref(),
-                Some(ImportConflictResolution::Rename)
-            )
-        {
+        } else if matches!(resolution, Some(ImportConflictResolution::Rename)) {
             format!(
                 "Copied {} to renamed destination.",
                 import_plan_item_label(&item.kind)
@@ -10858,7 +10857,7 @@ fn collect_import_path_metadata(
     total_bytes: &mut u64,
     newest: &mut Option<u64>,
 ) {
-    let Ok(metadata) = fs::metadata(path) else {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return;
     };
     update_newest_modified(metadata.modified().ok(), newest);
@@ -10878,37 +10877,6 @@ fn collect_import_path_metadata(
     }
 }
 
-#[derive(Default)]
-struct PathStats {
-    file_count: u64,
-    total_bytes: u64,
-}
-
-fn collect_path_stats(path: &Path) -> PathStats {
-    let Ok(metadata) = fs::metadata(path) else {
-        return PathStats::default();
-    };
-    if metadata.is_file() {
-        return PathStats {
-            file_count: 1,
-            total_bytes: metadata.len(),
-        };
-    }
-    if !metadata.is_dir() {
-        return PathStats::default();
-    }
-    let Ok(entries) = fs::read_dir(path) else {
-        return PathStats::default();
-    };
-    let mut stats = PathStats::default();
-    for entry in entries.flatten() {
-        let child_stats = collect_path_stats(&entry.path());
-        stats.file_count += child_stats.file_count;
-        stats.total_bytes += child_stats.total_bytes;
-    }
-    stats
-}
-
 fn update_newest_modified(modified: Option<SystemTime>, newest: &mut Option<u64>) {
     let Some(modified) = modified else {
         return;
@@ -10923,16 +10891,22 @@ fn update_newest_modified(modified: Option<SystemTime>, newest: &mut Option<u64>
 }
 
 fn copy_path_recursively(source: &Path, destination: &Path) -> Result<()> {
-    if source.is_file() {
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(source, destination)?;
+    let metadata = fs::symlink_metadata(source)
+        .context("The import source changed. Preview the pack again.")?;
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if metadata.is_file() {
+        let mut input = fs::File::open(source)?;
+        let mut output = fs::File::create_new(destination)?;
+        std::io::copy(&mut input, &mut output)?;
         return Ok(());
     }
-
-    ensure!(source.is_dir(), "import source item does not exist");
-    fs::create_dir_all(destination)?;
+    ensure!(
+        metadata.is_dir(),
+        "Linked or special files cannot be imported."
+    );
+    fs::create_dir(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let child_source = entry.path();
@@ -10942,11 +10916,28 @@ fn copy_path_recursively(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn remove_existing_path(path: &Path) -> Result<()> {
-    if path.is_dir() {
-        fs::remove_dir_all(path)?;
-    } else if path.exists() {
-        fs::remove_file(path)?;
+// Copy before touching the old destination. An interrupted or full-disk copy
+// must not discard a player's existing world or settings.
+fn replace_import_item(source: &Path, destination: &Path) -> Result<()> {
+    let parent = destination.parent().context("Missing import folder")?;
+    fs::create_dir_all(parent)?;
+    let stage = tempfile::tempdir_in(parent)?;
+    let replacement = stage.path().join("new");
+    copy_path_recursively(source, &replacement)?;
+    let backup = stage.path().join("previous");
+    let has_backup = destination.try_exists()?;
+    if has_backup {
+        fs::rename(destination, &backup)?;
+    }
+    if let Err(error) = fs::rename(replacement, destination) {
+        if has_backup && fs::rename(&backup, destination).is_err() {
+            let saved = stage.keep();
+            bail!(
+                "Could not restore the original files. The backup is in {}",
+                saved.display()
+            );
+        }
+        return Err(error.into());
     }
     Ok(())
 }
