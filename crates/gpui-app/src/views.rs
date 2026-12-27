@@ -713,7 +713,7 @@ impl Desktop {
                 cx,
             ));
         let mut page = div().flex().flex_col().gap_4().child(header)
-            .child(muted("Removed packs, mods and world backups stay on this computer. Restoring worlds adds copies and keeps your current progress."));
+            .child(muted("Removed packs, mods and world backups are deleted after 30 days. Restoring worlds adds copies and keeps your current progress."));
         if items.is_empty() {
             return page.child(panel().p_5().child(muted(if self.busy {
                 "Checking saved files…"
@@ -741,10 +741,10 @@ impl Desktop {
                     "Restore copies",
                 ),
             };
-            let detail = chrono::DateTime::from_timestamp(item.created as i64, 0)
+            let detail = chrono::DateTime::from_timestamp(item.expires_at() as i64, 0)
                 .map(|t| {
                     format!(
-                        "{detail} · {}",
+                        "{detail} · Deletes {}",
                         t.with_timezone(&chrono::Local).format("%b %-d, %Y · %H:%M")
                     )
                 })
@@ -1395,7 +1395,7 @@ impl Desktop {
             .text_color(rgb(RED)),
         );
         if self.danger {
-            danger=danger.child(muted("Repair checks Minecraft and loader files. Removing this pack moves it and its worlds to Recovery."))
+            danger=danger.child(muted("Repair checks Minecraft and loader files. Recovery keeps removed packs and worlds for 30 days."))
                 .child(div().flex().flex_wrap().gap_3()
                     .child(self.button("danger-repair","Repair game files",Act::Prepare,false,!self.busy,cx))
                     .child(self.button("danger-delete","Remove pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
@@ -1580,7 +1580,7 @@ impl Desktop {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("Find removed mods in Library → Recovery."),
+                    .child("Find removed mods in Library → Recovery for 30 days."),
             )
             .child(
                 div()

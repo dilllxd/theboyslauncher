@@ -160,3 +160,75 @@ fn no_linked_world_data_can_enter_or_leave_recovery() -> Result<()> {
     assert_eq!(fs::read_dir(f.live.join("original"))?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn expiration_keeps_restored_worlds_and_live_mods() -> Result<()> {
+    let f = Fixture::new()?;
+    backup_at(&f.dirs, &f.pack, || Ok(()))?;
+    let entry = f.first()?;
+    restore_at(&f.catalog, &f.dirs, &entry)?;
+    let mods = directory(f.live.join("mods"))?;
+    fs::write(mods.join("old.jar"), b"old")?;
+    remove_mod_at(&f.dirs, &f.pack, "old.jar")?;
+    fs::write(mods.join("old.jar"), b"new")?;
+    let deadline = entry.created + 30 * 86400;
+    prune_at(&f.catalog, &f.dirs, deadline - 1)?;
+    assert_eq!(list(&f.dirs)?.len(), 2);
+    prune_at(&f.catalog, &f.dirs, deadline)?;
+    assert!(!root(&f.dirs)?.join(entry.key.to_string()).exists());
+    prune_at(&f.catalog, &f.dirs, deadline + 60)?;
+    assert_eq!(fs::read_dir(root(&f.dirs)?)?.count(), 0);
+    assert_eq!(fs::read(mods.join("old.jar"))?, b"new");
+    for name in ["Home", "Home (restored 1)"] {
+        assert_eq!(
+            fs::read(f.live.join("saves").join(name).join("level.dat"))?,
+            b"original"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn expiration_skips_pending_moves_and_resumes_interrupted_deletion() -> Result<()> {
+    let f = Fixture::new()?;
+    delete_profile_at_path(
+        &f.catalog,
+        DeleteProfileRequest {
+            id: f.pack.id.clone(),
+        },
+        &f.dirs,
+    )?;
+    let entry = f.first()?;
+    let root = root(&f.dirs)?;
+    let dir = root.join(entry.key.to_string());
+    fs::write(root.join(PENDING), serde_json::to_vec(&entry.key)?)?;
+    prune_at(&f.catalog, &f.dirs, entry.expires_at())?;
+    assert!(dir.join("pack/saves/Home/level.dat").exists());
+    reconcile(&f.dirs, &[])?;
+    let hidden = root.join(format!(".expired-{}", entry.key));
+    fs::rename(&dir, &hidden)?;
+    assert!(restore_at(&f.catalog, &f.dirs, &entry).is_err());
+    prune_at(&f.catalog, &f.dirs, entry.expires_at())?;
+    assert!(!hidden.exists());
+    Ok(())
+}
+
+#[test]
+fn expiration_ignores_incomplete_and_unrecognized_folders() -> Result<()> {
+    let f = Fixture::new()?;
+    let root = root(&f.dirs)?;
+    let dir = directory(root.join(Uuid::new_v4().to_string()))?;
+    save(&dir, &f.pack, Kind::Pack)?;
+    fs::write(dir.join("recipe.json"), b"unfinished")?;
+    let malformed = directory(root.join(Uuid::new_v4().to_string()))?;
+    fs::write(malformed.join("record.json"), b"broken")?;
+    let other = directory(root.join("manual-backup"))?;
+    save(&other, &f.pack, Kind::Worlds)?;
+    fs::create_dir(other.join("saves"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&f.live, dir.join("pack"))?;
+    prune_at(&f.catalog, &f.dirs, u64::MAX)?;
+    assert!(dir.join("recipe.json").exists() && malformed.exists() && other.join("saves").exists());
+    assert!(f.live.join("saves/Home/level.dat").exists());
+    Ok(())
+}

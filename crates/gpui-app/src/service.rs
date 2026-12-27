@@ -439,6 +439,7 @@ impl Service {
                 Ok("Pack moved to Recovery.".into())
             }
             Command::Recovery => {
+                tokio::task::spawn_blocking(core::recovery::prune_expired).await??;
                 self.send(Message::Recovery(core::recovery::entries()?))?;
                 Ok("Recovery is ready.".into())
             }
@@ -565,6 +566,8 @@ impl Service {
                 // Publish local data first. Startup refresh must not block the
                 // first frame or turn a temporary outage into a signed-out UI.
                 let needs_refresh = self.snapshot()?;
+                // Cleanup is best effort and must never hold up startup or login.
+                tokio::task::spawn_blocking(core::recovery::prune_expired);
                 if needs_refresh {
                     // Selection may have changed while waiting. Recheck the current
                     // session under the lock before trying to refresh it.

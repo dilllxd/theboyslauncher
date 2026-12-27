@@ -54,6 +54,6 @@ Open **Library → Recovery** to restore a removed pack or mod. Removing a pack 
 
 Before a Store update changes the Minecraft version, loader family or pack version, the launcher makes a local copy of the pack’s worlds. A failed backup stops the update. Choose **Restore copies** to add worlds alongside your current saves. The new folders end in `(restored 1)`, `(restored 2)` and so on. Minecraft may show the same in-game name for both copies. Check the folder name before opening a world.
 
-Recovery data stays in the launcher’s `recovery` folder until removed manually. Removing a pack does not free space. Keep separate backups on another drive in case the computer or disk fails.
+The launcher permanently deletes removed packs, mods and world backups after 30 days. It checks for expired items when the library refreshes at startup and when you open Recovery. Removing a pack does not free space immediately. Restoring world copies leaves the original backup on its existing schedule. Keep separate backups on another drive in case the computer or disk fails.
 
 Only install packs you trust. Mods execute code outside a sandbox. External Modrinth and CurseForge tabs are opt-in and off by default; CurseForge uses `THEBOYS_CURSEFORGE_API_KEY`. Catalog URLs and download URLs must use HTTPS. The catalog is bounded to 2 MiB and 1,000 entries, rejects duplicate or unsafe IDs, and uses a limited HTTPS-only redirect policy.

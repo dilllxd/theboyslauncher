@@ -1862,7 +1862,7 @@ impl Desktop {
             ),
             Modal::Delete => (
                 "Remove this pack?".into(),
-                "Your pack and its worlds will stay on this computer. You can bring them back from Recovery in your library.",
+                "You can restore this pack and its worlds from Library → Recovery for 30 days. After that, they’re permanently deleted.",
                 "Remove pack",
             ),
             Modal::Uninstall => (

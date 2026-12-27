@@ -21,6 +21,12 @@ pub struct Entry {
     pub kind: Kind,
 }
 
+impl Entry {
+    pub fn expires_at(&self) -> u64 {
+        self.created.saturating_add(30 * 24 * 60 * 60)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Record {
     profile: ProfileSummary,
@@ -88,21 +94,88 @@ fn list(dirs: &LauncherDirectories) -> Result<Vec<Entry>> {
         let Ok(saved) = record(&item.path()) else {
             continue;
         };
-        let present = match saved.kind {
-            Kind::Pack => fs::symlink_metadata(item.path().join("pack")).is_ok_and(|m| m.is_dir()),
-            Kind::Worlds => {
-                fs::symlink_metadata(item.path().join("saves")).is_ok_and(|m| m.is_dir())
-            }
-            Kind::Mod(_) => {
-                fs::symlink_metadata(item.path().join("mod")).is_ok_and(|m| m.is_file())
-            }
-        };
+        if item.file_name() != key.to_string().as_str() {
+            continue;
+        }
+        let present = has_payload(&item.path(), &saved.kind);
         if present {
             entries.push(saved.entry(key));
         }
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.created));
     Ok(entries)
+}
+
+fn has_payload(dir: &Path, kind: &Kind) -> bool {
+    match kind {
+        Kind::Pack => fs::symlink_metadata(dir.join("pack")).is_ok_and(|m| m.is_dir()),
+        Kind::Worlds => fs::symlink_metadata(dir.join("saves")).is_ok_and(|m| m.is_dir()),
+        Kind::Mod(name) => {
+            jar_name(name).is_ok()
+                && fs::symlink_metadata(dir.join("mod")).is_ok_and(|m| m.is_file())
+        }
+    }
+}
+
+pub fn prune_expired() -> Result<()> {
+    prune_at(
+        &profiles_path()?,
+        &prepare_launcher_directories()?,
+        current_unix_seconds(),
+    )
+}
+
+// Claim complete entries under the same lock as restore, then release it before
+// walking large worlds. An interrupted deletion stays hidden and can be retried.
+fn prune_at(catalog: &Path, dirs: &LauncherDirectories, now: u64) -> Result<()> {
+    let root = root(dirs)?;
+    for item in fs::read_dir(&root)? {
+        let item = item?;
+        let name = item.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let raw = name.strip_prefix(".expired-").unwrap_or(name);
+        let Ok(key) = Uuid::parse_str(raw) else {
+            continue;
+        };
+        if key.to_string() != raw {
+            continue;
+        }
+        let path = item.path();
+        let Ok(saved) = record(&path) else { continue };
+        if saved.created == 0 || saved.entry(key).expires_at() > now {
+            continue;
+        }
+        let expired = root.join(format!(".expired-{key}"));
+        if name == raw {
+            let _lock = crate::storage::lock_for_write(catalog)?;
+            if root.join(PENDING).try_exists()? {
+                return Ok(());
+            }
+            if !has_payload(&path, &saved.kind) || expired.try_exists()? {
+                continue;
+            }
+            if fs::rename(&path, &expired).is_err() {
+                continue;
+            }
+        }
+        // Only delete launcher-owned payloads. Leave unrelated files alone.
+        let removed = match saved.kind {
+            Kind::Pack => fs::remove_dir_all(expired.join("pack")),
+            Kind::Worlds => fs::remove_dir_all(expired.join("saves")),
+            Kind::Mod(_) => fs::remove_file(expired.join("mod")),
+        };
+        if removed.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        if saved.kind == Kind::Pack {
+            for name in ["recipe.json", "recipe.update.json"] {
+                let _ = fs::remove_file(expired.join(name));
+            }
+        }
+        let _ = fs::remove_file(expired.join("record.json"));
+        let _ = fs::remove_dir(expired);
+    }
+    Ok(())
 }
 
 // A catalog write is atomic, but moving the game folder and its private
