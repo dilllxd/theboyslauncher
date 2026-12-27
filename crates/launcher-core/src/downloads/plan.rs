@@ -16,7 +16,7 @@ const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 8;
 const MAX_DOWNLOAD_CONCURRENCY: usize = 32;
 
 pub async fn execute_download_plan(plan: &DownloadPlan) -> Result<OperationPlan> {
-    execute_download_plan_with_concurrent_writer_and_events(
+    execute_download_plan_with_writer_and_events(
         plan,
         |item| async move { download_item(&item).await },
         |_event| Ok(()),
@@ -31,7 +31,7 @@ pub async fn execute_download_plan_with_event_callback<F>(
 where
     F: FnMut(LauncherEvent) -> Result<()>,
 {
-    execute_download_plan_with_concurrent_writer_and_events(
+    execute_download_plan_with_writer_and_events(
         plan,
         |item| async move { download_item(&item).await },
         on_event,
@@ -55,152 +55,7 @@ pub fn plan_download_artifacts(plan: &DownloadPlan) -> OperationPlan {
     build_download_operation_plan(plan, &HashMap::new())
 }
 
-#[cfg(test)]
 async fn execute_download_plan_with_writer_and_events<F, Fut, E>(
-    plan: &DownloadPlan,
-    mut writer: F,
-    mut on_event: E,
-) -> Result<OperationPlan>
-where
-    F: FnMut(&DownloadItem) -> Fut,
-    Fut: std::future::Future<Output = Result<DownloadOutcome>>,
-    E: FnMut(LauncherEvent) -> Result<()>,
-{
-    let operation_id = Uuid::new_v4();
-    let total = plan.items.len().max(1);
-    let mut events = Vec::new();
-    push_download_event(
-        &mut events,
-        &mut on_event,
-        download_operation_event(
-            operation_id,
-            plan,
-            LauncherEventKind::Queued,
-            format!("File download queued for {}", plan.version_id),
-            Some(0),
-        ),
-    )?;
-    push_download_event(
-        &mut events,
-        &mut on_event,
-        download_operation_event(
-            operation_id,
-            plan,
-            LauncherEventKind::Planning,
-            download_plan_summary_message(plan),
-            Some(10),
-        ),
-    )?;
-
-    if plan.items.is_empty() {
-        push_download_event(
-            &mut events,
-            &mut on_event,
-            download_operation_event(
-                operation_id,
-                plan,
-                LauncherEventKind::Completed,
-                format!("No files to download for {}.", plan.version_id),
-                Some(100),
-            ),
-        )?;
-
-        return Ok(OperationPlan {
-            operation_id,
-            operation: LauncherOperation::DownloadArtifacts,
-            subject_id: plan.version_id.clone(),
-            events,
-        });
-    }
-
-    for (index, item) in plan.items.iter().enumerate() {
-        let start_progress = 10 + ((index * 75) / total) as u8;
-        push_download_event(
-            &mut events,
-            &mut on_event,
-            download_operation_event(
-                operation_id,
-                plan,
-                LauncherEventKind::Downloading,
-                format!("Downloading file: {}", download_item_label(item)),
-                Some(start_progress.min(84)),
-            ),
-        )?;
-
-        let progress = 10 + (((index + 1) * 75) / total) as u8;
-        let outcome = match writer(item).await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                push_download_event(
-                    &mut events,
-                    &mut on_event,
-                    download_operation_event(
-                        operation_id,
-                        plan,
-                        LauncherEventKind::Failed,
-                        format!("Failed file: {}", download_item_label(item)),
-                        Some(progress.min(85)),
-                    ),
-                )?;
-                return Err(download_artifact_error(item, error));
-            }
-        };
-        let message = match outcome {
-            DownloadOutcome::AlreadyPresent => {
-                format!("File already present: {}", download_item_label(item))
-            }
-            DownloadOutcome::Downloaded => {
-                format!("Downloaded file: {}", download_item_label(item))
-            }
-        };
-        push_download_event(
-            &mut events,
-            &mut on_event,
-            download_operation_event(
-                operation_id,
-                plan,
-                LauncherEventKind::Downloading,
-                message,
-                Some(progress.min(85)),
-            ),
-        )?;
-    }
-
-    push_download_event(
-        &mut events,
-        &mut on_event,
-        download_operation_event(
-            operation_id,
-            plan,
-            LauncherEventKind::Verifying,
-            "Verified downloaded files.",
-            Some(92),
-        ),
-    )?;
-    push_download_event(
-        &mut events,
-        &mut on_event,
-        download_operation_event(
-            operation_id,
-            plan,
-            LauncherEventKind::Completed,
-            format!(
-                "File download completed: {}.",
-                download_plan_size_label(plan)
-            ),
-            Some(100),
-        ),
-    )?;
-
-    Ok(OperationPlan {
-        operation_id,
-        operation: LauncherOperation::DownloadArtifacts,
-        subject_id: plan.version_id.clone(),
-        events,
-    })
-}
-
-async fn execute_download_plan_with_concurrent_writer_and_events<F, Fut, E>(
     plan: &DownloadPlan,
     writer: F,
     mut on_event: E,
@@ -262,7 +117,6 @@ where
     } else {
         download_concurrency_limit()
     };
-    let mut outcomes = HashMap::new();
     let mut join_set = tokio::task::JoinSet::new();
     let mut next_index = 0usize;
     let mut completed = 0usize;
@@ -283,12 +137,10 @@ where
 
     while next_index < plan.items.len() || !join_set.is_empty() {
         while next_index < plan.items.len() && join_set.len() < concurrency {
-            let item = plan.items[next_index].clone();
+            let index = next_index;
+            let item = plan.items[index].clone();
             let writer = writer.clone();
-            join_set.spawn(async move {
-                let outcome = writer(item.clone()).await;
-                (item, outcome)
-            });
+            join_set.spawn(async move { (index, writer(item).await) });
             next_index += 1;
         }
 
@@ -296,10 +148,11 @@ where
             .join_next()
             .await
             .ok_or_else(|| anyhow!("download worker set ended unexpectedly"))?;
-        let (item, outcome) = joined.map_err(|error| anyhow!("download worker failed: {error}"))?;
-        completed += 1;
-        let progress = (20 + ((completed * 65) / total) as u8).min(85);
-        let category = download_item_category(&item, &plan.version_id);
+        let (index, outcome) =
+            joined.map_err(|error| anyhow!("download worker failed: {error}"))?;
+        let item = &plan.items[index];
+        let category = download_item_category(item, &plan.version_id);
+        let progress = |ready: usize| 10 + ((ready * 75) / total) as u8;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -312,16 +165,17 @@ where
                         LauncherEventKind::Failed,
                         format!(
                             "Preparing files failed after {} of {} files. Problem area: {}.",
-                            completed.saturating_sub(1),
+                            completed,
                             plan.items.len(),
                             category
                         ),
-                        Some(progress),
+                        Some(progress(completed)),
                     ),
                 )?;
-                return Err(download_artifact_error(&item, error));
+                return Err(download_artifact_error(item, error));
             }
         };
+        completed += 1;
         let message = match outcome {
             DownloadOutcome::AlreadyPresent => {
                 format!(
@@ -340,7 +194,6 @@ where
                 )
             }
         };
-        outcomes.insert(item.id.clone(), outcome);
         push_download_event(
             &mut events,
             &mut on_event,
@@ -349,7 +202,7 @@ where
                 plan,
                 LauncherEventKind::Downloading,
                 message,
-                Some(progress),
+                Some(progress(completed)),
             ),
         )?;
     }
@@ -405,7 +258,7 @@ fn download_plan_has_duplicate_destinations(plan: &DownloadPlan) -> bool {
     let mut destinations = BTreeSet::new();
     plan.items
         .iter()
-        .any(|item| !destinations.insert(item.destination.clone()))
+        .any(|item| !destinations.insert(&item.destination))
 }
 
 fn execute_download_plan_with_outcomes<F>(
@@ -743,7 +596,7 @@ mod tests {
         .await
         .expect("plan should execute");
 
-        assert_eq!(streamed.len(), (plan.items.len() * 2) + 4);
+        assert_eq!(streamed.len(), plan.items.len() + 5);
         assert_eq!(operation.events, streamed);
         assert!(streamed
             .iter()
@@ -755,21 +608,16 @@ mod tests {
             streamed.first().map(|event| &event.kind),
             Some(&LauncherEventKind::Queued)
         );
+        assert_eq!(
+            streamed[2].message,
+            "Preparing files: 0 of 2 ready. Downloads are starting."
+        );
         assert!(streamed
             .iter()
-            .any(|event| event.message == "Downloaded file: client-1.21.8 (client jar, 6 B)"));
+            .any(|event| event.message.ends_with("Downloaded Minecraft client.")));
         assert!(streamed
             .iter()
-            .any(|event| event.message == "File already present: library-example (library, 7 B)"));
-        let client_start_index = streamed
-            .iter()
-            .position(|event| event.message == "Downloading file: client-1.21.8 (client jar, 6 B)")
-            .expect("client start event should stream");
-        let client_done_index = streamed
-            .iter()
-            .position(|event| event.message == "Downloaded file: client-1.21.8 (client jar, 6 B)")
-            .expect("client done event should stream");
-        assert!(client_start_index < client_done_index);
+            .any(|event| event.message.ends_with("Already had Minecraft libraries.")));
         assert!(streamed
             .windows(2)
             .all(|pair| pair[0].progress_percent.unwrap_or(0)
@@ -807,7 +655,7 @@ mod tests {
         let active_for_writer = std::sync::Arc::clone(&active);
         let max_for_writer = std::sync::Arc::clone(&max_active);
 
-        let operation = execute_download_plan_with_concurrent_writer_and_events(
+        let operation = execute_download_plan_with_writer_and_events(
             &plan,
             move |_item| {
                 let active = std::sync::Arc::clone(&active_for_writer);
@@ -858,7 +706,7 @@ mod tests {
         let active_for_writer = std::sync::Arc::clone(&active);
         let max_for_writer = std::sync::Arc::clone(&max_active);
 
-        execute_download_plan_with_concurrent_writer_and_events(
+        execute_download_plan_with_writer_and_events(
             &plan,
             move |_item| {
                 let active = std::sync::Arc::clone(&active_for_writer);
@@ -973,19 +821,23 @@ mod tests {
             .to_string()
             .contains("failed to download file 'client-1.21.8'"));
         assert!(error.to_string().contains("network unavailable"));
-        assert!(streamed
-            .iter()
-            .any(|event| event.message == "Downloading file: client-1.21.8 (client jar, 6 B)"));
+        assert!(
+            streamed
+                .iter()
+                .any(|event| event.message
+                    == "Preparing files: 0 of 1 ready. Downloads are starting.")
+        );
         assert_eq!(
             streamed.last().map(|event| &event.kind),
             Some(&LauncherEventKind::Failed)
         );
         let failed = streamed.last().expect("failed event should stream");
+        assert_eq!(failed.progress_percent, Some(10));
         assert_eq!(failed.operation, Some(LauncherOperation::DownloadArtifacts));
         assert_eq!(failed.subject_id.as_deref(), Some("1.21.8"));
         assert_eq!(
             failed.message,
-            "Failed file: client-1.21.8 (client jar, 6 B)"
+            "Preparing files failed after 0 of 1 files. Problem area: Minecraft client."
         );
     }
 
