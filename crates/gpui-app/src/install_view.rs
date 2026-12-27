@@ -45,7 +45,7 @@ impl Desktop {
             let mut buttons = div().flex().gap_3().justify_end().child(action(
                 "install-background",
                 if active {
-                    "Keep using launcher"
+                    "Hide progress"
                 } else {
                     "Back to library"
                 },
@@ -113,13 +113,6 @@ impl Desktop {
             } else {
                 "Installation incomplete"
             };
-            let hint = if active {
-                "You can browse your library while we finish setting up this pack."
-            } else if ready {
-                install_ready_hint(self.account.is_some())
-            } else {
-                "Retry to finish setting up this pack."
-            };
             let mut content = div().p_6().flex().flex_col().gap_4();
             if !ready {
                 content = content.child(
@@ -148,8 +141,11 @@ impl Desktop {
             if let Some(value) = percent.filter(|_| active) {
                 content = content.child(crate::views::progress_bar(value, accent).h(px(8.)));
             }
-            if !hint.is_empty() {
-                content = content.child(div().text_sm().text_color(rgb(MUTED)).child(hint));
+            if ready {
+                let hint = install_ready_hint(self.account.is_some());
+                if !hint.is_empty() {
+                    content = content.child(div().text_sm().text_color(rgb(MUTED)).child(hint));
+                }
             }
             let card = div()
                 .w(px(540.))

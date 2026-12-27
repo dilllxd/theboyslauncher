@@ -131,8 +131,7 @@ impl Desktop {
                     .items_center()
                     .gap_3()
                     .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child(self.page.label());
+                    .text_color(rgb(MUTED));
                 let detail = if self.editing.is_some() {
                     Some("Pack settings".to_owned())
                 } else {
@@ -142,6 +141,7 @@ impl Desktop {
                 };
                 if let Some(detail) = detail {
                     crumb = crumb
+                        .child(self.page.label())
                         .child(div().text_color(rgb(0x78716c)).child("/"))
                         .child(
                             div()
