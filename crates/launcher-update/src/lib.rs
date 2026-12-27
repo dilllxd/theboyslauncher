@@ -113,6 +113,18 @@ fn installed_identity() -> (String, Channel) {
     }
 }
 
+fn available_release(
+    check: UpdateCheck,
+) -> Result<Option<Box<velopack::UpdateInfo>>, &'static str> {
+    match check {
+        UpdateCheck::RemoteIsEmpty => {
+            Err("No releases are available on this channel yet. We'll check again later.")
+        }
+        UpdateCheck::NoUpdateAvailable => Ok(None),
+        UpdateCheck::UpdateAvailable(info) => Ok(Some(info)),
+    }
+}
+
 fn record_download_progress(state: &Arc<Mutex<State>>, percent: i16) {
     if let Ok(mut state) = state.lock() {
         let percent = percent.clamp(0, 100) as u8;
@@ -227,9 +239,15 @@ impl Updater {
             .open(self.recovery.join("download.lock"))
         {
             Ok(f) => f,
-            Err(_) => return,
+            Err(_) => {
+                self.state.lock().unwrap().text =
+                    "Can't write to the launcher update folder. Check its permissions.".into();
+                return;
+            }
         };
         if lock.try_lock_exclusive().is_err() {
+            self.state.lock().unwrap().text =
+                "Another launcher may be updating. We'll check again later.".into();
             return;
         }
         let channel = self.snapshot().channel;
@@ -239,11 +257,18 @@ impl Updater {
             s.download_percent = None;
             s.text = "Checking for launcher updates…".into();
         }
-        let result = (|| -> Result<bool> {
-            let manager = self
-                .manager(channel)
-                .context("Not an installed Velopack build")?;
-            if let UpdateCheck::UpdateAvailable(info) = manager.check_for_updates()? {
+        let result = (|| -> Result<bool, &'static str> {
+            let manager = self.manager(channel).map_err(|_| {
+                if cfg!(target_os = "linux") {
+                    "Can't find the launcher installation. Open TheBoysLauncher from its AppImage to get updates."
+                } else {
+                    "Can't find the launcher installation. Open the installed launcher to get updates."
+                }
+            })?;
+            let check = manager
+                .check_for_updates()
+                .map_err(|_| "Couldn't check right now. We'll try again later.")?;
+            if let Some(info) = available_release(check)? {
                 record_download_progress(&self.state, 0);
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let progress_state = Arc::clone(&self.state);
@@ -256,13 +281,14 @@ impl Updater {
                 });
                 let downloaded = manager.download_updates(&info, Some(sender));
                 let _ = reader.join();
-                downloaded?;
+                downloaded
+                    .map_err(|_| "Couldn't download the launcher update. We'll try again later.")?;
                 // Do not use get_update_pending_restart: Velopack only returns NEWER
                 // packages there, which silently breaks dev-to-stable downgrades.
                 write_json(
                     &self.config.join("staged-update.json"),
                     &(channel, info.TargetFullRelease),
-                )?;
+                ).map_err(|_| "Couldn't save the launcher update. Check your free space and folder permissions.")?;
                 Ok(true)
             } else {
                 Ok(false)
@@ -281,9 +307,7 @@ impl Updater {
                 }
                 .into();
             }
-            Err(_) => {
-                s.text = "Couldn't check right now. We'll try again later.".into();
-            }
+            Err(message) => s.text = message.into(),
         }
     }
     /// Called only while idle, either at startup or from the restart pill.
@@ -404,6 +428,26 @@ fn background_priority() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_feed_is_not_an_up_to_date_result() {
+        assert!(available_release(UpdateCheck::RemoteIsEmpty).is_err());
+        assert!(available_release(UpdateCheck::NoUpdateAvailable)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn blocked_update_folder_does_not_leave_channel_check_in_progress() {
+        let d = tempfile::tempdir().unwrap();
+        let u = Updater::new(d.path().join("config")).unwrap();
+        u.select_channel(Channel::Dev).unwrap();
+        fs::create_dir(u.recovery.join("download.lock")).unwrap();
+        u.check();
+        let state = u.snapshot();
+        assert!(!state.working);
+        assert!(state.text.contains("folder"));
+    }
+
     #[test]
     fn channels_are_explicit_and_allow_downgrade() {
         for c in [Channel::Stable, Channel::Dev] {
