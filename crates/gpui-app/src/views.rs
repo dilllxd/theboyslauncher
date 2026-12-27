@@ -2364,13 +2364,11 @@ impl Desktop {
                 .h(px(44.))
                 .px_3()
                 .rounded_lg()
-                .border_color(rgb(if self.page == *p {
-                    theme::DIVIDER
-                } else {
-                    PANEL
-                }))
+                .when(self.page != *p, |d| {
+                    d.bg(transparent_black()).border_color(transparent_black())
+                })
+                .when(self.page == *p, |d| d.bg(rgb(SELECT)))
                 .focus(|s| s.border_color(rgb(LIME)))
-                .bg(rgb(if self.page == *p { SELECT } else { PANEL }))
                 .text_color(rgb(if self.page == *p { TEXT } else { MUTED }))
                 .child(nav_icon(*p, if self.page == *p { TEXT } else { MUTED }))
                 .child(div().ml_3().child(p.label()))
@@ -2517,15 +2515,14 @@ impl Desktop {
                     ),
             )
             .children(console)
+            .child(div().h(px(1.)).flex_shrink_0().bg(rgb(theme::DIVIDER)))
             .child(
                 div()
                     .id("status-bar")
                     .bg(rgb(PANEL))
-                    .h(px(36.))
+                    .h(px(35.))
                     .flex_shrink_0()
                     .px(px(layout.gutter))
-                    .border_t_1()
-                    .border_color(rgb(theme::DIVIDER))
                     .flex()
                     .items_center()
                     .gap_3()
