@@ -1829,7 +1829,12 @@ impl Render for Desktop {
 }
 
 fn java_running() -> bool {
-    let system = sysinfo::System::new_all();
+    // Restart and uninstall guards only need process names and IDs.
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        sysinfo::ProcessRefreshKind::new(),
+    );
     system.processes().values().any(|p| {
         let name = p.name().to_string_lossy().to_ascii_lowercase();
         matches!(name.as_str(), "java" | "javaw" | "java.exe" | "javaw.exe")
