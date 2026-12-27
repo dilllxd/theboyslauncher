@@ -274,6 +274,14 @@ pub async fn apply(
             std::fs::rename(target, &b)?;
             changes.push((target.clone(), Some(b)));
         }
+        // Preserved defaults belong to the player once installed. Release older
+        // ownership too, or a later index that omits the file can delete it.
+        for item in &files.items {
+            if item.kind == DownloadKind::PreservedPackFile {
+                let relative = Path::new(&item.destination).strip_prefix(root)?;
+                delta.owned.remove(&relative_key(relative)?);
+            }
+        }
         crate::store::atomic_json(
             &ledger_path(root)?,
             &Ledger {
@@ -484,6 +492,40 @@ mod tests {
         }
         crate::store::atomic_json(&ledger_path(root).unwrap(), &ledger).unwrap();
         ledger
+    }
+    #[tokio::test]
+    async fn preserved_defaults_survive_removal_from_a_later_index() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        owned(r, &["config/previously-managed.txt", "mods/obsolete.jar"]);
+        let (url, server) = serve(b"default", || {});
+        let mut fresh = item(r, "config/fresh.txt", b"default");
+        fresh.url = url;
+        fresh.kind = DownloadKind::PreservedPackFile;
+        let mut existing = item(r, "config/previously-managed.txt", b"replacement");
+        existing.kind = DownloadKind::PreservedPackFile;
+        let mut files = DownloadPlan {
+            version_id: "2".into(),
+            items: vec![fresh, existing],
+        };
+        apply(r, &files, "fixture", "2", |_, _| Ok(()))
+            .await
+            .unwrap();
+        server.join().unwrap();
+        assert!(!r.join("mods/obsolete.jar").exists());
+
+        files.items.clear();
+        apply(r, &files, "fixture", "3", |_, _| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(r.join("config/fresh.txt")).unwrap(),
+            b"default"
+        );
+        assert_eq!(
+            std::fs::read(r.join("config/previously-managed.txt")).unwrap(),
+            b"old"
+        );
     }
     async fn nested_update(legacy: bool) {
         let root = tempfile::tempdir().unwrap();
