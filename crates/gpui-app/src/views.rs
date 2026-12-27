@@ -833,12 +833,9 @@ impl Desktop {
                             .py_2()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(if i == self.selected {
-                                theme::DIVIDER
-                            } else {
-                                PANEL
-                            }))
-                            .bg(rgb(if i == self.selected { SELECT } else { PANEL }))
+                            .when(i == self.selected, |row| {
+                                row.border_color(rgb(theme::DIVIDER)).bg(rgb(SELECT))
+                            })
                             .hover(|d| d.bg(rgb(SELECT)))
                             .cursor_pointer()
                             .on_click(
@@ -2560,9 +2557,9 @@ impl Desktop {
                         )
                     }),
             );
+        // The opaque titlebar, sidebar and workspace already cover the window.
         let root = div()
             .size_full()
-            .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .font_family("Inter")
             .text_size(px(14.))
