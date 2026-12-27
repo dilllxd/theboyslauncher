@@ -52,7 +52,10 @@ mod tests {
         let url = format!("http://{}", socket.local_addr()?);
         let server = tokio::spawn(async move {
             let (mut peer, _) = socket.accept().await.unwrap();
-            peer.read_exact(&mut [0; 4]).await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(peer.read_u8().await.unwrap());
+            }
             peer.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n").await.unwrap();
         });
         let response = reqwest::Client::builder()

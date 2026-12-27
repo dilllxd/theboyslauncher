@@ -159,8 +159,13 @@ pub fn plan(root: &Path, files: &DownloadPlan, previous: &Ledger) -> Result<Delt
                 d.kept.push(name);
                 continue;
             };
+            if item.kind == DownloadKind::PreservedPackFile {
+                d.kept.push(name.clone());
+                d.owned.insert(name, prior.clone());
+                continue;
+            }
             let (hash, size) = fingerprint(&target)?;
-            if prior != &hash || item.kind == DownloadKind::PreservedPackFile {
+            if prior != &hash {
                 d.kept.push(name.clone());
                 d.owned.insert(name, prior.clone());
                 continue;
