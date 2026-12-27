@@ -91,7 +91,9 @@ enum Act {
     OpenImport,
     ImportToggle(usize),
     ImportAll(bool),
-    ImportPick,
+    ImportPickFolder,
+    ImportPickArchive,
+    ImportCancelCheck,
     ImportCheck,
     ImportRun,
     ImportBack,
@@ -781,10 +783,9 @@ impl Desktop {
                     s.set_found(found);
                 }
             }
-            Message::ImportPlans(plans) => {
+            Message::ImportPlans(plans, summary) => {
                 if let Some(s) = self.import.as_mut() {
-                    s.plans = plans;
-                    s.stage = import_ui::Stage::Preview;
+                    s.finish_check(plans, summary);
                 }
             }
             Message::AuthUrl(url) => self.auth_url = Some(url),
@@ -1218,29 +1219,42 @@ impl Desktop {
                     s.set_all(on);
                 }
             }
-            Act::ImportPick => self.pick_import_folder(cx),
+            Act::ImportPickFolder => self.pick_import(false, cx),
+            Act::ImportPickArchive => self.pick_import(true, cx),
+            Act::ImportCancelCheck => {
+                if let Some(s) = self
+                    .import
+                    .as_ref()
+                    .filter(|s| s.stage == import_ui::Stage::Checking)
+                {
+                    s.cancel_check();
+                }
+            }
             Act::ImportCheck => {
-                if let Some(s) = self.import.as_mut() {
+                if let Some(s) = self.import.as_mut().filter(|_| !self.busy) {
                     let list: Vec<_> = s.selected().into_iter().map(|r| r.src.clone()).collect();
                     if !list.is_empty() && s.stage == import_ui::Stage::Choose {
-                        s.stage = import_ui::Stage::Checking;
-                        s.result = None;
+                        let cancel = s.start_check();
                         if self.preview {
                             self.import_fixture("library-import-preview");
                         } else {
-                            self.dispatch(Command::ImportCheck(list), cx);
+                            self.dispatch(Command::ImportCheck(list, cancel), cx);
                         }
                     }
                 }
             }
             Act::ImportRun => {
-                if let Some(s) = self.import.as_mut().filter(|s| s.can_import()) {
-                    let plans = s.good_plans();
+                if let Some(s) = self
+                    .import
+                    .as_mut()
+                    .filter(|s| !self.busy && s.can_import())
+                {
                     s.stage = import_ui::Stage::Running;
                     if self.preview {
                         self.status = "Preview only. No files changed.".into();
                         s.stage = import_ui::Stage::Preview;
                     } else {
+                        let plans = s.take_plans();
                         self.dispatch(Command::ImportRun(plans), cx);
                     }
                 }
@@ -1634,7 +1648,7 @@ impl Desktop {
         self.advanced = false;
         self.danger = false;
     }
-    fn pick_import_folder(&mut self, cx: &mut Context<Self>) {
+    fn pick_import(&mut self, archive: bool, cx: &mut Context<Self>) {
         if self.preview
             || self.busy
             || self
@@ -1645,10 +1659,17 @@ impl Desktop {
             return;
         }
         let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
+            files: archive,
+            directories: !archive,
             multiple: false,
-            prompt: Some("Choose a Minecraft folder to import".into()),
+            prompt: Some(
+                if archive {
+                    "Choose a .mrpack or .zip file"
+                } else {
+                    "Choose a Minecraft folder to import"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picker.await {
@@ -1658,31 +1679,43 @@ impl Desktop {
                 let found = cx
                     .background_executor()
                     .spawn(async move {
+                        if archive
+                            && !path
+                                .extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_some_and(|ext| {
+                                    ext.eq_ignore_ascii_case("mrpack")
+                                        || ext.eq_ignore_ascii_case("zip")
+                                })
+                        {
+                            return Err("Choose a .mrpack or .zip file.".to_string());
+                        }
                         launcher_core::imports::inspect_source(&path).map_err(|e| format!("{e:#}"))
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| {
+                    let Some(s) = app
+                        .import
+                        .as_mut()
+                        .filter(|s| s.stage == import_ui::Stage::Choose)
+                    else {
+                        return;
+                    };
                     match found {
                         Ok(list) => {
-                            let n = app.import.as_mut().map(|s| s.add_custom(list)).unwrap_or(0);
-                            if let Some(s) = app.import.as_mut() {
-                                s.notice = Some(if n == 0 {
-                                    "Those packs are already in the list.".into()
-                                } else {
-                                    format!(
-                                        "Added {n} pack{} from that folder.",
-                                        if n == 1 { "" } else { "s" }
-                                    )
-                                });
-                            }
+                            let n = s.add_custom(list);
+                            s.notice = Some(if n == 0 {
+                                "Those packs are already in the list.".into()
+                            } else {
+                                format!("Added {n} pack{}.", if n == 1 { "" } else { "s" })
+                            });
                         }
                         Err(e) => {
-                            if let Some(s) = app.import.as_mut() {
-                                s.notice = Some(format!(
-                                    "We could not read that folder. {}",
-                                    model::clean(&e)
-                                ));
-                            }
+                            s.notice = Some(format!(
+                                "We could not read that {}. {}",
+                                if archive { "file" } else { "folder" },
+                                model::clean(&e)
+                            ));
                         }
                     }
                     cx.notify();

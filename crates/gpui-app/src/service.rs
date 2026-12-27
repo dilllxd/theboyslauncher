@@ -125,7 +125,7 @@ pub enum Command {
     AccountSwitch(String),
     AccountRemove(String),
     ImportScan,
-    ImportCheck(Vec<launcher_core::imports::ImportSource>),
+    ImportCheck(Vec<launcher_core::imports::ImportSource>, Arc<AtomicBool>),
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
@@ -135,7 +135,7 @@ pub enum Message {
     ModsChanged(String),
     Mods(String, u64, Result<Vec<crate::library::ModFile>, String>),
     ImportFound(Vec<launcher_core::imports::ImportSource>),
-    ImportPlans(crate::import_ui::Plans),
+    ImportPlans(crate::import_ui::Plans, crate::import_ui::Summary),
     UpdateTick,
     GameStarted(String),
     LogShared(Result<String, String>),
@@ -437,7 +437,7 @@ impl Service {
                 Ok("Pack artwork saved".into())
             }
             Command::ImportScan => {
-                let roots = crate::import_ui::default_roots();
+                let roots = core::imports::default_source_roots();
                 let found = tokio::task::spawn_blocking(move || {
                     launcher_core::imports::scan_sources_in_roots(roots)
                 })
@@ -445,51 +445,53 @@ impl Service {
                 self.send(Message::ImportFound(found))?;
                 Ok("Looked for other launchers".into())
             }
-            Command::ImportCheck(list) => {
+            Command::ImportCheck(list, cancel) => {
+                let stopping = self.stopping.clone();
+                let token = cancel.clone();
                 let dirs = core::prepare_launcher_directories()?;
-                let plans = tokio::task::spawn_blocking(move || {
-                    let mut used_ids: std::collections::HashSet<String> = core::load_profiles()
-                        .map(|p| p.into_iter().map(|p| p.id).collect())
-                        .unwrap_or_default();
-                    let mut used_dirs: std::collections::HashSet<String> = Default::default();
+                let (plans, summary) = tokio::task::spawn_blocking(move || {
+                    let mut reserved = std::collections::BTreeSet::new();
                     let mut out = Vec::new();
+                    let cancelled =
+                        || token.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed);
                     for source in list {
-                        let base = source.name.clone();
-                        let mut n = 1u32;
-                        let r = loop {
-                            let name = crate::import_ui::numbered_name(&base, n);
-                            let r = launcher_core::imports::plan_import(
-                                launcher_core::imports::FullImportRequest {
-                                    source: source.clone(),
-                                    name: name.clone(),
-                                    mode: launcher_core::imports::ImportMode::Copy,
-                                },
-                                &dirs,
-                            )
-                            .map_err(|e| format!("{e:#}"));
-                            match &r {
-                                Ok(p)
-                                    if (used_ids.contains(&p.profile.id)
-                                        || used_dirs.contains(&p.destination_path))
-                                        && n < 50 =>
-                                {
-                                    n += 1
-                                }
-                                Ok(p) => {
-                                    used_ids.insert(p.profile.id.clone());
-                                    used_dirs.insert(p.destination_path.clone());
-                                    break (name, r);
-                                }
-                                Err(_) => break (name, r),
-                            }
-                        };
-                        out.push(r);
+                        if cancelled() {
+                            break;
+                        }
+                        let name = source.name.clone();
+                        let plan = core::imports::plan_import_in_batch(
+                            core::imports::FullImportRequest {
+                                source,
+                                name: name.clone(),
+                                mode: core::imports::ImportMode::Copy,
+                            },
+                            &dirs,
+                            &reserved,
+                            || {
+                                ensure!(!cancelled(), "Check cancelled");
+                                Ok(())
+                            },
+                        )
+                        .map_err(|e| operation_error(&e));
+                        if let Ok(p) = &plan {
+                            reserved.insert(p.profile.id.clone());
+                        }
+                        out.push((name, plan));
                     }
-                    out
+                    if cancelled() {
+                        out.clear();
+                    }
+                    let summary = crate::import_ui::summarize(&out);
+                    (out, summary)
                 })
                 .await?;
-                self.send(Message::ImportPlans(plans))?;
-                Ok("Checked. Nothing was copied yet".into())
+                self.send(Message::ImportPlans(plans, summary))?;
+                Ok(if cancel.load(Ordering::Relaxed) {
+                    "Check cancelled. Nothing was copied."
+                } else {
+                    "Checked. Nothing was copied yet."
+                }
+                .into())
             }
             Command::ImportRun(plans) => {
                 let n = plans.len();

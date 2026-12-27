@@ -13,7 +13,7 @@ Modrinth formerly used JSON profile files, then app.db profiles rows, and now us
 Older profile schema https://github.com/modrinth/code/blob/main/packages/app-lib/migrations/20240711194701_init.sql .
 Current model https://raw.githubusercontent.com/modrinth/code/main/packages/app-lib/src/state/instances/model/instance.rs .
 The DB is app.db and THESEUS_CONFIG_DIR can relocate app data. Documentation https://docs.modrinth.com/contributing/theseus .
-The current shared content store can expose linked files. Import must safely read known files without creating writable links back to source or traversing arbitrary links.
+Modrinth can link mods, resource packs, shader packs and data packs to shared objects. For the standard `profiles/<instance>` layout, TBL accepts only a direct link to the matching `store/content/objects/<first two hash digits>/<SHA-512>` file under the same app directory. Preview verifies the object hash. Copy checks the link again and verifies the staged bytes against the preview. Linked worlds and arbitrary linked mods still block import. See Modrinth’s [directory layout](https://github.com/modrinth/code/blob/main/packages/app-lib/src/state/dirs.rs) and [managed paths](https://github.com/modrinth/code/blob/main/packages/app-lib/src/state/content_store/domain/paths.rs).
 
 FTB instance.json fields include mcVersion, modLoader, memory, jvmArgs, jrePath, and totalPlayTime. For older instances loader targets come from .ftbapp/version.json or version.json. Source https://raw.githubusercontent.com/FTBTeam/FTB-App/main/subprocess/src/main/java/dev/ftb/app/data/InstanceJson.java and https://github.com/PrismLauncher/PrismLauncher/blob/develop/launcher/modplatform/import_ftb/PackHelpers.cpp .
 

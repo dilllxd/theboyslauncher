@@ -4,6 +4,8 @@ use super::*;
 use crate::profiles::{load_profiles_from_path, profile_data_root};
 use rusqlite::{Connection, OpenFlags};
 
+mod modrinth;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportFormat {
@@ -74,8 +76,17 @@ pub struct FullImportPlan {
     pub destination_path: String,
     pub files: Vec<ImportFile>,
     pub total_bytes: u64,
+    /// Uncompressed archive entries, including metadata but excluding later downloads.
+    #[serde(default)]
+    pub archive_contents: Option<ArchiveContents>,
     pub warnings: Vec<String>,
 }
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub struct ArchiveContents {
+    pub files: u64,
+    pub bytes: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
@@ -148,7 +159,7 @@ fn args(source: &mut ImportSource, text: Option<String>) {
             Ok(a) => source.jvm_args = a,
             Err(_) => source
                 .warnings
-                .push("Invalid quoted JVM arguments were not imported.".into()),
+                .push("Some custom Java settings couldn’t be read and were skipped.".into()),
         }
     }
 }
@@ -301,10 +312,8 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
             .unwrap_or(0)
             .checked_add(number(&v, &["/metadata/recent_time_played"]).unwrap_or(0));
         icon(&mut s, string(&v, &["/metadata/icon"]));
-        s.warnings.push(
-            "Legacy JSON profile imported without custom environment variables or launch hooks."
-                .into(),
-        );
+        s.warnings
+            .push("Custom startup commands and environment settings stay in Modrinth.".into());
         return Ok(vec![s]);
     }
     if path.join("minecraftinstance.json").is_file() {
@@ -407,7 +416,8 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
             _ => unreachable!(),
         }
         s.loader.get_or_insert(ModLoader::Vanilla);
-        s.warnings.push("Source launch hooks, wrapper commands and account credentials are intentionally not imported.".into());
+        s.warnings
+            .push("Accounts and custom launch commands stay in the original launcher.".into());
         return Ok(vec![s]);
     }
     if path.join("config.json").is_file() {
@@ -452,7 +462,8 @@ pub fn inspect_source(path: &Path) -> Result<Vec<ImportSource>> {
         s.loader = Some(parsed.1);
         s.loader_version = parsed.2;
         if s.game_version.is_none() {
-            s.warnings.push("Technic legacy metadata does not declare Minecraft version. Import is blocked until a supported exact version is available.".into());
+            s.warnings
+                .push("Technic did not save the Minecraft version this pack needs.".into());
         }
         return Ok(vec![s]);
     }
@@ -664,7 +675,10 @@ fn official_with_manifest(
             // These built-ins share one .minecraft tree. Keep it discoverable
             // once, unselected like other sources, rather than importing it twice.
             s.name = "Minecraft (default)".into();
-            s.warnings.push("Shared default Minecraft folder; includes worlds/settings. Built-in release/snapshot entries are combined. Review before importing.".into());
+            s.warnings.push(
+                "This copy includes worlds and settings shared by your Minecraft installations."
+                    .into(),
+            );
             let is_release = kind == "latest-release";
             if default_profile
                 .as_ref()
@@ -738,7 +752,9 @@ fn read_modrinth_db(path: &Path) -> Result<Vec<ImportSource>> {
         } else if let Ok((memory,java,arguments))=db.query_row("SELECT override_mc_memory_max,override_java_path,json(override_extra_launch_args) FROM profiles WHERE path=?1",[&relative],|r|Ok((r.get::<_,Option<u32>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))) {
             s.memory_mb=memory; s.java_path=java; s.jvm_args=arguments.and_then(|a|serde_json::from_str::<Vec<String>>(&a).ok()).unwrap_or_default();
         }
-        s.warnings.push("Database copied with WAL for read-only inspection; close the source launcher before importing to avoid concurrent changes. Hooks/accounts are excluded.".into());
+        s.warnings.push(
+            "Close Modrinth before copying so the pack stays unchanged during import.".into(),
+        );
         out.push(s);
     }
     Ok(out)
@@ -759,6 +775,7 @@ pub fn default_source_roots() -> Vec<PathBuf> {
             h.join(".config"),
             h.join("Library/Application Support"),
             h.join("Documents"),
+            h.join(".var/app"),
             h.join(".var/app/org.prismlauncher.PrismLauncher/data"),
             h.join(".var/app/com.modrinth.ModrinthApp/data"),
             h.join(".var/app/com.atlauncher.ATLauncher/data"),
@@ -882,12 +899,17 @@ fn checked_relative(text: &str) -> Result<PathBuf> {
     );
     Ok(p)
 }
-fn hash_file(path: &Path) -> Result<String> {
-    hash_file_checked(path, &mut || Ok(()))
-}
 fn hash_file_checked(path: &Path, check: &mut impl FnMut() -> Result<()>) -> Result<String> {
+    hash_import_file(path, false, check)
+}
+fn hash_import_file(
+    path: &Path,
+    managed: bool,
+    check: &mut impl FnMut() -> Result<()>,
+) -> Result<String> {
     let mut f = fs::File::open(path)?;
     let mut hash = Sha256::new();
+    let mut object_hash = managed.then(sha2::Sha512::new);
     let mut buffer = [0u8; 65536];
     loop {
         check()?;
@@ -896,6 +918,16 @@ fn hash_file_checked(path: &Path, check: &mut impl FnMut() -> Result<()>) -> Res
             break;
         }
         hash.update(&buffer[..n]);
+        if let Some(object_hash) = &mut object_hash {
+            object_hash.update(&buffer[..n]);
+        }
+    }
+    if let Some(object_hash) = object_hash {
+        let actual = format!("{:x}", object_hash.finalize());
+        ensure!(
+            path.file_name().is_some_and(|name| name == actual.as_str()),
+            "A shared Modrinth file has changed. Repair this pack in Modrinth and try again."
+        );
     }
     Ok(format!("{:x}", hash.finalize()))
 }
@@ -955,6 +987,7 @@ fn excluded_root(name: &str) -> bool {
 fn collect_files(
     root: &Path,
     dir: &Path,
+    modrinth: bool,
     files: &mut Vec<ImportFile>,
     warnings: &mut Vec<String>,
     check: &mut impl FnMut() -> Result<()>,
@@ -966,6 +999,7 @@ fn collect_files(
         "source directory nesting exceeds 128"
     );
     for entry in fs::read_dir(dir)? {
+        check()?;
         let entry = entry?;
         let p = entry.path();
         let ty = entry.file_type()?;
@@ -973,10 +1007,14 @@ fn collect_files(
         if blocked_name(&name) || (dir == root && excluded_root(&name)) {
             continue;
         }
-        if ty.is_symlink() {
-            let path = p.strip_prefix(root)?;
+        let path = p.strip_prefix(root)?;
+        let object = if modrinth && ty.is_symlink() {
+            modrinth::object(root, path)
+        } else {
+            None
+        };
+        if ty.is_symlink() && object.is_none() {
             // Skipping even one region or mod can make a world unsafe to open.
-            // Never follow source links, including Modrinth content-store links.
             let folder = path
                 .iter()
                 .next()
@@ -995,22 +1033,23 @@ fn collect_files(
             continue;
         }
         if ty.is_dir() {
-            collect_files(root, &p, files, warnings, check)?;
-        } else if ty.is_file() {
+            collect_files(root, &p, modrinth, files, warnings, check)?;
+        } else if ty.is_file() || object.is_some() {
             ensure!(
                 files.len() < 1_000_000,
                 "instance exceeds one million files"
             );
-            let mut rel = display_path(p.strip_prefix(root)?).replace('\\', "/");
+            let mut rel = display_path(path);
             if rel.starts_with("disabledmods/") {
                 rel = format!("mods/{}.disabled", &rel[13..]);
             }
             checked_relative(&rel)?;
+            let data = object.as_deref().unwrap_or(&p);
             files.push(ImportFile {
                 source: display_path(&p),
                 relative_path: rel,
-                bytes: entry.metadata()?.len(),
-                sha256: hash_file_checked(&p, check)?,
+                bytes: fs::metadata(data)?.len(),
+                sha256: hash_import_file(data, object.is_some(), check)?,
             });
         } else {
             bail!("special files cannot be imported {}", p.display());
@@ -1025,19 +1064,38 @@ pub fn plan_import(
     request: FullImportRequest,
     directories: &LauncherDirectories,
 ) -> Result<FullImportPlan> {
-    ensure!(request.mode==ImportMode::Copy,"Only Copy is supported. Move changes the source; links allow Minecraft to modify the source.");
+    plan_import_in_batch(request, directories, &BTreeSet::new(), || Ok(()))
+}
+
+/// Reserve a unique destination before hashing the files. The caller adds each
+/// successful plan's profile ID to the batch and can interrupt long checks.
+pub fn plan_import_in_batch(
+    request: FullImportRequest,
+    directories: &LauncherDirectories,
+    reserved_ids: &BTreeSet<String>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<FullImportPlan> {
+    check()?;
+    ensure!(
+        request.mode == ImportMode::Copy,
+        "Only copying is supported to protect your original pack."
+    );
     let name = request.name.trim();
     ensure!(!name.is_empty(), "Choose a name for the imported instance");
     ensure!(name.len() <= 200, "instance name is too long");
     let source = request.source;
-    let version=source.game_version.as_ref().filter(|v| !v.is_empty()).context("Minecraft version could not be resolved. This source is not supported for a launchable import.")?;
-    let kind=source.loader.clone().context("Modloader could not be resolved. Custom/legacy launcher patches cannot be imported safely.")?;
+    let version = source.game_version.as_ref().filter(|v| !v.is_empty())
+        .context("We couldn’t find this pack’s Minecraft version. Open it in the original launcher and try again.")?;
+    let kind = source
+        .loader
+        .clone()
+        .context("We couldn’t identify the mod loader this pack needs.")?;
     if kind != ModLoader::Vanilla {
         let pin = source
             .loader_version
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .context("Exact modloader version is missing; refusing to substitute latest")?;
+            .context("This pack is missing its exact mod loader version. A different version could break it.")?;
         ensure_safe_path_segment(pin, "imported loader version")?;
     }
     let mut id = profile_id_from_name(name);
@@ -1049,10 +1107,19 @@ pub fn plan_import(
         vec![]
     };
     let mut suffix = 2;
-    while profile_data_dir(directories, &id)?.exists() || existing.iter().any(|p| p.id == id) {
+    while reserved_ids.contains(&id)
+        || profile_data_dir(directories, &id)?.exists()
+        || existing.iter().any(|p| p.id == id)
+    {
+        check()?;
         id = format!("{base_id}-{suffix}");
         suffix += 1;
     }
+    let name = if suffix == 2 {
+        name.to_owned()
+    } else {
+        format!("{name} ({})", suffix - 1)
+    };
     let dest = profile_data_dir(directories, &id)?;
     let source_root = Path::new(&source.game_dir).canonicalize()?;
     // Resolve a not-yet-existing destination through its nearest existing ancestor.
@@ -1063,28 +1130,31 @@ pub fn plan_import(
     );
     let mut warnings = source.warnings.clone();
     let mut files = vec![];
+    let mut archive_contents = None;
     if is_archive(&source.format) {
-        validate_archive(Path::new(&source.path))?;
+        archive_contents = Some(validate_archive(Path::new(&source.path), &mut check)?);
         let p = Path::new(&source.path);
         files.push(ImportFile {
             source: source.path.clone(),
             relative_path: "__archive__".into(),
             bytes: fs::metadata(p)?.len(),
-            sha256: hash_file(p)?,
+            sha256: hash_file_checked(p, &mut check)?,
         });
-        warnings.push("Archive preview lists the container hash/size, not expanded file/download totals. Archive imports may need network downloads. CurseForge may require an API key or manually downloaded files. Network/auth failures abort without publishing a partial instance.".into());
+        warnings.push("Archive sizes include all unpacked files. Extra downloads and temporary copies need more space.".into());
     } else {
         collect_files(
             &source_root,
             &source_root,
+            source.format == ImportFormat::Modrinth,
             &mut files,
             &mut warnings,
-            &mut || Ok(()),
+            &mut check,
         )?;
     }
     files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     let mut names = BTreeSet::new();
     for f in &files {
+        check()?;
         ensure!(
             names.insert(f.relative_path.to_ascii_lowercase()),
             "case-insensitive destination conflict {}",
@@ -1093,7 +1163,7 @@ pub fn plan_import(
     }
     let profile = ProfileSummary {
         id,
-        name: name.into(),
+        name,
         loader: kind,
         game_version: version.clone(),
         installed_pack_version: None,
@@ -1105,10 +1175,13 @@ pub fn plan_import(
         java_runtime_override_path: source.java_path.clone(),
     };
     validate_profiles(std::slice::from_ref(&profile))?;
-    if !profile.jvm_args.is_empty() {
-        warnings.push("Imported JVM arguments can load local code. Review them and the Java override before launching untrusted packs.".into());
+    if !profile.jvm_args.is_empty() || profile.java_runtime_override_path.is_some() {
+        warnings.push(
+            "This pack uses custom Java settings that can run programs. Check them before playing."
+                .into(),
+        );
     }
-    warnings.push("Game data is copied, not linked. Launcher binaries, accounts, caches and hooks are excluded. Imported mods are untrusted executable code. Hash inventory does not imply automatic updates.".into());
+    warnings.push("Only import packs you trust. Mods can run code on your computer. Accounts and launcher files stay behind.".into());
     let total_bytes = files.iter().try_fold(0u64, |n, f| {
         n.checked_add(f.bytes).context("instance size overflow")
     })?;
@@ -1118,6 +1191,7 @@ pub fn plan_import(
         destination_path: display_path(&dest),
         files,
         total_bytes,
+        archive_contents,
         warnings,
     })
 }
@@ -1146,12 +1220,16 @@ pub(super) fn absolute_resolved(path: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
-fn validate_archive(path: &Path) -> Result<()> {
+fn validate_archive(
+    path: &Path,
+    check: &mut impl FnMut() -> Result<()>,
+) -> Result<ArchiveContents> {
     let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
     ensure!(archive.len() <= 100_000, "archive has too many entries");
-    let mut total = 0u64;
+    let mut contents = ArchiveContents::default();
     let mut names = BTreeSet::new();
     for i in 0..archive.len() {
+        check()?;
         let f = archive.by_index(i)?;
         let name = f.name().trim_end_matches('/');
         if name.is_empty() {
@@ -1168,15 +1246,19 @@ fn validate_archive(path: &Path) -> Result<()> {
                 "archive symlink or special file {name}"
             );
         }
-        total = total
+        if f.is_file() {
+            contents.files += 1;
+        }
+        contents.bytes = contents
+            .bytes
             .checked_add(f.size())
             .context("archive size overflow")?;
         ensure!(
-            total <= 64 * 1024 * 1024 * 1024,
+            contents.bytes <= 64 * 1024 * 1024 * 1024,
             "archive exceeds 64 GiB extraction limit"
         );
     }
-    Ok(())
+    Ok(contents)
 }
 fn archive_json(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Result<Value> {
     let f = archive.by_name(name)?;
@@ -1187,7 +1269,7 @@ fn archive_json(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Result<V
     serde_json::from_reader(f).context("invalid archive metadata")
 }
 fn inspect_archive(path: &Path) -> Result<ImportSource> {
-    validate_archive(path)?;
+    validate_archive(path, &mut || Ok(()))?;
     let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
     let names: Vec<String> = zip.file_names().map(str::to_owned).collect();
     if names.iter().any(|p| p == "modrinth.index.json") {
@@ -1239,7 +1321,7 @@ fn inspect_archive(path: &Path) -> Result<ImportSource> {
         .collect();
     ensure!(
         configs.len() == 1,
-        "Archive must contain exactly one Prism/MultiMC instance or a modpack manifest"
+        "Choose a single pack exported from Modrinth, CurseForge, Prism or MultiMC."
     );
     // Metadata only extraction to a private temporary directory. No target/source changes.
     let temp = tempfile::tempdir()?;
@@ -1253,6 +1335,7 @@ fn inspect_archive(path: &Path) -> Result<ImportSource> {
         }
     }
     let mut s = inspect_source(temp.path())?.remove(0);
+    s.id = base(path, ImportFormat::PrismZip).id;
     s.path = display_path(path);
     s.game_dir = display_path(path);
     s.format = ImportFormat::PrismZip;
@@ -1347,6 +1430,7 @@ where
         collect_files(
             &archive_output,
             &archive_output,
+            false,
             &mut extracted,
             &mut Vec::new(),
             &mut || progress("Checking extracted files", 65),
@@ -1364,11 +1448,17 @@ where
         .max(1);
     let mut copied_bytes = 0u64;
     for file in files {
-        copy_verified(file, source_root, &staged, &mut |bytes| {
-            let done = u128::from(copied_bytes) + u128::from(bytes);
-            let percent = start + (done.min(total) * u128::from(85 - start) / total) as u8;
-            progress(step, percent)
-        })?;
+        copy_verified(
+            file,
+            source_root,
+            plan.source.format == ImportFormat::Modrinth,
+            &staged,
+            &mut |bytes| {
+                let done = u128::from(copied_bytes) + u128::from(bytes);
+                let percent = start + (done.min(total) * u128::from(85 - start) / total) as u8;
+                progress(step, percent)
+            },
+        )?;
         copied_bytes = copied_bytes
             .checked_add(file.bytes)
             .context("copied size overflow")?;
@@ -1445,28 +1535,34 @@ fn copy_checked(
 fn copy_verified(
     file: &ImportFile,
     source_root: &Path,
+    modrinth: bool,
     stage: &Path,
     progress: &mut impl FnMut(u64) -> Result<()>,
 ) -> Result<()> {
     let rel = checked_relative(&file.relative_path)?;
     let source = Path::new(&file.source);
-    ensure!(
-        !fs::symlink_metadata(source)?.file_type().is_symlink(),
-        "source became a symbolic link"
-    );
-    let resolved_source = source.canonicalize()?;
-    let resolved_root = source_root.canonicalize()?;
-    ensure!(
-        resolved_source.starts_with(&resolved_root),
-        "source file escapes instance"
-    );
+    let source = if fs::symlink_metadata(source)?.file_type().is_symlink() {
+        ensure!(
+            modrinth && display_path(&source_root.join(&rel)) == file.source,
+            "source became a symbolic link"
+        );
+        modrinth::object(source_root, &rel)
+            .context("A shared Modrinth file changed. Check the pack again.")?
+    } else {
+        let resolved = source.canonicalize()?;
+        ensure!(
+            resolved.starts_with(source_root.canonicalize()?),
+            "source file escapes instance"
+        );
+        resolved
+    };
     let target = stage.join(rel);
     fs::create_dir_all(target.parent().context("missing target parent")?)?;
     let mut out = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&target)?;
-    let mut input = fs::File::open(source)?;
+    let mut input = fs::File::open(&source)?;
     copy_checked(&mut input, &mut out, progress)?;
     out.sync_all()?;
     ensure!(
@@ -1489,7 +1585,7 @@ where
     F: FnMut(&str, u8) -> Result<()> + Send,
 {
     progress("Extracting archive", 15)?;
-    validate_archive(path)?;
+    validate_archive(path, &mut || progress("Extracting archive", 15))?;
     let dirs = LauncherDirectories {
         data_dir: display_path(&temp.join("archive-data")),
         config_dir: display_path(&temp.join("config")),

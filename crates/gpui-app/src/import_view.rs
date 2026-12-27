@@ -114,6 +114,7 @@ impl Desktop {
                 destination_path: "/dst".into(),
                 files,
                 total_bytes: total,
+                archive_contents: None,
                 warnings,
             }
         };
@@ -133,11 +134,13 @@ impl Desktop {
             vec!["Launch hooks and account details are never copied.".into()],
         );
         let p2 = mk(1, files2, vec![]);
-        st.plans = vec![
+        st.start_check();
+        let plans = vec![
             ("Create Above and Beyond".into(), Ok(p1)),
             ("Vanilla survival".into(), Ok(p2)),
         ];
-        st.stage = Stage::Preview;
+        let summary = iu::summarize(&plans);
+        st.finish_check(plans, summary);
         if requested == "library-import-running" {
             st.stage = Stage::Running;
             self.progress = Some(45);
@@ -176,7 +179,7 @@ impl Desktop {
         );
         let safe = panel().px_5().py_4().flex().items_center().gap_4().bg(rgb(SELECT))
             .child(chip("Copy only"))
-            .child(div().flex_1().child(muted("Your original files are never changed or moved. Moving and linking are turned off because they could break the other launcher.")));
+            .child(div().flex_1().child(muted("Your original files are never changed or moved. Choose a folder or a .mrpack or .zip export.")));
         page = page.child(safe.flex_shrink_0());
         // Only the choose list scrolls inside a fixed frame; other stages scroll as one block.
         let scroll_body = |c: Div| {
@@ -259,7 +262,7 @@ impl Desktop {
             list = list.child(div().p_6().child(muted(if s.scanning {
                 "Looking for other launchers on this computer…"
             } else {
-                "We did not find other launchers here. Use Choose a folder to point us at one."
+                "Choose a pack folder, a .mrpack file or a .zip export to get started."
             })));
         }
         for (i, r) in s.rows.iter().enumerate() {
@@ -360,7 +363,7 @@ impl Desktop {
                         div()
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Found on this computer ({})", s.rows.len())),
+                            .child(format!("Packs ({})", s.rows.len())),
                     )
                     .child(self.button(
                         "import-all",
@@ -377,9 +380,17 @@ impl Desktop {
                     .child(self.button(
                         "import-pick",
                         "Choose a folder…",
-                        Act::ImportPick,
+                        Act::ImportPickFolder,
                         false,
-                        !checking,
+                        !checking && !self.busy,
+                        cx,
+                    ))
+                    .child(self.button(
+                        "import-archive",
+                        "Choose a file…",
+                        Act::ImportPickArchive,
+                        false,
+                        !checking && !self.busy,
                         cx,
                     )),
             )
@@ -424,24 +435,35 @@ impl Desktop {
                     )
                     .child(self.button(
                         "import-check",
-                        "See what will be copied",
-                        Act::ImportCheck,
-                        true,
-                        n > 0 && !checking,
+                        if checking {
+                            "Cancel check"
+                        } else {
+                            "See what will be copied"
+                        },
+                        if checking {
+                            Act::ImportCancelCheck
+                        } else {
+                            Act::ImportCheck
+                        },
+                        !checking,
+                        if checking {
+                            !s.cancelling()
+                        } else {
+                            n > 0 && !self.busy
+                        },
                         cx,
                     )),
             )
     }
 
     fn import_preview(&self, s: &iu::State, cx: &mut Context<Self>) -> Div {
-        let plans = s.good_plans();
-        let sum = iu::summarize(&plans);
+        let sum = &s.summary;
         let mut body = div().flex().flex_col().gap_5();
         body = body.child(
             div()
                 .flex()
                 .gap_5()
-                .child(self.metric("Packs", plans.len().to_string()).flex_1())
+                .child(self.metric("Packs", sum.packs.to_string()).flex_1())
                 .child(self.metric("Files", sum.files.to_string()).flex_1())
                 .child(self.metric("Total size", iu::bytes(sum.bytes)).flex_1())
                 .child(
@@ -508,8 +530,8 @@ impl Desktop {
                         "import-go",
                         format!(
                             "Copy {} pack{}",
-                            plans.len(),
-                            if plans.len() == 1 { "" } else { "s" }
+                            sum.packs,
+                            if sum.packs == 1 { "" } else { "s" }
                         ),
                         Act::ImportRun,
                         true,
