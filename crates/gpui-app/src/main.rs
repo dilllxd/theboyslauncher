@@ -2,6 +2,7 @@
 
 mod account_switcher;
 mod branding;
+mod cache;
 mod console;
 mod create_pack;
 mod editor;

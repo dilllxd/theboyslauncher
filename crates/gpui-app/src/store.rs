@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use shared::ModpackCatalogEntry;
 use std::{
     collections::HashSet,
-    io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -171,18 +170,11 @@ pub fn save_preferences(p: &Preferences) -> Result<()> {
 }
 
 pub fn stage_json(path: &Path, value: &impl Serialize) -> Result<tempfile::NamedTempFile> {
-    let dir = path.parent().context("Missing settings folder")?;
-    let bytes = serde_json::to_vec_pretty(value)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(&bytes)?;
-    Ok(tmp)
+    crate::cache::stage(path, &serde_json::to_vec_pretty(value)?)
 }
 
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    stage_json(path, value)?
-        .persist(path)
-        .map_err(|err| err.error)?;
-    Ok(())
+    crate::cache::write(path, &serde_json::to_vec_pretty(value)?)
 }
 #[derive(Deserialize, Serialize)]
 struct Cache {
@@ -192,15 +184,7 @@ struct Cache {
 // Cache files are local, but still bounded and revalidated before use. Reading an
 // older catalog must never bypass the URL/id checks applied to live responses.
 fn read_cache(cache: &Path, url: &str) -> Option<Vec<Pack>> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(cache)
-        .ok()?
-        .take(16 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return None;
-    }
+    let bytes = crate::cache::read(cache, 16 * 1024 * 1024)?;
     let cache: Cache = serde_json::from_slice(&bytes).ok()?;
     if cache.url != url || validate_packs(&cache.packs).is_err() {
         return None;
@@ -226,19 +210,12 @@ pub async fn fetch() -> Result<(Vec<Pack>, String)> {
                 }
             }))
             .build()?;
-        let mut response = client
+        let response = client
             .get(DEFAULT_CATALOG)
             .send()
             .await?
             .error_for_status()?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(
-                bytes.len() + chunk.len() <= 2 * 1024 * 1024,
-                "Catalog is too large"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = crate::cache::body(response, 2 * 1024 * 1024).await?;
         parse(&bytes)
     }
     .await;

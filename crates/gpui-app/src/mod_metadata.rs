@@ -50,7 +50,7 @@ pub fn inspect(root: &Path, jar: &Path) -> Result<Info> {
     );
     let dir = crate::library::child(root, Path::new(".mod-icons"))?;
     let cache = crate::library::child(root, Path::new(&format!(".mod-icons/{key}.json")))?;
-    if let Ok(bytes) = std::fs::read(&cache) {
+    if let Some(bytes) = crate::cache::read(&cache, 4096) {
         if let Ok(info) = serde_json::from_slice::<Info>(&bytes) {
             return Ok(info);
         }
