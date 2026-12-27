@@ -51,6 +51,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-15, ubuntu-22.04]
+        # Tests require unwinding. Shipping uses panic=abort and rebuilds those
+        # dependencies, so run both graphs at once. Publish needs the entire matrix.
+        task: ${{ fromJSON(inputs.verify_only && inputs.rehearsal_base == '' && '["test"]' || '["test","build"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -64,9 +67,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: gpui-native-complete-v1
-          save-if: ${{ !inputs.verify_only && inputs.rehearsal_base == '' }}
+          save-if: ${{ matrix.task == 'build' && !inputs.verify_only && inputs.rehearsal_base == '' }}
       - uses: actions/setup-dotnet@v4
-        if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
+        if: matrix.task == 'build'
         with:
           dotnet-version: '8.0.x'
       - name: Linux desktop build dependencies
@@ -75,15 +78,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2 squashfs-tools
       - name: Install matching Velopack CLI
-        if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
+        if: matrix.task == 'build'
         run: dotnet tool install --global vpk --version 1.2.161
       - name: Offline packaging and manifest contract tests
+        if: matrix.task == 'test'
         shell: bash
         run: |
           python -m unittest discover -s tools -p 'test_*launcher.py'
           python -m unittest discover -s tools -p test_windows_manifest.py
       - name: Parse guarded Windows upgrade helper
-        if: runner.os == 'Windows'
+        if: matrix.task == 'test' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $tokens = $null
@@ -91,22 +95,22 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile("$pwd/tools/Upgrade-Legacy.ps1", [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
       - name: Windows game process tree regression tests
-        if: runner.os == 'Windows' && !inputs.verify_only
+        if: matrix.task == 'test' && runner.os == 'Windows' && !inputs.verify_only
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
         run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
       - name: Updater recovery regression tests
-        if: ${{ !inputs.verify_only }}
+        if: matrix.task == 'test' && !inputs.verify_only
         run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
       # Build one test graph so Cargo can share dependencies across the three suites.
       - name: Verify desktop, updater and launcher core
-        if: inputs.verify_only
+        if: matrix.task == 'test' && inputs.verify_only
         run: >-
           cargo test --locked --profile gpui-release
           -p theboyslauncher-gpui -p launcher-update -p launcher-core
           --lib --bins -- --test-threads=1
       - name: Build and package unsigned installers
-        if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
+        if: matrix.task == 'build'
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -114,14 +118,14 @@ jobs:
         run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
         shell: bash
       - name: Rebuild and compare packages without uploading
-        if: inputs.rehearsal_base != ''
+        if: matrix.task == 'build' && inputs.rehearsal_base != ''
         shell: bash
         env:
           CANDIDATE: ${{ inputs.version }}
           PREVIOUS: ${{ inputs.rehearsal_base }}
         run: python tools/rehearse-launcher.py "$CANDIDATE" "$PREVIOUS"
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.verify_only && inputs.rehearsal_base == '' }}
+        if: ${{ matrix.task == 'build' && !inputs.verify_only && inputs.rehearsal_base == '' }}
         with:
           name: launcher-${{ matrix.os }}
           path: dist/velopack/

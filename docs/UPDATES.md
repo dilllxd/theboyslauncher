@@ -38,7 +38,7 @@ In **Launcher installers and updates**, choose the candidate branch, the new ver
 gh workflow run launcher-velopack.yml --ref integrate -f channel=dev -f version=5.0.0-dev.10 -f verify_only=true -f rehearsal_base=5.0.0-dev.9
 ```
 
-Each runner downloads its previous full package, builds the candidate, checks the installer outputs and feed hashes, applies the delta and compares every reconstructed file with the new full package. A rehearsal requires an existing release. The runners discard the builds and skip publication. Confirm the publish job was skipped. Test first launch and recovery separately on each OS.
+Tests and builds run in parallel on each platform. Publication waits for all six jobs. Verification without a rehearsal runs only the three test jobs. Each build runner downloads its previous full package, builds the candidate, checks the installer outputs and feed hashes, applies the delta and compares every reconstructed file with the new full package. A rehearsal requires an existing release. The runners discard the builds and skip publication. Confirm the publish job was skipped. Test first launch and recovery separately on each OS.
 
 **Leaving both options off publishes a release.** Before uploading, the publisher checks package filenames and sizes in the merged feeds against staged files and existing release assets.
 
