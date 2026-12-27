@@ -106,6 +106,41 @@ class FeedTests(unittest.TestCase):
             self.assertEqual(set(uploads.args[3:-3]), {packages["windows"], packages["mac"]})
             self.assertEqual([call.args[3:-3] for call in indexes], [(p,) for p in sorted(feeds)])
 
+    def test_batched_history_requires_every_feed_and_skips_unchanged_retries(self):
+        with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
+            names = ["releases.dev-linux-x64.json", "releases.dev-win-x64.json"]
+            package = b"existing"
+            digest = "sha256:" + hashlib.sha256(package).hexdigest()
+            assets = []
+            feeds = {}
+            for name in names:
+                folder = Path(root) / name
+                folder.mkdir()
+                file = folder / (name + ".nupkg")
+                file.write_bytes(package)
+                data = json.dumps({"Assets": [{"FileName": file.name}]}, indent=2) + "\n"
+                (folder / name).write_text(data)
+                feeds[name] = data
+                assets.extend([{"name": file.name, "size": len(package), "digest": digest},
+                               {"name": name, "digest": "sha256:" + publisher.sha256(folder / name)}])
+
+            def github(*args):
+                if args[0] == "api":
+                    return json.dumps({"prerelease": True, "assets": assets})
+                self.assertEqual(args[1], "download")
+                self.assertEqual(args[5:-2], ("--pattern", names[0], "--pattern", names[1]))
+                for name in returned:
+                    (Path(args[-1]) / name).write_text(feeds[name])
+
+            gh.side_effect = github
+            returned = names[:1]
+            with self.assertRaises(FileNotFoundError):
+                publisher.publish(Path(root), "owner/repo", "dev")
+            returned = names
+            gh.reset_mock()
+            publisher.publish(Path(root), "owner/repo", "dev")
+            self.assertEqual(gh.call_count, 2)
+
     def test_package_batch_must_succeed_before_feed_upload(self):
         with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
             platform = Path(root) / "dev-linux-x64"
