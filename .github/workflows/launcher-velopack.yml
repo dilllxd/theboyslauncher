@@ -22,6 +22,23 @@ on:
         default: dev
         type: choice
         options: [stable, dev]
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      verify_only:
+        type: boolean
+        required: true
+      rehearsal_base:
+        type: string
+        default: ''
+      channel:
+        type: string
+        required: true
+    secrets:
+      THEBOYS_CURSEFORGE_API_KEY:
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -29,17 +46,20 @@ concurrency:
   cancel-in-progress: false
 jobs:
   package:
-    if: inputs.verify_only || github.repository == 'dilllxd/theboyslauncher'
+    if: github.event_name == 'workflow_dispatch' && (inputs.verify_only || github.repository == 'dilllxd/theboyslauncher')
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-15, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_GPUI_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -58,8 +78,9 @@ jobs:
         if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
         run: dotnet tool install --global vpk --version 1.2.161
       - name: Offline packaging and manifest contract tests
+        shell: bash
         run: |
-          python -m unittest discover -s tools -p test_release_launcher.py
+          python -m unittest discover -s tools -p 'test_*launcher.py'
           python -m unittest discover -s tools -p test_windows_manifest.py
       - name: Parse guarded Windows upgrade helper
         if: runner.os == 'Windows'
@@ -70,22 +91,20 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile("$pwd/tools/Upgrade-Legacy.ps1", [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
       - name: Windows game process tree regression tests
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !inputs.verify_only
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
         run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
       - name: Updater recovery regression tests
+        if: ${{ !inputs.verify_only }}
         run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
-      - name: Launcher UI and owned download regression tests
+      # Build one test graph so Cargo can share dependencies across the three suites.
+      - name: Verify desktop, updater and launcher core
         if: inputs.verify_only
-        run: cargo test --locked --profile gpui-release -p theboyslauncher-gpui --bin tbl-desktop -- --test-threads=1
-      - name: Official launcher import regression tests
-        if: inputs.verify_only
-        run: |
-          cargo test --locked --profile gpui-release -p launcher-core --lib imports:: -- --test-threads=1
-      - name: Minecraft year version regression tests
-        if: inputs.verify_only
-        run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
+        run: >-
+          cargo test --locked --profile gpui-release
+          -p theboyslauncher-gpui -p launcher-update -p launcher-core
+          --lib --bins -- --test-threads=1
       - name: Build and package unsigned installers
         if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
         env:
@@ -107,9 +126,12 @@ jobs:
           name: launcher-${{ matrix.os }}
           path: dist/velopack/
           if-no-files-found: error
+          # Only the publisher in this run needs the already compressed packages.
+          compression-level: 0
+          retention-days: 7
   # Single serialized publisher prevents competing matrix jobs mutating one release.
   publish:
-    if: github.repository == 'dilllxd/theboyslauncher' && !inputs.verify_only && inputs.rehearsal_base == ''
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'dilllxd/theboyslauncher' && !inputs.verify_only && inputs.rehearsal_base == ''
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -119,6 +141,8 @@ jobs:
       RELEASE_CHANNEL: ${{ inputs.channel }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist/velopack
@@ -133,5 +157,4 @@ jobs:
           fi
       - name: Publish packages then merge rolling platform feeds
         run: |
-          python3 -m unittest discover -s tools -p test_publish_launcher.py
           python3 tools/publish-launcher.py --channel "$RELEASE_CHANNEL"

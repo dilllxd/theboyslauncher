@@ -1,5 +1,5 @@
-name: Launcher installers and updates
-# Deliberately manual. Merely merging this workflow does not publish anything.
+name: Launcher installers (compatibility entry point)
+# Keep the workflow ID registered on main usable from integrate.
 on:
   workflow_dispatch:
     inputs:
@@ -8,10 +8,14 @@ on:
         required: true
         type: string
       verify_only:
-        description: 'Run native regression tests only. Never package or publish a release.'
+        description: 'Test without publishing. Set rehearsal_base to also build and check local packages.'
         required: false
         default: false
         type: boolean
+      rehearsal_base:
+        description: 'Optional previous version for a private delta rehearsal, e.g. 5.0.0-dev.9. Disables all uploads.'
+        type: string
+        default: ''
       channel:
         description: 'Update channel'
         required: true
@@ -19,108 +23,14 @@ on:
         type: choice
         options: [stable, dev]
 permissions:
-  contents: read
-concurrency:
-  group: launcher-velopack-${{ inputs.channel }}
-  cancel-in-progress: false
+  contents: write
 jobs:
-  package:
-    if: inputs.verify_only || github.repository == 'dilllxd/theboyslauncher'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_GPUI_RELEASE_DEBUG: '0'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: gpui-native-complete-v1
-          save-if: ${{ !inputs.verify_only }}
-      - uses: actions/setup-dotnet@v4
-        if: ${{ !inputs.verify_only }}
-        with:
-          dotnet-version: '8.0.x'
-      - name: Linux desktop build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2
-      - name: Install matching Velopack CLI
-        if: ${{ !inputs.verify_only }}
-        run: dotnet tool install --global vpk --version 1.2.161
-      - name: Offline packaging and manifest contract tests
-        run: |
-          python -m unittest discover -s tools -p test_release_launcher.py
-          python -m unittest discover -s tools -p test_windows_manifest.py
-      - name: Parse guarded Windows upgrade helper
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/tools/Upgrade-Legacy.ps1", [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count) { $errors | Format-List; throw "Upgrade helper parse failed" }
-      - name: Windows game process tree regression tests
-        if: runner.os == 'Windows'
-        env:
-          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
-        run: cargo test --locked --profile gpui-release -p launcher-core --lib windows_job -- --test-threads=1
-      - name: Updater recovery regression tests
-        run: cargo test --locked --profile gpui-release -p launcher-update --lib -- --test-threads=1
-      - name: Launcher UI and owned download regression tests
-        if: inputs.verify_only
-        run: cargo test --locked --profile gpui-release -p theboyslauncher-gpui --bin tbl-desktop -- --test-threads=1
-      - name: Official launcher import regression tests
-        if: inputs.verify_only
-        run: |
-          cargo test --locked --profile gpui-release -p launcher-core --lib imports:: -- --test-threads=1
-      - name: Minecraft year version regression tests
-        if: inputs.verify_only
-        run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
-      - name: Build and package unsigned installers
-        if: ${{ !inputs.verify_only }}
-        env:
-          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
-          RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_CHANNEL: ${{ inputs.channel }}
-        run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
-        shell: bash
-      - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.verify_only }}
-        with:
-          name: launcher-${{ matrix.os }}
-          path: dist/velopack/
-          if-no-files-found: error
-  # Single serialized publisher prevents competing matrix jobs mutating one release.
-  publish:
-    if: github.repository == 'dilllxd/theboyslauncher' && !inputs.verify_only
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_CHANNEL: ${{ inputs.channel }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist/velopack
-          merge-multiple: true
-      - name: Create channel release if necessary
-        run: |
-          tag="launcher-$RELEASE_CHANNEL"
-          if ! gh release view "$tag" --repo dilllxd/theboyslauncher >/dev/null 2>&1; then
-            flags=()
-            if [ "$RELEASE_CHANNEL" = dev ]; then flags+=(--prerelease); fi
-            gh release create "$tag" --repo dilllxd/theboyslauncher --target "${{ github.sha }}" --title "Launcher $RELEASE_CHANNEL" --notes "Unsigned launcher installers and delta updates." "${flags[@]}"
-          fi
-      - name: Publish packages then merge rolling platform feeds
-        run: |
-          python3 -m unittest discover -s tools -p test_publish_launcher.py
-          python3 tools/publish-launcher.py --channel "$RELEASE_CHANNEL"
+  installers:
+    uses: ./.github/workflows/launcher-velopack.yml
+    with:
+      version: ${{ inputs.version }}
+      verify_only: ${{ inputs.verify_only }}
+      rehearsal_base: ${{ inputs.rehearsal_base }}
+      channel: ${{ inputs.channel }}
+    secrets:
+      THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
