@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 from tempfile import TemporaryDirectory
@@ -22,6 +23,52 @@ class FeedTests(unittest.TestCase):
         for feed in ({}, {"Assets": [{"FileName": "../evil"}]}):
             with self.assertRaises(ValueError):
                 publisher.merged_feed({"Assets": []}, feed)
+
+    def test_missing_or_truncated_package_blocks_every_platform_before_upload(self):
+        with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
+            gh.return_value = '{"prerelease":true,"assets":[]}'
+            for target in ("dev-linux-x64", "dev-win-x64"):
+                platform = Path(root) / target
+                platform.mkdir()
+                package = platform / f"TheBoysLauncher-5.0.0-dev.10-{target}-full.nupkg"
+                package.write_bytes(b"full")
+                feed = platform / f"releases.{target}.json"
+                feed.write_text(json.dumps({"Assets": [{"FileName": package.name, "Size": 4}]}))
+
+            # The last platform still has an installer, but lacks a valid package.
+            (platform / "Setup.exe").touch()
+            package.unlink()
+            for contents in (None, b"cut"):
+                if contents:
+                    package.write_bytes(contents)
+                with self.assertRaisesRegex(ValueError, package.name):
+                    publisher.publish(Path(root), "owner/repo", "dev")
+                gh.assert_called_once_with("api", "repos/owner/repo/releases/tags/launcher-dev")
+                gh.reset_mock()
+
+    def test_historical_packages_need_not_be_staged_locally(self):
+        with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:
+            platform = Path(root) / "dev-linux-x64"
+            platform.mkdir()
+            feed = platform / "releases.dev-linux-x64.json"
+            old = "TheBoysLauncher-5.0.0-dev.9-dev-linux-x64-full.nupkg"
+            new = platform / "TheBoysLauncher-5.0.0-dev.10-dev-linux-x64-full.nupkg"
+            new.write_bytes(b"new")
+            feed.write_text(json.dumps({"Assets": [{"FileName": new.name, "Size": 3}]}))
+
+            def github(*args):
+                if args[0] == "api":
+                    return json.dumps({"prerelease": True, "assets": [
+                        {"name": feed.name}, {"name": old, "size": 42, "state": "uploaded"}
+                    ]})
+                if args[1] == "download":
+                    (Path(args[-1]) / feed.name).write_text(json.dumps(
+                        {"Assets": [{"FileName": old, "Size": 42}]}))
+
+            gh.side_effect = github
+            publisher.publish(Path(root), "owner/repo", "dev")
+            self.assertEqual([a["FileName"] for a in json.loads(feed.read_text())["Assets"]],
+                             [old, new.name])
 
     def test_package_batch_must_succeed_before_feed_upload(self):
         with TemporaryDirectory() as root, patch.object(publisher, "gh") as gh:

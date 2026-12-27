@@ -32,24 +32,38 @@ def publish(root, repo, channel):
     release = json.loads(gh("api", f"repos/{repo}/releases/tags/{tag}"))
     if channel == "dev" and not release["prerelease"]:
         raise ValueError("Dev channel must be a GitHub prerelease")
-    names = {a["name"] for a in release["assets"]}
+    remote = {a["name"]: a.get("size") for a in release["assets"]
+              if a.get("state", "uploaded") == "uploaded"}
     feeds = sorted(root.glob("*/releases.*.json"))
     if not feeds:
         raise ValueError("No platform feeds found")
+    # Preflight every platform before changing any rolling release assets.
+    batches = []
     for feed in feeds:
         current = json.loads(feed.read_text())
         previous = {"Assets": []}
-        if feed.name in names:
+        if feed.name in remote:
             with tempfile.TemporaryDirectory() as tmp:
                 gh("release", "download", tag, "--repo", repo, "--pattern", feed.name, "--dir", tmp)
                 previous = json.loads((Path(tmp) / feed.name).read_text())
         combined = merged_feed(previous, current)
-        # Never publish an index before every newly referenced package exists.
         files = [f for f in feed.parent.iterdir() if f.is_file() and
                  (f.suffix.lower() in {".nupkg", ".exe", ".zip", ".pkg", ".appimage", ".ps1"})]
-        # gh uploads a batch concurrently and returns only once it finishes.
         if not files:
             raise ValueError(f"No package assets for {feed.name}")
+        # Historical packages may exist only on GitHub. A staged file takes
+        # precedence because --clobber would replace a published copy.
+        sizes = {**remote, **{f.name: f.stat().st_size for f in files}}
+        for asset in combined["Assets"]:
+            name = asset["FileName"]
+            if not name.endswith(".nupkg") or name not in sizes:
+                raise ValueError(f"Missing package {name} referenced by {feed.name}")
+            if "Size" in asset and sizes[name] != asset["Size"]:
+                raise ValueError(f"Package size mismatch for {name} in {feed.name}")
+        batches.append((feed, combined, files))
+
+    for feed, combined, files in batches:
+        # gh uploads a batch concurrently and returns only once it finishes.
         gh("release", "upload", tag, *files, "--repo", repo, "--clobber")
         feed.write_text(json.dumps(combined, indent=2) + "\n")
         gh("release", "upload", tag, feed, "--repo", repo, "--clobber")
