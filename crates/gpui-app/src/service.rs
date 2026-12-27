@@ -137,7 +137,7 @@ pub enum Message {
     ImportFound(Vec<launcher_core::imports::ImportSource>),
     ImportPlans(crate::import_ui::Plans),
     UpdateTick,
-    GameTick,
+    GameStarted(String),
     LogShared(Result<String, String>),
     PreparationStarted(String),
     Preparation(String, String, Option<u8>, bool),
@@ -1291,6 +1291,7 @@ impl Service {
             let _ = self.processes.stop(child.id);
             bail!("Launcher is closing");
         }
+        self.send(Message::GameStarted(p.id.clone()))?;
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let running = self
             .processes
