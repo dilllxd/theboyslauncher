@@ -1583,6 +1583,7 @@ impl Desktop {
         .into_iter()
         .enumerate()
         .map(|(i, n)| library::ModFile {
+            issue: None,
             name: n.into(),
             enabled: n.ends_with(".jar"),
             title: [
@@ -1608,7 +1609,7 @@ impl Desktop {
             self.mods = Load::Ready(Self::preview_mods());
             return;
         }
-        let Some(id) = self.profiles.get(self.selected).map(|p| p.id.clone()) else {
+        let Some(profile) = self.profiles.get(self.selected).cloned() else {
             return;
         };
         // Never expose a previous pack's mod actions while this scan runs.
@@ -1616,11 +1617,11 @@ impl Desktop {
         let generation = self.mod_generation;
         let tx = self.result_tx.clone();
         self.runtime.spawn_blocking(move || {
-            let result = library::mods(&id).map_err(|_| {
+            let result = library::mods(&profile).map_err(|_| {
                 "Couldn’t read this pack’s mods. Check that the pack folder is available."
                     .to_owned()
             });
-            let _ = tx.send(Message::Mods(id, generation, result));
+            let _ = tx.send(Message::Mods(profile.id, generation, result));
         });
         cx.notify();
     }
