@@ -2,7 +2,7 @@ The launcher uses Velopack 1.2.161. Install it for your own account, not into a 
 
 In Settings, “Get early updates (dev)” switches between stable and dev. Turning it off returns to stable even when stable has a lower version number. Both channels are explicitly selected in Velopack UpdateOptions, with AllowVersionDowngrade enabled. Their actual feed names include the operating system and architecture, so packages cannot cross platforms. The downloaded asset itself is saved as a channel-bound receipt. Velopack's get_update_pending_restart deliberately excludes downgrades, so this integration does not use that API to select an update for application.
 
-If dev.9 shows “Couldn't check right now” on Linux, open Settings → Launcher updates. A fresh dev.9 installation can look for stable releases even when installed from a development build. Turn on **Get early updates (dev)** to follow development releases. Leave it off if you prefer to wait for a stable release. Newer builds follow the installed package on first launch and keep any saved choice.
+If dev.8 or dev.9 shows “Couldn't check right now” on Linux, open Settings → Launcher updates. A fresh installation of either version can look for stable releases even when installed from a development build. Turn on **Get early updates (dev)** to follow development releases. Leave it off if you prefer to wait for a stable release. Newer builds follow the installed package on first launch and keep any saved choice.
 
 After a failed check or download, select **Check again** to retry without changing channels. If recovery has paused updates, review the recovery message first. Retrying a check cannot override that pause.
 

@@ -20,6 +20,7 @@ serde_json.workspace = true
 sha1 = "0.10"
 sha2 = "0.10"
 shared = { path = "../shared" }
+tbl-log-redact = { path = "../tbl-log-redact" }
 flate2 = "1"
 tar = "0.4"
 thiserror.workspace = true

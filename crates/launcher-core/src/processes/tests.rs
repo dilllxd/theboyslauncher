@@ -1134,7 +1134,7 @@ fn process_log_export_writes_summary_and_output_lines() {
             },
             ProcessOutputLine {
                 stream: ProcessOutputStream::Stderr,
-                line: "warning".to_owned(),
+                line: "warning X-Api-Key: privatefixture".to_owned(),
             },
         ],
     };
@@ -1155,19 +1155,48 @@ fn process_log_export_writes_summary_and_output_lines() {
     assert!(content.contains("droppedOutputLineCount: 3"));
     assert!(content.contains("capturedOutputLineCount: 2"));
     assert!(content.contains("executable: java"));
-    assert!(content.contains("args: -Xmx4096M --accessToken [redacted] --token=[redacted] net.minecraft.client.main.Main"));
+    assert!(content.contains(
+        "args: -Xmx4096M --accessToken [hidden] --token=[hidden] net.minecraft.client.main.Main"
+    ));
     assert!(content.contains("env:"));
     assert!(content.contains("THEBOYSLAUNCHER_PROFILE_ID=winterpack"));
-    assert!(content.contains("MINECRAFT_ACCESS_TOKEN=[redacted]"));
+    assert!(content.contains("MINECRAFT_ACCESS_TOKEN=[hidden]"));
     assert!(!content.contains("secret-token-123"));
     assert!(!content.contains("inline-secret"));
     assert!(!content.contains("env-secret-token"));
     assert!(content.contains("Stdout: hello"));
     assert!(content.contains("Stderr: warning"));
+    assert!(!content.contains("privatefixture"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&exported.path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
 }
 
 #[test]
 fn process_arg_redaction_hides_access_tokens() {
+    for key in [
+        "--access-token",
+        "--refresh_token",
+        "-DapiKey",
+        "--password",
+    ] {
+        let args = [
+            key.to_string(),
+            "privatefixture".into(),
+            format!("{key}=privatefixture"),
+        ];
+        assert!(!log::redact_process_args(&args)
+            .join(" ")
+            .contains("privatefixture"));
+    }
+    for key in ["APIKEY", "X-Api-Key"] {
+        assert!(log::is_sensitive_process_env_key(key));
+    }
     let args = vec![
         "--username".to_owned(),
         "Builder".to_owned(),
@@ -1177,7 +1206,7 @@ fn process_arg_redaction_hides_access_tokens() {
         "--token=inline-secret".to_owned(),
     ];
 
-    let redacted = redact_process_args(&args);
+    let redacted = log::redact_process_args(&args);
 
     assert_eq!(
         redacted,
