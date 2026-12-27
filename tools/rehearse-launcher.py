@@ -30,6 +30,15 @@ def payload(path):
     return result
 
 
+def package_path(folder, name):
+    if not name.endswith(".nupkg") or any(c in name for c in "/\\:"):
+        raise ValueError("Expected a local package filename")
+    path = folder / name
+    if path.is_symlink():
+        raise ValueError("Expected a regular package file")
+    return path
+
+
 def rehearse(root, version, previous):
     feed, = root.glob("*/releases.*.json")
     channel = feed.parent.name
@@ -48,15 +57,20 @@ def rehearse(root, version, previous):
     for asset in json.loads(feed.read_text(encoding="utf-8-sig"))["Assets"]:
         if asset["Version"] != version:
             continue
-        path = feed.parent / asset["FileName"]
+        kind = asset["Type"]
+        if kind in packages:
+            raise ValueError(f"Duplicate {kind} package for {version}")
+        path = package_path(feed.parent, asset["FileName"])
         with path.open("rb") as data:
             digest = sha256(data)
         if path.stat().st_size != asset["Size"] or digest != asset["SHA256"].lower():
             raise ValueError(f"Package failed verification: {path.name}")
-        packages[asset["Type"]] = path
+        packages[kind] = path
 
+    if not {"Full", "Delta"} <= packages.keys():
+        raise ValueError(f"Expected both full and delta packages for {version}")
     full, delta = packages["Full"], packages["Delta"]
-    base = feed.parent / f"TheBoysLauncher-{previous}-{channel}-full.nupkg"
+    base = package_path(feed.parent, f"TheBoysLauncher-{previous}-{channel}-full.nupkg")
     if not base.is_file() or previous == version:
         raise ValueError(f"Expected an earlier full package: {base.name}")
     with tempfile.TemporaryDirectory() as tmp:

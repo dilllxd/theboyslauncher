@@ -35,7 +35,8 @@ class RehearsalTests(unittest.TestCase):
                  "Size": path.stat().st_size, "SHA256": hashlib.sha256(path.read_bytes()).hexdigest()}
                 for kind, path in [("Full", full), ("Delta", delta)]
             ]
-            (out / "releases.dev-linux-x64.json").write_text(json.dumps({"Assets": assets}))
+            feed = out / "releases.dev-linux-x64.json"
+            feed.write_text(json.dumps({"Assets": assets}))
 
             def rebuild(command, check):
                 self.assertTrue(check)
@@ -49,6 +50,16 @@ class RehearsalTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "differs"):
                     rehearsal.rehearse(root, "1.0.1", "1.0.0")
                 apply.reset_mock()
+                for entries, reason in [
+                    (assets[:1], "both full and delta"),
+                    (assets + assets[:1], "Duplicate Full"),
+                    ([dict(assets[0], FileName="../other.nupkg")], "local package"),
+                    ([dict(assets[0], FileName=r"..\other.nupkg")], "local package"),
+                ]:
+                    with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                        feed.write_text(json.dumps({"Assets": entries}))
+                        rehearsal.rehearse(root, "1.0.1", "1.0.0")
+                feed.write_text(json.dumps({"Assets": assets}))
                 delta.write_bytes(b"other")
                 with self.assertRaisesRegex(ValueError, "verification"):
                     rehearsal.rehearse(root, "1.0.1", "1.0.0")
