@@ -66,8 +66,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: gpui-native-complete-v1
-          save-if: ${{ matrix.task == 'build' && !inputs.verify_only && inputs.rehearsal_base == '' }}
+          # Keep optimized test dependencies separate from panic=abort builds.
+          # Rehearsals can seed both caches without publishing any packages.
+          shared-key: gpui-installer-${{ matrix.task }}-v2
+          cache-bin: false
+          save-if: ${{ github.repository == 'dilllxd/theboyslauncher' && (inputs.verify_only || github.ref == 'refs/heads/integrate') }}
       - uses: actions/setup-dotnet@v4
         if: matrix.task == 'build'
         with:
@@ -112,7 +115,7 @@ jobs:
       - name: Build and package unsigned installers
         if: matrix.task == 'build'
         env:
-          THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
+          THEBOYS_CURSEFORGE_API_KEY: ${{ !inputs.verify_only && inputs.rehearsal_base == '' && secrets.THEBOYS_CURSEFORGE_API_KEY || '' }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
         run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
