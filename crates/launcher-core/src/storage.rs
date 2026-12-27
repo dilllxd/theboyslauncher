@@ -6,7 +6,7 @@ use anyhow::{anyhow, ensure};
 use anyhow::{Context, Result};
 use std::{fs, io::Write, path::Path};
 
-fn stage(path: &Path) -> Result<tempfile::NamedTempFile> {
+pub(super) fn stage(path: &Path) -> Result<tempfile::NamedTempFile> {
     let parent = path.parent().context("Missing destination folder")?;
     fs::create_dir_all(parent)?;
     Ok(tempfile::NamedTempFile::new_in(parent)?)

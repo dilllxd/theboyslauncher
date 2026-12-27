@@ -1,4 +1,4 @@
-use super::{download_item, write_download_item_bytes, DownloadOutcome};
+use super::{download_owned, write_download_item_bytes, DownloadOutcome};
 use crate::operation_event;
 use anyhow::{anyhow, Result};
 use shared::{
@@ -16,12 +16,7 @@ const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 8;
 const MAX_DOWNLOAD_CONCURRENCY: usize = 32;
 
 pub async fn execute_download_plan(plan: &DownloadPlan) -> Result<OperationPlan> {
-    execute_download_plan_with_writer_and_events(
-        plan,
-        |item| async move { download_item(&item).await },
-        |_event| Ok(()),
-    )
-    .await
+    execute_download_plan_with_writer_and_events(plan, download_owned, |_event| Ok(())).await
 }
 
 pub async fn execute_download_plan_with_event_callback<F>(
@@ -31,12 +26,7 @@ pub async fn execute_download_plan_with_event_callback<F>(
 where
     F: FnMut(LauncherEvent) -> Result<()>,
 {
-    execute_download_plan_with_writer_and_events(
-        plan,
-        |item| async move { download_item(&item).await },
-        on_event,
-    )
-    .await
+    execute_download_plan_with_writer_and_events(plan, download_owned, on_event).await
 }
 
 pub fn execute_download_plan_with_bytes(

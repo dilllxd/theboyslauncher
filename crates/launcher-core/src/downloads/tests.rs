@@ -7,89 +7,177 @@ use sha2::Sha512;
 use std::fs;
 use std::sync::atomic::Ordering;
 
-#[tokio::test]
-async fn download_item_rejects_non_http_urls_before_requesting() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let item = DownloadItem {
-        id: "fixture".to_owned(),
+fn fixture(destination: &Path) -> DownloadItem {
+    DownloadItem {
+        id: "fixture".into(),
         kind: DownloadKind::ClientJar,
-        url: "file:///C:/temp/client.jar".to_owned(),
+        url: "https://example.invalid/client.jar".into(),
         sha1: None,
         sha256: None,
         sha512: None,
         md5: None,
         murmur2: None,
         size: None,
-        destination: display_path(&root.path().join("client.jar")),
-    };
+        destination: display_path(destination),
+    }
+}
 
-    assert!(download_item(&item).await.is_err());
+#[tokio::test]
+async fn download_item_rejects_non_http_urls_before_requesting() {
+    let root = tempfile::tempdir().unwrap();
+    let item = DownloadItem {
+        url: "file:///C:/temp/client.jar".into(),
+        ..fixture(&root.path().join("client.jar"))
+    };
+    let error = download_item(&item).await.unwrap_err();
+    assert!(!error.to_string().contains(&item.url));
     assert!(!Path::new(&item.destination).exists());
 }
 
 #[tokio::test]
 async fn download_item_retries_transient_status_and_interrupted_body() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
+    let root = tempfile::tempdir().unwrap();
     let bytes = b"hello retry";
-    let (url, request_count) = serve_http_responses(vec![
+    let (url, requests) = serve_http_responses(vec![
         http_response("503 Service Unavailable", ""),
-        // The connection closes before all 11 promised bytes arrive.
-        "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello".to_owned(),
-        http_response(
-            "200 OK",
-            std::str::from_utf8(bytes).expect("fixture is utf8"),
-        ),
+        "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello".into(),
+        http_response("200 OK", "hello retry"),
     ]);
     let item = DownloadItem {
-        id: "retry-client".to_owned(),
-        kind: DownloadKind::ClientJar,
         url,
         sha1: Some(sha1_hex(bytes)),
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: None,
         size: Some(bytes.len() as u64),
-        destination: display_path(&root.path().join("client.jar")),
+        ..fixture(&root.path().join("client.jar"))
     };
-
-    let outcome = download_item(&item)
-        .await
-        .expect("transient failure should retry");
-
-    assert_eq!(outcome, DownloadOutcome::Downloaded);
-    assert_eq!(request_count.load(Ordering::SeqCst), 3);
     assert_eq!(
-        fs::read(Path::new(&item.destination)).expect("download should write"),
-        bytes
+        download_item(&item).await.unwrap(),
+        DownloadOutcome::Downloaded
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    assert_eq!(fs::read(&item.destination).unwrap(), bytes);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    // The fixture server is already closed, so this must be a cache hit.
+    assert_eq!(
+        download_item(&item).await.unwrap(),
+        DownloadOutcome::AlreadyPresent
     );
 }
 
 #[tokio::test]
-async fn download_item_does_not_retry_non_transient_http_status() {
-    let root = tempfile::tempdir().expect("tempdir should be available");
-    let (url, request_count) =
-        serve_http_responses(vec![http_response("404 Not Found", "missing")]);
+async fn failed_transfers_keep_the_previous_file_and_remove_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("client.jar");
+    fs::write(&path, b"old").unwrap();
+    for (response, attempts, reason) in [
+        (
+            http_response("404 Not Found", "missing"),
+            1,
+            "HTTP status 404",
+        ),
+        (
+            http_response("206 Partial Content", "valid"),
+            1,
+            "HTTP status 206",
+        ),
+        (http_response("200 OK", "wrong"), 1, "sha1 mismatch"),
+        (http_response("200 OK", "longer"), 1, "size mismatch"),
+        (
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nlonger".into(),
+            1,
+            "size mismatch",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nabc".into(),
+            3,
+            "after 3 attempt(s)",
+        ),
+    ] {
+        let (url, requests) = serve_http_responses(vec![response; attempts]);
+        let item = DownloadItem {
+            url,
+            sha1: Some(sha1_hex(b"valid")),
+            size: Some(5),
+            ..fixture(&path)
+        };
+        let error = download_item(&item).await.unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!error.to_string().contains(&item.url));
+        assert_eq!(requests.load(Ordering::SeqCst), attempts as u64);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn cancelled_download_discards_a_partly_written_file() {
+    use tokio::io::AsyncReadExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("client.jar");
+    fs::write(&path, b"old").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let item = DownloadItem {
-        id: "missing-client".to_owned(),
-        kind: DownloadKind::ClientJar,
-        url,
-        sha1: None,
-        sha256: None,
-        sha512: None,
-        md5: None,
-        murmur2: None,
-        size: None,
-        destination: display_path(&root.path().join("client.jar")),
+        url: format!("http://{}/client", listener.local_addr().unwrap()),
+        size: Some(4 * BUFFER_SIZE as u64),
+        ..fixture(&path)
     };
+    let task = tokio::spawn(download_owned(item));
+    let _socket = tokio::time::timeout(Duration::from_secs(10), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 4]).await.unwrap();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            4 * BUFFER_SIZE
+        );
+        socket.write_all(header.as_bytes()).await.unwrap();
+        socket.write_all(&vec![1; 2 * BUFFER_SIZE]).await.unwrap();
+        while !fs::read_dir(root.path()).unwrap().flatten().any(|entry| {
+            entry.path() != path && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+        }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        socket
+    })
+    .await
+    .expect("must stream to staging before the body ends");
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
 
-    let error = download_item(&item)
-        .await
-        .expect_err("404 should fail without retry");
+#[tokio::test]
+async fn destination_is_a_directory_does_not_retry_or_leave_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("client.jar");
+    fs::create_dir(&path).unwrap();
+    let (url, requests) = serve_http_responses(vec![http_response("200 OK", "valid")]);
+    let item = DownloadItem {
+        url,
+        ..fixture(&path)
+    };
+    assert!(download_item(&item).await.is_err());
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
 
-    assert!(error.to_string().contains("HTTP status 404"));
-    assert_eq!(request_count.load(Ordering::SeqCst), 1);
-    assert!(!Path::new(&item.destination).exists());
+#[test]
+fn preserve_user_file_created_during_transfer() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("options.txt");
+    let item = DownloadItem {
+        kind: DownloadKind::PreservedPackFile,
+        ..fixture(&path)
+    };
+    let mut staged = stage(&path).unwrap();
+    staged.write_all(b"default").unwrap();
+    fs::write(&path, b"user").unwrap();
+    assert_eq!(
+        persist(staged.into_temp_path(), &item).unwrap(),
+        DownloadOutcome::AlreadyPresent
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"user");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
 #[test]
