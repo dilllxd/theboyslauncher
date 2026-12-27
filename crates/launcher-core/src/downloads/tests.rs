@@ -130,8 +130,11 @@ async fn cancelled_download_discards_a_partly_written_file() {
         );
         socket.write_all(header.as_bytes()).await.unwrap();
         socket.write_all(&vec![1; 2 * BUFFER_SIZE]).await.unwrap();
+        // Windows directory entries can report a stale length until the writer
+        // closes. Verify actual staged bytes while the HTTP body is still open.
         while !fs::read_dir(root.path()).unwrap().flatten().any(|entry| {
-            entry.path() != path && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+            entry.path() != path
+                && fs::read(entry.path()).is_ok_and(|data| data.first() == Some(&1))
         }) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -141,8 +144,15 @@ async fn cancelled_download_discards_a_partly_written_file() {
     .expect("must stream to staging before the body ends");
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
+    // An in-flight Tokio file write can briefly keep a delete-pending handle open.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fs::read_dir(root.path()).unwrap().count() != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("cancelled staging file should disappear");
     assert_eq!(fs::read(&path).unwrap(), b"old");
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
 #[tokio::test]
