@@ -64,7 +64,7 @@ fn collect_recipes(
 enum InstallSource {
     Store(crate::store::Pack, bool),
     Provider(DiscoverModpackSearchResult),
-    Import(core::imports::FullImportPlan),
+    Import(Arc<core::imports::FullImportPlan>),
     OptionalMod(ProfileSummary, String),
 }
 
@@ -154,7 +154,6 @@ impl PreparationProgress {
 pub struct Service {
     pub processes: Arc<core::ProcessRegistry>,
     tx: SyncSender<Message>,
-    pub wake: Arc<tokio::sync::Notify>,
     stopping: Arc<AtomicBool>,
     preparations: Arc<preparation::Jobs>,
     job_start: Arc<std::sync::Mutex<()>>,
@@ -178,7 +177,6 @@ impl Service {
     pub fn new(tx: SyncSender<Message>) -> Self {
         Self {
             tx,
-            wake: Arc::new(tokio::sync::Notify::new()),
             processes: Arc::new(core::ProcessRegistry::new()),
             stopping: Arc::new(AtomicBool::new(false)),
             preparations: Arc::new(preparation::Jobs::default()),
@@ -209,18 +207,12 @@ impl Service {
                     .unwrap_or_else(|e| e.into_inner())
                     .report(percent),
             );
-            if self
+            let _ = self
                 .tx
-                .try_send(Message::Preparation(id.clone(), text, percent, true))
-                .is_ok()
-            {
-                self.wake.notify_one();
-            }
+                .try_send(Message::Preparation(id.clone(), text, percent, true));
             return;
         }
-        if self.tx.try_send(Message::Progress(text, percent)).is_ok() {
-            self.wake.notify_one();
-        }
+        let _ = self.tx.try_send(Message::Progress(text, percent));
     }
     fn phase(&self, start: u8, end: u8, text: &str) {
         self.progress_state
@@ -231,7 +223,6 @@ impl Service {
     }
     fn send(&self, message: Message) -> Result<()> {
         self.tx.send(message)?;
-        self.wake.notify_one();
         Ok(())
     }
     pub async fn run(&self, command: Command) {
@@ -446,7 +437,10 @@ impl Service {
             Command::ImportRun(plans) => {
                 let n = plans.len();
                 for plan in plans {
-                    self.queue_install(plan.profile.clone(), InstallSource::Import(plan))?;
+                    self.queue_install(
+                        plan.profile.clone(),
+                        InstallSource::Import(Arc::new(plan)),
+                    )?;
                 }
                 Ok(format!(
                     "Installing {n} imported packs. Your originals are untouched"
@@ -556,7 +550,7 @@ impl Service {
                         service.install(&hit).await?;
                     }
                     InstallSource::Import(plan) => {
-                        service.import_one(plan).await?;
+                        service.import_one(&plan).await?;
                     }
                     InstallSource::OptionalMod(profile, name) => {
                         service.phase(0, 99, "Preparing mod change");
@@ -633,11 +627,11 @@ impl Service {
         };
         self.queue_install(profile, source)
     }
-    async fn import_one(&self, plan: core::imports::FullImportPlan) -> Result<()> {
+    async fn import_one(&self, plan: &core::imports::FullImportPlan) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
         self.phase(0, 20, "Copying pack files");
         let mut reported: Option<(String, u8, std::time::Instant)> = None;
-        let report = core::imports::execute_import_with_progress(&plan, &dirs, |step, percent| {
+        let report = core::imports::execute_import_with_progress(plan, &dirs, |step, percent| {
             ensure!(
                 !self.cancelled.load(Ordering::SeqCst) && !self.stopping.load(Ordering::SeqCst),
                 "Installation cancelled"
