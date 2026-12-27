@@ -54,6 +54,8 @@ impl Desktop {
                 "install-background",
                 if active {
                     "Hide progress"
+                } else if self.page == Page::Settings {
+                    "Back to settings"
                 } else {
                     "Back to library"
                 },

@@ -105,6 +105,7 @@ enum Act {
     ImportRun,
     ReviewImport(String),
     DismissImports,
+    ToggleHistory,
     ImportBack,
     ImportClose,
     Provider(usize),
@@ -187,6 +188,7 @@ struct Desktop {
     provider: usize,
     busy: bool,
     import_batch: import_batch::Batch,
+    show_playtime: bool,
     install_foreground: Option<String>,
     pending_installs: std::collections::HashMap<String, ProfileSummary>,
     install_aliases: std::collections::HashMap<String, String>,
@@ -362,6 +364,7 @@ impl Desktop {
             provider: 0,
             busy: false,
             import_batch: Default::default(),
+            show_playtime: false,
             install_foreground: None,
             pending_installs: Default::default(),
             install_aliases: Default::default(),
@@ -489,7 +492,7 @@ impl Desktop {
                 }
             }
             if requested == "import-results" {
-                app.page = Page::Library;
+                app.page = Page::Settings;
                 app.import_batch
                     .start(app.profiles.iter().take(3).map(|p| p.id.clone()));
                 for (p, state) in app.profiles.iter().zip([
@@ -569,8 +572,8 @@ impl Desktop {
         if !preview {
             app.dispatch(Command::Refresh, cx);
         }
-        if requested.starts_with("library-import") {
-            app.page = Page::Library;
+        if preview && requested.starts_with("library-import") {
+            app.page = Page::Settings;
             app.import = Some(import_ui::State::new());
             app.import_fixture(requested);
         }
@@ -1290,7 +1293,8 @@ impl Desktop {
             }
             Act::OpenImport => {
                 if !self.busy {
-                    self.page = Page::Library;
+                    self.page = Page::Settings;
+                    self.page_scroll.set_offset(point(px(0.), px(0.)));
                     let state = self.import.insert(import_ui::State::new());
                     if let onboarding::Flow::Welcome(Some(found)) = &mut self.onboarding {
                         state.set_found(std::mem::take(found));
@@ -1344,6 +1348,7 @@ impl Desktop {
                     }
                 }
             }
+            Act::ToggleHistory => self.show_playtime = !self.show_playtime,
             Act::DismissImports => self.import_batch = Default::default(),
             Act::ReviewImport(id) => {
                 if let Some(i) = self.profiles.iter().position(|p| p.id == id) {
@@ -1364,6 +1369,7 @@ impl Desktop {
                             self.profiles
                                 .extend(s.take_plans().into_iter().map(|p| p.profile));
                             self.import = None;
+                            self.page = Page::Library;
                             self.finish_welcome();
                         } else {
                             s.stage = import_ui::Stage::Preview;

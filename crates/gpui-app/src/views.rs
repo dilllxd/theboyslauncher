@@ -781,9 +781,6 @@ impl Desktop {
         if self.editing.is_some() {
             return self.editor_v2(cx);
         }
-        if self.import.is_some() {
-            return self.import_v2(cx);
-        }
         if !self.library_loaded {
             return self.library_placeholder("Library", cx);
         }
@@ -928,32 +925,6 @@ impl Desktop {
                         )),
                 ),
         );
-        if let Some((summary, review)) = self.import_batch.summary(&self.preparations) {
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .mb_3()
-                .child(div().flex_1().child(summary));
-            if let Some(id) = review {
-                row = row.child(self.button(
-                    "review-import",
-                    "Review",
-                    Act::ReviewImport(id),
-                    true,
-                    !self.busy,
-                    cx,
-                ));
-            }
-            page = page.child(row.child(self.button(
-                "dismiss-imports",
-                "Dismiss",
-                Act::DismissImports,
-                false,
-                true,
-                cx,
-            )));
-        }
         // A div border draws four masked copies of the whole list. A single
         // quad paints the fill and border together, including on long lists.
         let pack_list = div()
@@ -1047,17 +1018,7 @@ impl Desktop {
                 self.selected,
                 &p.id,
                 p.name.clone(),
-                {
-                    let mut line = model::last_played(p.last_played.as_deref());
-                    if let Some(time) = import_batch::playtime(
-                        self.pack_details
-                            .get(&p.id)
-                            .and_then(|d| d.imported_seconds),
-                    ) {
-                        line.push_str(&format!(" · Played {time} before import"));
-                    }
-                    line
-                },
+                model::last_played(p.last_played.as_deref()),
                 240.,
                 true,
             ))
@@ -2367,6 +2328,85 @@ impl Desktop {
         }
         page
     }
+    fn import_settings(&self, cx: &Context<Self>) -> Div {
+        let mut card = panel().mt_6().p_6().flex().flex_col().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .child("Copy packs from another launcher or file"),
+                )
+                .child(self.button(
+                    "settings-import",
+                    "Import packs",
+                    Act::OpenImport,
+                    false,
+                    !self.busy,
+                    cx,
+                )),
+        );
+        if let Some((summary, review)) = self.import_batch.summary(&self.preparations) {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pt_3()
+                .child(div().flex_1().child(summary));
+            if let Some(id) = review {
+                row = row.child(self.button(
+                    "review-import",
+                    "Review",
+                    Act::ReviewImport(id),
+                    true,
+                    !self.busy,
+                    cx,
+                ));
+            }
+            card = card.child(row.child(self.button(
+                "dismiss-imports",
+                "Dismiss",
+                Act::DismissImports,
+                false,
+                true,
+                cx,
+            )));
+        }
+        let history = self.profiles.iter().filter_map(|p| {
+            let time = import_batch::playtime(self.pack_details.get(&p.id)?.imported_seconds)?;
+            Some((&p.name, time))
+        });
+        if history.clone().next().is_some() {
+            card = card.child(div().pt_3().child(self.button(
+                "import-history",
+                if self.show_playtime {
+                    "Hide previous playtime"
+                } else {
+                    "Show previous playtime"
+                },
+                Act::ToggleHistory,
+                false,
+                true,
+                cx,
+            )));
+            if self.show_playtime {
+                for (name, time) in history {
+                    card = card.child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .pt_2()
+                            .child(div().flex_1().truncate().child(name.clone()))
+                            .child(muted(time)),
+                    );
+                }
+            }
+        }
+        card
+    }
+
     fn settings_v2(&self, cx: &mut Context<Self>) -> Div {
         let seasonal =
             self.preferences.season == theme::Season::Auto && !self.preferences.reduce_motion;
@@ -2379,6 +2419,7 @@ impl Desktop {
         };
         div().flex().flex_col()
             .child(self.page_heading("Settings"))
+            .child(self.import_settings(cx))
             .child(panel().mt_6().p_6().flex().flex_col().gap_4()
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Appearance and motion"))
                 .child(div().flex().items_center().gap_6()
@@ -2395,8 +2436,7 @@ impl Desktop {
                     .child(div().pt_3().border_t_1().border_color(rgb(theme::DIVIDER)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Game files"))
                         .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(data))
-                        .child(self.button("settings-data","Open folder",Act::OpenData,false,true,cx))
-                        .child(self.button("settings-import","Import packs",Act::OpenImport,false,!self.busy,cx))))
+                        .child(self.button("settings-data","Open folder",Act::OpenData,false,true,cx))))
                 .child(panel().flex_1().min_w(px(SETTINGS_CARD_MIN)).p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Stores"))
                     .child(muted("TheBoysStore always appears first in Discover."))
@@ -2497,12 +2537,12 @@ impl Desktop {
             });
         }
         let layout = PageLayout::for_width(f32::from(window.viewport_size().width));
-        let importing =
-            self.page == Page::Library && self.editing.is_none() && self.import.is_some();
+        let importing = self.page == Page::Settings && self.import.is_some();
         let content = match self.page {
             Page::Home => self.home_v2(cx),
             Page::Library => self.library_v2(window.viewport_size().height, cx),
             Page::Discover => self.discover_v2(cx),
+            Page::Settings if importing => self.import_v2(cx),
             Page::Settings => self.settings_v2(cx),
         };
         let mut nav = div().flex().flex_col().gap_2();

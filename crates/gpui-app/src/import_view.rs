@@ -256,7 +256,7 @@ impl Desktop {
                         .child(muted(model::clean(&text)))
                         .child(div().flex().gap_3().child(self.button(
                             "import-finish",
-                            "Go to library",
+                            "Done",
                             Act::ImportClose,
                             true,
                             true,
