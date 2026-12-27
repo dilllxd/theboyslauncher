@@ -14,14 +14,21 @@ pub struct Jobs {
 pub struct Job {
     result: watch::Sender<Option<Outcome>>,
     abort: Mutex<Option<tokio::task::AbortHandle>>,
-    settled: watch::Sender<bool>,
+    destination: Arc<tokio::sync::Mutex<()>>,
 }
 impl Job {
+    // Cancellation and worker completion can happen on different threads.
+    fn finish(&self, outcome: Outcome) -> bool {
+        self.result.send_if_modified(|slot| {
+            if slot.is_some() {
+                return false;
+            }
+            *slot = Some(outcome);
+            true
+        })
+    }
     pub fn cancel(&self) {
-        if self.active() {
-            self.result.send_replace(Some(
-                Err("Installation cancelled. Retry when ready.".into()),
-            ));
+        if self.finish(Err("Installation cancelled. Retry when ready.".into())) {
             if let Some(abort) = self
                 .abort
                 .lock()
@@ -29,14 +36,6 @@ impl Job {
                 .as_ref()
             {
                 abort.abort();
-            }
-        }
-    }
-    async fn settled(&self) {
-        let mut rx = self.settled.subscribe();
-        while !*rx.borrow_and_update() {
-            if rx.changed().await.is_err() {
-                break;
             }
         }
     }
@@ -56,29 +55,22 @@ impl Job {
     }
 }
 struct Completion(Arc<Job>);
-impl Completion {
-    fn finish(&self, outcome: Outcome) {
-        if self.0.active() {
-            self.0.result.send_replace(Some(outcome));
-        }
-    }
-}
 impl Drop for Completion {
     fn drop(&mut self) {
         if self.0.active() {
-            self.0.result.send_replace(Some(Err(
-                "Preparation stopped unexpectedly. Try Prepare again.".into(),
-            )));
+            self.0.finish(Err(
+                "Preparation stopped unexpectedly. Try Prepare again.".into()
+            ));
         }
-        self.0.settled.send_replace(true);
     }
 }
 // Field destruction order is deliberate. On abort, staged/download futures drop their
-// cleanup guards before Completion allows a retry to touch the same destination.
+// cleanup guards before unlocking the destination for a retry.
 struct OwnedWork<F, Fut> {
     future: Option<std::pin::Pin<Box<Fut>>>,
     work: Option<F>,
     completion: Completion,
+    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 impl<F, Fut> OwnedWork<F, Fut>
 where
@@ -89,7 +81,7 @@ where
         self.future = Some(Box::pin(self.work.take().expect("owned work")()));
         let outcome = self.future.as_mut().expect("owned future").as_mut().await;
         self.future.take();
-        self.completion.finish(outcome);
+        self.completion.0.finish(outcome);
     }
 }
 impl Jobs {
@@ -123,28 +115,29 @@ impl Jobs {
         if let Some(job) = jobs.get(id).filter(|j| j.active()) {
             return job.clone();
         }
-        let previous = jobs.get(id).cloned();
+        // Share the lock through every retry. Waiting on just the previous task
+        // loses the original worker if a queued retry is itself cancelled.
+        let destination = jobs
+            .get(id)
+            .map(|job| job.destination.clone())
+            .unwrap_or_default();
         let (result, _) = watch::channel(None);
-        let (settled, _) = watch::channel(false);
         let job = Arc::new(Job {
             result,
             abort: Mutex::new(None),
-            settled,
+            destination: destination.clone(),
         });
         jobs.insert(id.to_owned(), job.clone());
         let owned = job.clone();
         // Construct the guard before spawn, so even cancellation before first poll resolves waiters.
-        let owned = OwnedWork {
+        let mut owned = OwnedWork {
+            _guard: None,
             future: None,
             work: Some(work),
             completion: Completion(owned),
         };
         let task = tokio::spawn(async move {
-            // A cancelled worker can still be unwinding a synchronous copy/extraction.
-            // Retry does not touch its destination until its owned guards have dropped.
-            if let Some(previous) = previous {
-                previous.settled().await;
-            }
+            owned._guard = Some(destination.lock_owned().await);
             owned.run().await;
         });
         *job.abort.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.abort_handle());
@@ -155,6 +148,31 @@ impl Jobs {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn repeated_cancellation_waits_for_the_original_copy() {
+        let jobs = Jobs::default();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, copying) = std::sync::mpsc::channel();
+        let first = jobs.start("pack", move || async move {
+            entered.send(()).unwrap();
+            // A synchronous copy cannot observe task cancellation until it returns.
+            let _ = copying.recv_timeout(std::time::Duration::from_secs(5));
+            Ok(())
+        });
+        started.await.unwrap();
+        first.cancel();
+        jobs.start("pack", || async { Ok(()) }).cancel();
+        let retry = jobs.start("pack", || async { Ok(()) });
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), retry.wait()).await;
+        release.send(()).unwrap();
+        assert!(
+            early.is_err(),
+            "retry started before original copy returned"
+        );
+        retry.wait().await.unwrap();
+        assert!(first.wait().await.is_err());
+    }
+
     #[tokio::test]
     async fn alias_retains_one_job_and_retry_waits_for_owned_cleanup() {
         struct Cleanup(Arc<AtomicUsize>);
