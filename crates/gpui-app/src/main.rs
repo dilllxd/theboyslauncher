@@ -189,7 +189,7 @@ struct Desktop {
     detail: Option<usize>,
     category: String,
     version: usize,
-    editing: bool,
+    editing: Option<String>,
     edit_fields: [Entity<TextInput>; 7],
     mods: Load<Vec<library::ModFile>>,
     mod_generation: u64,
@@ -378,7 +378,7 @@ impl Desktop {
             },
             category: "All packs".into(),
             version: 0,
-            editing: requested == "library-edit",
+            editing: None,
             edit_fields: std::array::from_fn(|_| cx.new(|cx| TextInput::new("", "", cx))),
             mods: Load::Loading,
             mod_generation: 0,
@@ -536,7 +536,7 @@ impl Desktop {
                 }
             }
         }
-        if app.editing {
+        if requested == "library-edit" {
             app.load_editor(cx);
         }
         // Visual acceptance fixture only. Never create sample notifications in
@@ -551,14 +551,12 @@ impl Desktop {
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
             Message::ModsChanged(id) => {
-                if self.editing && self.profiles.get(self.selected).is_some_and(|p| p.id == id) {
+                if self.editing.as_deref() == Some(id.as_str()) {
                     self.request_mods(cx);
                 }
             }
             Message::Mods(id, generation, result) => {
-                if self.editing
-                    && generation == self.mod_generation
-                    && self.profiles.get(self.selected).is_some_and(|p| p.id == id)
+                if self.editing.as_deref() == Some(id.as_str()) && generation == self.mod_generation
                 {
                     self.mods = match result {
                         Ok(mods) => Load::Ready(mods),
@@ -652,6 +650,7 @@ impl Desktop {
                 self.selected = selected_id
                     .and_then(|id| self.profiles.iter().position(|p| p.id == id))
                     .unwrap_or(self.selected.min(self.profiles.len().saturating_sub(1)));
+                self.check_editor_target(cx);
                 self.settings = settings;
                 self.account = account;
             }
@@ -711,7 +710,6 @@ impl Desktop {
                 self.pending_installs.remove(&old);
                 if old != id {
                     self.install_aliases.insert(old.clone(), id.clone());
-                    self.profiles.retain(|p| p.id != old);
                     if let Some(state) = self.preparations.remove(&old) {
                         self.preparations.insert(id.clone(), state);
                     }
@@ -719,11 +717,9 @@ impl Desktop {
                         self.install_foreground = Some(id.clone());
                     }
                 }
-                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) {
-                    *p = profile;
-                } else {
-                    self.profiles.push(profile);
-                }
+                self.selected =
+                    model::register_profile(&mut self.profiles, self.selected, &old, profile);
+                self.check_editor_target(cx);
             }
             Message::Preparation(id, text, percent, active) => {
                 let id = self.install_aliases.get(&id).cloned().unwrap_or(id);
@@ -802,7 +798,7 @@ impl Desktop {
                         if self.editor_dirty(cx) {
                             self.queue_autosave(cx);
                         } else if self.editor_wants_done {
-                            self.editing = false;
+                            self.editing = None;
                             self.editor_wants_done = false;
                         }
                     }
@@ -1066,7 +1062,7 @@ impl Desktop {
             Act::Page(page) => {
                 self.page = page;
                 self.selected = 0;
-                self.editing = false;
+                self.editing = None;
                 self.detail = None;
             }
             Act::Select(i) => self.selected = i,
@@ -1255,14 +1251,13 @@ impl Desktop {
             Act::OpenProfile(i) => {
                 self.selected = i;
                 self.page = Page::Library;
-                self.editing = false;
+                self.editing = None;
             }
             Act::EditProfile => {
                 self.load_editor(cx);
-                self.editing = true;
             }
             Act::Back => {
-                self.editing = false;
+                self.editing = None;
                 self.detail = None;
             }
             Act::EditorDone => self.editor_done(cx),
@@ -1319,7 +1314,7 @@ impl Desktop {
                 }
             }
             Act::ConfirmDelete => {
-                self.editing = false;
+                self.editing = None;
                 self.editor_save_task = None;
                 self.modal = None;
                 if let Some(p) = self.profiles.get(self.selected) {
@@ -1566,6 +1561,7 @@ impl Desktop {
     }
     fn load_editor(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.profiles.get(self.selected) {
+            self.editing = Some(p.id.clone());
             self.memory_policy = if self.preview {
                 ram::Policy {
                     min_mb: Some(4096),

@@ -79,8 +79,13 @@ impl Desktop {
                         .child("Play")
                         .on_click(cx.listener(move |app, _, window, cx| {
                             if let Some(i) = completed_target(&app.profiles, &play_id) {
-                                app.selected = i;
                                 app.install_foreground = None;
+                                if app.editor_dirty(cx) {
+                                    app.flush_editor(cx);
+                                    return;
+                                }
+                                app.editing = None;
+                                app.selected = i;
                                 app.act(Act::Play, window, cx);
                             }
                         })),

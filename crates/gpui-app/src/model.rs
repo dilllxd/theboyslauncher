@@ -160,6 +160,33 @@ pub fn sample_hits() -> Vec<DiscoverModpackSearchResult> {
     .collect()
 }
 
+// An install can replace a placeholder before the selected pack in the list.
+pub fn register_profile(
+    profiles: &mut Vec<ProfileSummary>,
+    selected: usize,
+    old: &str,
+    profile: ProfileSummary,
+) -> usize {
+    let selected_id = profiles.get(selected).map(|p| {
+        if p.id == old {
+            profile.id.clone()
+        } else {
+            p.id.clone()
+        }
+    });
+    if old != profile.id {
+        profiles.retain(|p| p.id != old);
+    }
+    if let Some(p) = profiles.iter_mut().find(|p| p.id == profile.id) {
+        *p = profile;
+    } else {
+        profiles.push(profile);
+    }
+    selected_id
+        .and_then(|id| profiles.iter().position(|p| p.id == id))
+        .unwrap_or(selected.min(profiles.len() - 1))
+}
+
 pub fn last_played(value: Option<&str>) -> String {
     match value.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
         Some(date) => format!("Last played {}", date.format("%b %-d")),
@@ -171,6 +198,19 @@ pub fn last_played(value: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacing_pending_pack_preserves_selected_identity() {
+        let mut packs = sample_profiles();
+        let old = packs[0].id.clone();
+        let editing = packs[1].id.clone();
+        let registered = packs[2].clone();
+        let mut other = packs.clone();
+        let selected = register_profile(&mut packs, 1, &old, registered.clone());
+        assert_eq!(packs[selected].id, editing);
+        let selected = register_profile(&mut other, 0, &old, registered.clone());
+        assert_eq!(other[selected].id, registered.id);
+    }
+
     #[test]
     fn external_text_removes_controls_and_bidi() {
         assert_eq!(clean("abc\n\u{202e}def"), "abcdef");

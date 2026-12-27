@@ -594,7 +594,7 @@ impl Desktop {
     }
 
     fn library_v2(&self, cx: &mut Context<Self>) -> Div {
-        if self.editing {
+        if self.editing.is_some() {
             return self.editor_v2(cx);
         }
         if self.import.is_some() {
@@ -1971,7 +1971,8 @@ impl Desktop {
             });
         }
         let layout = PageLayout::for_width(f32::from(window.viewport_size().width));
-        let importing = self.page == Page::Library && !self.editing && self.import.is_some();
+        let importing =
+            self.page == Page::Library && self.editing.is_none() && self.import.is_some();
         let content = match self.page {
             Page::Home => self.home_v2(cx),
             Page::Library => self.library_v2(cx),
