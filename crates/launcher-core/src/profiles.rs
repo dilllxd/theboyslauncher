@@ -11,7 +11,7 @@ use shared::{
     UpdateProfileRequest,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -113,25 +113,53 @@ pub(super) fn profiles_path() -> Result<PathBuf> {
     Ok(config_dir.join("profiles.json"))
 }
 
+fn read_profiles(path: &Path) -> Result<Option<Vec<ProfileSummary>>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let profiles = serde_json::from_slice::<Vec<ProfileSummary>>(&bytes)?;
+    validate_profiles(&profiles)?;
+    Ok(Some(profiles))
+}
+
+// Atomic saves replace the catalog itself. Lock a stable sibling for the full
+// read-modify-write cycle, including the first launch when the catalog is absent.
+fn lock_catalog(path: &Path) -> Result<fs::File> {
+    fs::create_dir_all(path.parent().context("Missing profile catalog directory")?)?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock().context("Could not lock the pack library")?;
+    Ok(lock)
+}
+
+fn begin_profile_edit(path: &Path) -> Result<(fs::File, Vec<ProfileSummary>)> {
+    let lock = lock_catalog(path)?;
+    let profiles = read_profiles(path)?.unwrap_or_else(demo_profiles);
+    Ok((lock, profiles))
+}
+
 pub(super) fn load_profiles_from_path(path: &Path) -> Result<Vec<ProfileSummary>> {
-    if !path.is_file() {
-        let profiles = demo_profiles();
-        save_profiles_to_path(path, &profiles)?;
+    if let Some(profiles) = read_profiles(path)? {
         return Ok(profiles);
     }
-
-    let profiles = serde_json::from_slice::<Vec<ProfileSummary>>(&fs::read(path)?)?;
-    validate_profiles(&profiles)?;
+    let _lock = lock_catalog(path)?;
+    if let Some(profiles) = read_profiles(path)? {
+        return Ok(profiles);
+    }
+    let profiles = demo_profiles();
+    save_profiles_to_path(path, &profiles)?;
     Ok(profiles)
 }
 
-pub(super) fn save_profiles_to_path(
-    path: &Path,
-    profiles: &[ProfileSummary],
-) -> Result<Vec<ProfileSummary>> {
+pub(super) fn save_profiles_to_path(path: &Path, profiles: &[ProfileSummary]) -> Result<()> {
     validate_profiles(profiles)?;
-    write_private_file_atomic(path, &serde_json::to_vec_pretty(profiles)?)?;
-    Ok(profiles.to_vec())
+    write_private_file_atomic(path, &serde_json::to_vec_pretty(profiles)?)
 }
 
 pub(super) fn create_profile_at_path(
@@ -139,7 +167,7 @@ pub(super) fn create_profile_at_path(
     request: CreateProfileRequest,
 ) -> Result<ProfileSummary> {
     validate_create_profile_request(&request)?;
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let id = profile_id_from_name(&request.name);
     ensure!(
         !profiles.iter().any(|profile| profile.id == id),
@@ -168,7 +196,7 @@ pub(super) fn create_profile_at_path(
 
 fn update_profile_at_path(path: &Path, request: UpdateProfileRequest) -> Result<ProfileSummary> {
     validate_update_profile_request(&request)?;
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let profile = profiles
         .iter_mut()
         .find(|profile| profile.id == request.id)
@@ -205,13 +233,8 @@ fn update_profile_at_path(path: &Path, request: UpdateProfileRequest) -> Result<
         profile.java_runtime_override_path = normalize_optional_string(java_runtime_override_path);
     }
 
-    validate_profiles(&profiles)?;
-    profiles.sort_by(|left, right| left.name.cmp(&right.name));
-    let updated = profiles
-        .iter()
-        .find(|profile| profile.id == request.id)
-        .cloned()
-        .expect("updated profile should remain present");
+    let updated = profile.clone();
+    profiles.sort_by_cached_key(|profile| profile.name.to_lowercase());
     save_profiles_to_path(path, &profiles)?;
     Ok(updated)
 }
@@ -223,7 +246,7 @@ fn mark_profile_launched_at_path(
 ) -> Result<ProfileSummary> {
     ensure!(!profile_id.trim().is_empty(), "profile_id is required");
     ensure!(!last_played.trim().is_empty(), "last_played is required");
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let profile = profiles
         .iter_mut()
         .find(|profile| profile.id == profile_id)
@@ -231,21 +254,19 @@ fn mark_profile_launched_at_path(
     profile.last_played = Some(last_played.trim().to_owned());
     let updated = profile.clone();
 
-    validate_profiles(&profiles)?;
     save_profiles_to_path(path, &profiles)?;
     Ok(updated)
 }
 
 fn archive_profile_at_path(path: &Path, request: ArchiveProfileRequest) -> Result<ProfileSummary> {
     validate_archive_profile_request(&request)?;
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let index = profiles
         .iter()
         .position(|profile| profile.id == request.id)
         .ok_or_else(|| anyhow!("profile '{}' was not found", request.id))?;
     let archived = profiles.remove(index);
 
-    validate_profiles(&profiles)?;
     save_profiles_to_path(path, &profiles)?;
     Ok(archived)
 }
@@ -256,7 +277,7 @@ fn duplicate_profile_at_path(
     directories: &LauncherDirectories,
 ) -> Result<ProfileSummary> {
     validate_duplicate_profile_request(&request)?;
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let source = profiles
         .iter()
         .find(|profile| profile.id == request.id)
@@ -306,7 +327,7 @@ fn delete_profile_at_path(
     directories: &LauncherDirectories,
 ) -> Result<ProfileSummary> {
     validate_delete_profile_request(&request)?;
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let index = profiles
         .iter()
         .position(|profile| profile.id == request.id)
@@ -314,7 +335,6 @@ fn delete_profile_at_path(
     let deleted = profiles.remove(index);
     remove_profile_data_dir(directories, &deleted.id)?;
 
-    validate_profiles(&profiles)?;
     save_profiles_to_path(path, &profiles)?;
     Ok(deleted)
 }
@@ -446,7 +466,7 @@ pub(super) fn persist_imported_profile_at_path(
         !plan.profile_name.trim().is_empty(),
         "profile name is required"
     );
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let profile = imported_profile_from_plan(plan);
 
     if let Some(existing) = profiles
@@ -473,7 +493,7 @@ fn persist_installed_pack_profile_at_path(
     profile: ProfileSummary,
 ) -> Result<ProfileSummary> {
     validate_profiles(std::slice::from_ref(&profile))?;
-    let mut profiles = load_profiles_from_path(path)?;
+    let (_lock, mut profiles) = begin_profile_edit(path)?;
     let saved_profile;
 
     if let Some(existing) = profiles
@@ -537,7 +557,7 @@ fn validate_profile_memory(memory_mb: u32) -> Result<()> {
 }
 
 pub(super) fn validate_profiles(profiles: &[ProfileSummary]) -> Result<()> {
-    let mut ids = BTreeMap::new();
+    let mut ids = BTreeSet::new();
     for profile in profiles {
         ensure!(!profile.id.trim().is_empty(), "profile id is required");
         ensure_safe_path_segment(&profile.id, "profile id")?;
@@ -561,7 +581,7 @@ pub(super) fn validate_profiles(profiles: &[ProfileSummary]) -> Result<()> {
             );
         }
         ensure!(
-            ids.insert(profile.id.as_str(), true).is_none(),
+            ids.insert(profile.id.as_str()),
             "duplicate profile id '{}'",
             profile.id
         );

@@ -978,3 +978,31 @@ fn imported_profile_persistence_updates_existing_profile_id() {
         })
     );
 }
+
+#[test]
+fn concurrent_profile_creations_keep_every_pack() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("profiles.json");
+    let writers = 8;
+    let start = std::sync::Barrier::new(writers);
+    std::thread::scope(|scope| {
+        for index in 0..writers {
+            let (start, path) = (&start, &path);
+            scope.spawn(move || {
+                start.wait();
+                create_profile_at_path(
+                    path,
+                    CreateProfileRequest {
+                        name: format!("New pack {index}"),
+                        loader: ModLoader::Vanilla,
+                        game_version: "1.21.8".into(),
+                        memory_mb: 4096,
+                    },
+                )
+                .unwrap();
+            });
+        }
+    });
+    let profiles = load_profiles_from_path(&path).unwrap();
+    assert_eq!(profiles.len(), writers + demo_profiles().len());
+}
