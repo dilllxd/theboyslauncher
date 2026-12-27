@@ -76,56 +76,57 @@ pub async fn fetch_recommended_java_runtime_manifest() -> Result<Vec<JavaRuntime
 }
 
 pub fn recommended_java_runtime_manifest() -> Vec<JavaRuntimeManifestEntry> {
-    vec![
-        JavaRuntimeManifestEntry {
-            runtime_id: "temurin-25-windows-x64".to_owned(),
-            label: "Temurin 25".to_owned(),
-            vendor: "Eclipse Adoptium".to_owned(),
-            major_version: 25,
-            platform: "windows-x64".to_owned(),
-            url: "https://api.adoptium.net/v3/binary/latest/25/ga/windows/x64/jdk/hotspot/normal/eclipse".to_owned(),
-            sha1: None,
-            size: None,
-            archive_file_name: Some("temurin-25-windows-x64.zip".to_owned()),
-            notes: "Recommended for current Minecraft versions that require Java 25.".to_owned(),
-        },
-        JavaRuntimeManifestEntry {
-            runtime_id: "temurin-21-windows-x64".to_owned(),
-            label: "Temurin 21 LTS".to_owned(),
-            vendor: "Eclipse Adoptium".to_owned(),
-            major_version: 21,
-            platform: "windows-x64".to_owned(),
-            url: "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jdk/hotspot/normal/eclipse".to_owned(),
-            sha1: None,
-            size: None,
-            archive_file_name: Some("temurin-21-windows-x64.zip".to_owned()),
-            notes: "Recommended for Minecraft 1.20.5 and newer.".to_owned(),
-        },
-        JavaRuntimeManifestEntry {
-            runtime_id: "temurin-17-windows-x64".to_owned(),
-            label: "Temurin 17 LTS".to_owned(),
-            vendor: "Eclipse Adoptium".to_owned(),
-            major_version: 17,
-            platform: "windows-x64".to_owned(),
-            url: "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jdk/hotspot/normal/eclipse".to_owned(),
-            sha1: None,
-            size: None,
-            archive_file_name: Some("temurin-17-windows-x64.zip".to_owned()),
-            notes: "Recommended for Minecraft 1.18 through 1.20.4.".to_owned(),
-        },
-        JavaRuntimeManifestEntry {
-            runtime_id: "temurin-8-windows-x64".to_owned(),
-            label: "Temurin 8 LTS".to_owned(),
-            vendor: "Eclipse Adoptium".to_owned(),
-            major_version: 8,
-            platform: "windows-x64".to_owned(),
-            url: "https://api.adoptium.net/v3/binary/latest/8/ga/windows/x64/jdk/hotspot/normal/eclipse".to_owned(),
-            sha1: None,
-            size: None,
-            archive_file_name: Some("temurin-8-windows-x64.zip".to_owned()),
-            notes: "Recommended for legacy Minecraft beta and alpha versions.".to_owned(),
-        },
-    ]
+    let mut entries = Vec::new();
+    for (platform, target, extension) in [
+        ("windows-x64", "windows/x64/jdk", "zip"),
+        ("linux-x64", "linux/x64/jre", "tar.gz"),
+        ("macos-arm64", "mac/aarch64/jre", "tar.gz"),
+    ] {
+        for (major, label, notes) in [
+            (
+                25,
+                "Temurin 25",
+                "Recommended for current Minecraft versions that require Java 25.",
+            ),
+            (
+                21,
+                "Temurin 21 LTS",
+                "Recommended for Minecraft 1.20.5 and newer.",
+            ),
+            (
+                17,
+                "Temurin 17 LTS",
+                "Recommended for Minecraft 1.18 through 1.20.4.",
+            ),
+            (
+                8,
+                "Temurin 8 LTS",
+                "Recommended for legacy Minecraft beta and alpha versions.",
+            ),
+        ] {
+            // Adoptium has no native Java 8 JRE for Apple silicon.
+            if major == 8 && platform == "macos-arm64" {
+                continue;
+            }
+            let runtime_id = format!("temurin-{major}-{platform}");
+            let url = format!(
+                "https://api.adoptium.net/v3/binary/latest/{major}/ga/{target}/hotspot/normal/eclipse"
+            );
+            entries.push(JavaRuntimeManifestEntry {
+                archive_file_name: Some(format!("{runtime_id}.{extension}")),
+                runtime_id,
+                label: label.into(),
+                vendor: "Eclipse Adoptium".into(),
+                major_version: major,
+                platform: platform.into(),
+                url,
+                sha1: None,
+                size: None,
+                notes: notes.into(),
+            });
+        }
+    }
+    entries
 }
 
 fn parse_recommended_java_runtime_manifest_json(
@@ -523,6 +524,14 @@ fn managed_java_candidate_paths_from_root(root: PathBuf) -> Vec<(PathBuf, JavaRu
                 let child_path = child.path();
                 if !child_path.is_dir() {
                     continue;
+                }
+                if child_path.join("Contents/Home").is_dir() {
+                    candidates.push((
+                        child_path
+                            .join("Contents/Home/bin")
+                            .join(java_executable_name()),
+                        JavaRuntimeSource::Bundled,
+                    ));
                 }
                 candidates.push((
                     child_path.join("bin").join(java_executable_name()),

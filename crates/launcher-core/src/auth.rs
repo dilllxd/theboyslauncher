@@ -104,6 +104,10 @@ fn build_microsoft_auth_start(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Microsoft sign-in was cancelled.")]
+pub struct MicrosoftSignInCancelled;
+
 pub fn plan_microsoft_token_exchange(
     callback: MicrosoftAuthCallback,
 ) -> Result<MicrosoftTokenExchangePlan> {
@@ -131,21 +135,28 @@ pub fn plan_microsoft_token_exchange(
     );
     ensure_microsoft_callback_redirect_uri(&callback.callback_url)?;
     let params = parse_query_params(&callback.callback_url)?;
+    let state = query_param_unique(&params, "state")?
+        .ok_or_else(|| anyhow!("Microsoft OAuth callback is missing state"))?;
+    let state = percent_decode_query_component(state)?;
+    ensure!(state == expected_state, "Microsoft OAuth state mismatch");
     if let Some(error) = query_param_unique(&params, "error")? {
         let description = query_param_unique(&params, "error_description")?
             .map(percent_decode_query_component)
             .transpose()?
             .unwrap_or_default();
         let error = percent_decode_query_component(error)?;
+        if error == "access_denied" {
+            ensure!(
+                query_param_unique(&params, "code")?.is_none(),
+                "Conflicting OAuth callback fields"
+            );
+            return Err(MicrosoftSignInCancelled.into());
+        }
         if description.is_empty() {
             return Err(anyhow!("Microsoft OAuth failed: {error}"));
         }
         return Err(anyhow!("Microsoft OAuth failed: {error}: {description}"));
     }
-    let state = query_param_unique(&params, "state")?
-        .ok_or_else(|| anyhow!("Microsoft OAuth callback is missing state"))?;
-    let state = percent_decode_query_component(state)?;
-    ensure!(state == expected_state, "Microsoft OAuth state mismatch");
     let code = query_param_unique(&params, "code")?
         .ok_or_else(|| anyhow!("Microsoft OAuth callback is missing code"))?;
     let code = percent_decode_query_component(code)?;

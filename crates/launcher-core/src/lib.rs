@@ -17,7 +17,7 @@ pub use auth::{
     exchange_microsoft_authorization_code, fetch_minecraft_entitlements, fetch_minecraft_profile,
     login_minecraft_with_xbox, microsoft_refresh_requires_sign_in, plan_microsoft_token_exchange,
     refresh_microsoft_oauth_tokens, refresh_saved_minecraft_session, start_microsoft_auth_flow,
-    start_microsoft_login,
+    start_microsoft_login, MicrosoftSignInCancelled,
 };
 pub use events::LauncherEventLog;
 pub use java::{
@@ -5224,6 +5224,8 @@ fn extract_managed_java_runtime_tar_gz(item: &DownloadItem, runtime_root: &Path)
     })?;
     let decoder = flate2::read::GzDecoder::new(archive_file);
     let mut archive = tar::Archive::new(decoder);
+    let mut regular_files = BTreeSet::new();
+    let mut aliases = Vec::new();
     let mut extracted_files = 0usize;
 
     for entry in archive.entries().map_err(|error| {
@@ -5250,6 +5252,31 @@ fn extract_managed_java_runtime_tar_gz(item: &DownloadItem, runtime_root: &Path)
             continue;
         }
 
+        if entry.header().entry_type().is_symlink() {
+            // Temurin shares license files across modules and libjsig across JVMs.
+            // Never create links or follow archive paths on disk.
+            let target = entry
+                .link_name()?
+                .context("Missing Java archive link target")?;
+            if entry_path.ends_with("man/ja") && target.as_ref() == Path::new("ja_JP.UTF-8") {
+                continue; // Java 8 alias for the Japanese manual directory.
+            }
+            let mut source = entry_path
+                .parent()
+                .context("Missing archive parent")?
+                .to_owned();
+            for part in target.components() {
+                match part {
+                    Component::Normal(name) => source.push(name),
+                    Component::CurDir => (),
+                    Component::ParentDir if source.pop() => (),
+                    _ => bail!("Invalid Java archive link target"),
+                }
+            }
+            aliases.push((source, entry_path));
+            continue;
+        }
+        regular_files.insert(entry_path.clone());
         ensure!(
             entry.header().entry_type().is_file(),
             "Java runtime archive contains an unsupported entry type: {}",
@@ -5280,6 +5307,16 @@ fn extract_managed_java_runtime_tar_gz(item: &DownloadItem, runtime_root: &Path)
         extracted_files += 1;
     }
 
+    for (source, alias) in aliases {
+        ensure!(
+            regular_files.contains(&source) && !regular_files.contains(&alias),
+            "Java archive link must reference a regular file in this archive"
+        );
+        let destination = runtime_root.join(alias);
+        fs::create_dir_all(destination.parent().context("Missing alias directory")?)?;
+        write_file_atomic(&destination, &fs::read(runtime_root.join(source))?)?;
+        extracted_files += 1;
+    }
     Ok(extracted_files)
 }
 
@@ -10742,7 +10779,40 @@ pub fn download_item_matches(path: &Path, item: &DownloadItem) -> Result<bool> {
     }
 
     let bytes = fs::read(path)?;
-    Ok(validate_download_bytes(item, &bytes).is_ok())
+    if validate_download_bytes(item, &bytes).is_err() {
+        return Ok(false);
+    }
+    // Stock Java downloads have no manifest digest. On retry, read through
+    // the archive checksums so a truncated cache cannot block every install.
+    // Fresh downloads are already decompressed by the installer.
+    if item.kind == DownloadKind::JavaRuntimeArchive {
+        return Ok(check_cached_java_archive(path, &bytes).is_ok());
+    }
+    Ok(true)
+}
+
+fn check_cached_java_archive(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut sink = std::io::sink();
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+        ensure!(!archive.is_empty(), "Empty Java archive");
+        for i in 0..archive.len() {
+            std::io::copy(&mut archive.by_index(i)?, &mut sink)?;
+        }
+    } else {
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+        let mut entries = archive.entries()?;
+        ensure!(entries.next().transpose()?.is_some(), "Empty Java archive");
+        for entry in entries {
+            entry?;
+        }
+        // Tar can end before the gzip footer. Check that footer too.
+        std::io::copy(&mut archive.into_inner(), &mut sink)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23756,6 +23826,18 @@ version = "safeVersion"
         assert!(plan_managed_java_runtime_install(&plan).is_err());
     }
 
+    fn check_java_cache_repair(item: &DownloadItem) {
+        let path = Path::new(&item.destination);
+        let valid = fs::read(path).unwrap();
+        fs::write(path, &valid[..valid.len() - 8]).unwrap();
+        assert!(!download_item_matches(path, item).unwrap());
+        assert_eq!(
+            write_download_item_bytes(item, &valid).unwrap(),
+            DownloadOutcome::Downloaded
+        );
+        assert!(download_item_matches(path, item).unwrap());
+    }
+
     #[test]
     fn managed_java_runtime_install_extracts_zip_archive() {
         let root = tempfile::tempdir().expect("tempdir should be available");
@@ -23783,6 +23865,7 @@ version = "safeVersion"
             }],
         };
 
+        check_java_cache_repair(&plan.items[0]);
         let operation =
             execute_managed_java_runtime_install(&plan).expect("runtime archive should install");
 
@@ -23941,6 +24024,7 @@ version = "safeVersion"
             }],
         };
 
+        check_java_cache_repair(&plan.items[0]);
         let operation =
             execute_managed_java_runtime_install(&plan).expect("runtime archive should install");
 
@@ -23997,6 +24081,59 @@ version = "safeVersion"
 
         assert!(execute_managed_java_runtime_install(&plan).is_err());
         assert!(!root.path().join("runtimes/escape.txt").exists());
+    }
+
+    #[test]
+    fn runtime_aliases_only_copy_regular_files_from_the_same_archive() {
+        for (target, valid) in [
+            ("../java.base/LICENSE", true),
+            ("../../outside", false),
+            ("../../../../escape", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            fs::write(root.join("outside"), b"not part of the archive").unwrap();
+            let archive = root.join("java.tar.gz");
+            let file = fs::File::create(&archive).unwrap();
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+                file,
+                flate2::Compression::default(),
+            ));
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_mode(0o777);
+            link.set_size(0);
+            tar.append_link(&mut link, "legal/java.desktop/LICENSE", target)
+                .unwrap();
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(7);
+            tar.append_data(&mut header, "legal/java.base/LICENSE", &b"license"[..])
+                .unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+            let item = DownloadItem {
+                id: "java".into(),
+                kind: DownloadKind::JavaRuntimeArchive,
+                url: "https://example.invalid/java.tar.gz".into(),
+                sha1: None,
+                sha256: None,
+                sha512: None,
+                md5: None,
+                murmur2: None,
+                size: None,
+                destination: display_path(&archive),
+            };
+            assert_eq!(
+                extract_managed_java_runtime_tar_gz(&item, root).is_ok(),
+                valid
+            );
+            let dest = root.join("legal/java.desktop/LICENSE");
+            assert!(!dest.is_symlink());
+            assert_eq!(dest.exists(), valid);
+            if valid {
+                assert_eq!(fs::read(dest).unwrap(), b"license");
+            }
+        }
     }
 
     #[test]
