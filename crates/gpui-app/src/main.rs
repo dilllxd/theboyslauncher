@@ -634,6 +634,7 @@ impl Desktop {
                 self.account = account;
             }
             Message::DiscoveryOrigins(origins) => self.discovery_origins = origins,
+            Message::AccountHeads(heads) => self.switcher.apply_heads(heads),
             Message::Accounts(accounts) => self.switcher.accounts = accounts,
             Message::Search(hits) => {
                 self.hits = hits;

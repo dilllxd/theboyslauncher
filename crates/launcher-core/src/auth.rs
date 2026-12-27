@@ -355,12 +355,17 @@ impl std::fmt::Display for MicrosoftTokenExchangeError {
 
 impl std::error::Error for MicrosoftTokenExchangeError {}
 
-/// Only a rejected grant requires interactive authentication. Network failures,
-/// service outages and later Xbox/XSTS failures leave the saved account intact.
+#[derive(Debug, thiserror::Error)]
+#[error("stored Minecraft session does not include a Microsoft {0}")]
+struct MissingRefreshCredential(&'static str);
+
+/// Retrying cannot restore missing credentials or a rejected grant. Network
+/// failures and later Xbox/XSTS failures can still be retried.
 pub fn microsoft_refresh_requires_sign_in(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<MicrosoftTokenExchangeError>()
-        .is_some_and(|error| error.code == "invalid_grant")
+    error.is::<MissingRefreshCredential>()
+        || error
+            .downcast_ref::<MicrosoftTokenExchangeError>()
+            .is_some_and(|error| error.code == "invalid_grant")
 }
 
 fn parse_microsoft_token_response(status: u16, body: &str) -> Result<MicrosoftOAuthTokens> {
@@ -592,30 +597,26 @@ pub async fn authenticate_and_save_minecraft_session(
     save_minecraft_session(session)
 }
 
-pub async fn refresh_saved_minecraft_session() -> Result<StoredMinecraftSession> {
-    let stored = load_minecraft_session()?
-        .ok_or_else(|| anyhow!("no stored Minecraft session is available to refresh"))?;
+async fn refresh_tokens_for_session(
+    stored: &StoredMinecraftSession,
+) -> Result<MicrosoftOAuthTokens> {
     let refresh_token = stored
         .microsoft_refresh_token
         .as_deref()
-        .ok_or_else(|| {
-            anyhow!("stored Minecraft session does not include a Microsoft refresh token")
-        })?
-        .to_owned();
+        .ok_or(MissingRefreshCredential("refresh token"))?;
     let client_id = stored
         .microsoft_client_id
         .as_deref()
-        .ok_or_else(|| {
-            anyhow!("stored Minecraft session does not include a Microsoft OAuth client id")
-        })?
-        .to_owned();
-    let tokens = refresh_microsoft_oauth_tokens(
-        &client_id,
-        &refresh_token,
-        stored.microsoft_scopes.as_deref(),
-    )
-    .await
-    .context("Microsoft OAuth refresh")?;
+        .ok_or(MissingRefreshCredential("OAuth client id"))?;
+    refresh_microsoft_oauth_tokens(client_id, refresh_token, stored.microsoft_scopes.as_deref())
+        .await
+        .context("Microsoft OAuth refresh")
+}
+
+pub async fn refresh_saved_minecraft_session() -> Result<StoredMinecraftSession> {
+    let stored = load_minecraft_session()?
+        .ok_or_else(|| anyhow!("no stored Minecraft session is available to refresh"))?;
+    let tokens = refresh_tokens_for_session(&stored).await?;
     finish_minecraft_session_refresh(
         stored,
         tokens,
