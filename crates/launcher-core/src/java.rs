@@ -19,26 +19,44 @@ use std::{
 const JAVA_RUNTIME_MANIFEST_URL_ENV: &str = "THEBOYS_JAVA_RUNTIME_MANIFEST_URL";
 
 pub fn discover_java_runtimes() -> Vec<JavaRuntimeSummary> {
+    discover_until(None)
+}
+
+/// Check the same candidates as launch, stopping at the first exact major.
+pub fn has_compatible_java(required: u32) -> bool {
+    select_java_runtime(&discover_until(Some(required)), required).is_some()
+}
+
+fn discover_until(required: Option<u32>) -> Vec<JavaRuntimeSummary> {
     #[cfg(test)]
     if let Some(runtimes) = java_runtime_discovery_override() {
         return runtimes;
     }
 
-    let mut runtimes = BTreeMap::new();
+    probe_candidates(java_candidate_paths(), required)
+}
 
-    for (path, source) in java_candidate_paths() {
-        if !path.is_file() {
+fn probe_candidates(
+    candidates: Vec<(PathBuf, JavaRuntimeSource)>,
+    required: Option<u32>,
+) -> Vec<JavaRuntimeSummary> {
+    let mut runtimes = BTreeMap::new();
+    for (path, source) in candidates {
+        // JAVA_HOME, PATH and system aliases often point at the same JVM.
+        let Ok(key) = path.canonicalize() else {
             continue;
-        }
-        let key = display_path(&path).to_ascii_lowercase();
-        if runtimes.contains_key(&key) {
+        };
+        if runtimes.contains_key(&key) || !key.is_file() {
             continue;
         }
         if let Ok(runtime) = inspect_java_runtime(&path, source) {
+            let exact = required == Some(runtime.major_version);
             runtimes.insert(key, runtime);
+            if exact {
+                break;
+            }
         }
     }
-
     runtimes.into_values().collect()
 }
 
@@ -358,7 +376,10 @@ fn java_requirement_label(required_major_version: u32) -> String {
 }
 
 pub(super) fn select_java_executable_for_launch(required_major_version: u32) -> Result<String> {
-    select_java_executable_from_runtimes(&discover_java_runtimes(), required_major_version)
+    select_java_executable_from_runtimes(
+        &discover_until(Some(required_major_version)),
+        required_major_version,
+    )
 }
 
 pub(super) fn select_java_executable_for_profile_launch(
@@ -488,7 +509,39 @@ fn java_candidate_paths() -> Vec<(PathBuf, JavaRuntimeSource)> {
         }
     }
 
+    // A system may have multiple JDKs with only one exported on PATH.
+    #[cfg(target_os = "linux")]
+    candidates.extend(system_java_paths(Path::new("/usr/lib/jvm"), "bin/java"));
+    #[cfg(target_os = "macos")]
+    candidates.extend(system_java_paths(
+        Path::new("/Library/Java/JavaVirtualMachines"),
+        "Contents/Home/bin/java",
+    ));
+    #[cfg(windows)]
+    if let Some(dir) = env::var_os("ProgramFiles") {
+        for vendor in ["Java", "Eclipse Adoptium", "Microsoft"] {
+            candidates.extend(system_java_paths(
+                &Path::new(&dir).join(vendor),
+                "bin/java.exe",
+            ));
+        }
+    }
     candidates
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
+fn system_java_paths(root: &Path, executable: &str) -> Vec<(PathBuf, JavaRuntimeSource)> {
+    let mut paths = Vec::new();
+    if let Ok(dirs) = fs::read_dir(root) {
+        for dir in dirs.flatten() {
+            let path = dir.path().join(executable);
+            if path.is_file() {
+                paths.push((path, JavaRuntimeSource::Path));
+            }
+        }
+    }
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    paths
 }
 
 fn managed_java_candidate_paths() -> Vec<(PathBuf, JavaRuntimeSource)> {

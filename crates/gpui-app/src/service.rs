@@ -1198,12 +1198,12 @@ impl Service {
             return Ok(());
         }
         let required = core::required_java_major_for_minecraft(&p.game_version);
-        let ready =
-            || core::select_java_runtime(&core::discover_java_runtimes(), required).is_some();
-        if ready() {
+        // Running java -version must not occupy the async workers.
+        let ready = || tokio::task::spawn_blocking(move || core::has_compatible_java(required));
+        if ready().await? {
             return Ok(());
         }
-        self.note("Preparing a compatible Java runtime", None);
+        self.note(format!("Getting Java {required} for this pack"), None);
         let entry = core::fetch_recommended_java_runtime_manifest()
             .await?
             .into_iter()
@@ -1218,7 +1218,7 @@ impl Service {
         self.downloads(&plan, "Java").await?;
         core::execute_managed_java_runtime_install(&plan)?;
         ensure!(
-            ready(),
+            ready().await?,
             "Java didn't start after installation. Retry the download."
         );
         Ok(())

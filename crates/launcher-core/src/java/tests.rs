@@ -473,3 +473,40 @@ fn java_runtime_summary_can_be_built_from_version_output() {
     assert_eq!(runtime.source, JavaRuntimeSource::JavaHome);
     assert!(runtime.id.starts_with("java-21-"));
 }
+
+#[test]
+fn system_java_scan_only_includes_conventional_installations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("jdk/bin")).unwrap();
+    fs::write(root.join("jdk/bin/java"), []).unwrap();
+    fs::write(root.join("java"), []).unwrap();
+    let paths = system_java_paths(root, "bin/java");
+    assert_eq!(
+        paths,
+        [(root.join("jdk/bin/java"), JavaRuntimeSource::Path)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn java_discovery_probes_aliases_once_and_stops_at_the_requested_version() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut paths = vec![];
+    for major in [17, 21, 25] {
+        let java = root.join(format!("java-{major}"));
+        fs::write(&java,format!("#!/bin/sh\necho {major} >> \"$0.probed\"\necho 'openjdk version \"{major}.0.1\"'\n")).unwrap();
+        fs::set_permissions(&java, fs::Permissions::from_mode(0o700)).unwrap();
+        paths.push((java.clone(), JavaRuntimeSource::Path));
+        let alias = java.with_extension("alias");
+        symlink(&java, &alias).unwrap();
+        paths.push((alias, JavaRuntimeSource::Path));
+    }
+    let found = probe_candidates(paths, Some(21));
+    assert_eq!(found.len(), 2);
+    assert_eq!(select_java_runtime(&found, 21).unwrap().major_version, 21);
+    assert!(!root.join("java-17.alias.probed").exists());
+    assert!(!root.join("java-25.probed").exists());
+}

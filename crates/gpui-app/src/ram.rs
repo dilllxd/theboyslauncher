@@ -33,12 +33,15 @@ pub struct Choice {
 pub fn pick(m: Machine, p: Policy) -> Choice {
     let minimum = p.min_mb.unwrap_or(2048).clamp(512, 131072);
     let recommended = p.recommended_mb.unwrap_or(4096).max(minimum).min(131072);
-    let reserve = 3072.max(m.total / 4);
+    // On high-memory hosts a quarter of installed RAM can exceed all the
+    // memory still available. Bound the reserve independently of heap size.
+    let reserve = (m.total / 4).clamp(3072, 8192);
     // Available already excludes active applications. Leave room for the OS, native
     // Minecraft allocations and the launcher, even when the recommendation cannot fit.
     let safe = m.available.min(m.total).saturating_sub(reserve);
     use launcher_core::{MAX_MEMORY_MB, MIN_MEMORY_MB};
-    let auto = (safe.min(recommended).min(MAX_MEMORY_MB) / 256 * 256).max(MIN_MEMORY_MB);
+    // Pack hints are in MiB. Rounding down can dip below a declared minimum.
+    let auto = safe.min(recommended).clamp(MIN_MEMORY_MB, MAX_MEMORY_MB);
     let heap = p
         .manual_mb
         .map(|n| n.clamp(MIN_MEMORY_MB, MAX_MEMORY_MB))
@@ -189,6 +192,35 @@ mod tests {
         }
     }
     #[test]
+    fn automatic_memory_honors_unaligned_pack_hints_without_rounding_past_headroom() {
+        let policy = Policy {
+            min_mb: Some(5100),
+            recommended_mb: Some(6100),
+            ..Default::default()
+        };
+        for (available, heap) in [(11000, 6100), (9196, 5100), (9000, 4904)] {
+            let choice = pick(
+                Machine {
+                    total: 16_384,
+                    available,
+                },
+                policy,
+            );
+            assert_eq!(choice.heap, heap);
+            assert_eq!(choice.warning.is_some(), heap < 5100);
+        }
+    }
+
+    #[test]
+    fn large_machines_leave_room_for_the_game_even_when_other_apps_are_busy() {
+        let m = Machine {
+            total: 65536,
+            available: 12288,
+        };
+        assert_eq!(pick(m, Policy::default()).heap, 4096);
+    }
+
+    #[test]
     fn machine_sizes_and_busy_pcs() {
         let p = Policy {
             min_mb: Some(4096),
@@ -201,7 +233,7 @@ mod tests {
             (16384, 14336, 6144),
             (32768, 20000, 6144),
             (65536, 60000, 6144),
-            (16384, 6000, 1792),
+            (16384, 6000, 1904),
         ] {
             let c = pick(Machine { total, available }, p);
             assert_eq!(c.heap, expected);
