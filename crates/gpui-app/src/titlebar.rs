@@ -10,7 +10,7 @@ impl Render for VersionTooltip {
             .py_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(theme::DIVIDER))
             .bg(rgb(0x252525))
             .text_xs()
             .text_color(rgb(TEXT))
@@ -87,9 +87,9 @@ impl Desktop {
                     .w(px(208.))
                     .h_full()
                     .flex_shrink_0()
-                    .bg(rgb(0x191919))
+                    .bg(rgb(PANEL))
                     .border_r_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(theme::DIVIDER))
                     .pl(px(
                         if cfg!(target_os = "macos") && !window.is_fullscreen() {
                             82.

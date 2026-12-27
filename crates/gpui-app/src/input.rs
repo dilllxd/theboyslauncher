@@ -592,11 +592,12 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0x1c1c1c))
+            .bg(rgb(crate::theme::BG))
+            .rounded_lg()
             .w_full()
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(0x78716c))
+            .border_color(rgb(crate::theme::EDGE))
             .line_height(px(24.))
             .text_size(px(14.))
             .child(
@@ -605,7 +606,6 @@ impl Render for TextInput {
                     .w_full()
                     .px(px(12.))
                     .py(px(10.))
-                    .bg(rgb(0x1c1c1c))
                     .child(TextElement { input: cx.entity() }),
             )
     }

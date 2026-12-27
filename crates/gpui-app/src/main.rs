@@ -35,7 +35,7 @@ use std::sync::Arc;
 use theme::{BG, EDGE, MUTED, PANEL, TEXT};
 const LIME: u32 = theme::ACCENT;
 const RED: u32 = 0xffa3a3;
-const SELECT: u32 = 0x333333;
+const SELECT: u32 = theme::SELECTED;
 
 #[derive(Clone, PartialEq)]
 enum Act {
@@ -437,12 +437,21 @@ impl Desktop {
             if !args.iter().any(|a| a == "--preview-signed-out") {
                 app.account = Some("Preview".into());
             }
-            if requested == "install-complete" {
+            if matches!(
+                requested,
+                "install-complete" | "install-progress" | "install-retry"
+            ) {
                 app.page = Page::Library;
                 if let Some(p) = app.profiles.get(1) {
                     let id = p.id.clone();
-                    app.preparations
-                        .insert(id.clone(), ("Ready to play".into(), Some(100), false));
+                    let state = match requested {
+                        "install-progress" => {
+                            ("Downloading Minecraft files".into(), Some(62), true)
+                        }
+                        "install-retry" => ("The download was interrupted.".into(), None, false),
+                        _ => ("Ready to play".into(), Some(100), false),
+                    };
+                    app.preparations.insert(id.clone(), state);
                     app.install_foreground = Some(id);
                 }
             }
@@ -1541,15 +1550,15 @@ impl Desktop {
             .justify_center()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(if primary { LIME } else { EDGE }))
-            .bg(rgb(if primary { LIME } else { PANEL }))
+            .border_color(rgb(if primary { LIME } else { theme::DIVIDER }))
+            .bg(rgb(if primary { LIME } else { theme::RAISED }))
             .text_color(rgb(if primary { BG } else { TEXT }))
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .when(!enabled, |d| {
                 d.text_color(rgb(MUTED))
                     .bg(rgb(PANEL))
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(theme::DIVIDER))
             })
             .when(enabled, |d| {
                 d.cursor_pointer()

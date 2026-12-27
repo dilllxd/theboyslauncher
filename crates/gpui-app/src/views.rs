@@ -1,5 +1,102 @@
 use super::*;
 
+// Draw navigation marks at the window scale, independent of the system font.
+fn nav_icon(page: Page, color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+            let mut path = PathBuilder::stroke(px(1.55));
+            let mut stroke = |points: &[(f32, f32)]| {
+                if let Some((&(x, y), rest)) = points.split_first() {
+                    path.move_to(at(x, y));
+                    for &(x, y) in rest {
+                        path.line_to(at(x, y));
+                    }
+                }
+            };
+            match page {
+                Page::Home => stroke(&[
+                    (2., 8.),
+                    (10., 2.),
+                    (18., 8.),
+                    (18., 18.),
+                    (12., 18.),
+                    (12., 12.),
+                    (8., 12.),
+                    (8., 18.),
+                    (2., 18.),
+                    (2., 8.),
+                ]),
+                Page::Library => {
+                    for x in [3., 7., 11.] {
+                        stroke(&[(x, 3.), (x, 17.)]);
+                    }
+                    stroke(&[(14., 4.), (18., 17.)]);
+                }
+                Page::Discover => {
+                    stroke(&[(13.5, 13.5), (18., 18.)]);
+                    let radius = point(px(6.5), px(6.5));
+                    path.move_to(at(2., 8.5));
+                    path.arc_to(radius, px(0.), false, true, at(15., 8.5));
+                    path.arc_to(radius, px(0.), false, true, at(2., 8.5));
+                }
+                Page::Settings => {
+                    for (x, y) in [(7., 5.), (13., 10.), (7., 15.)] {
+                        stroke(&[(2., y), (x - 2., y)]);
+                        stroke(&[(x + 2., y), (18., y)]);
+                        stroke(&[
+                            (x - 2., y),
+                            (x - 2., y - 1.5),
+                            (x + 2., y - 1.5),
+                            (x + 2., y + 1.5),
+                            (x - 2., y + 1.5),
+                            (x - 2., y),
+                        ]);
+                    }
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(20.))
+    .flex_shrink_0()
+}
+
+pub(super) fn play_mark() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |bounds, _, window, _| {
+            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+            let mut path = PathBuilder::fill();
+            path.move_to(at(2., 1.));
+            path.line_to(at(12., 7.));
+            path.line_to(at(2., 13.));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(BG));
+            }
+        },
+    )
+    .size(px(14.))
+}
+
+// Keep the first frame legible and settle without a repeating animation.
+pub(super) fn reveal(element: Div, key: SharedString, reduced: bool) -> AnyElement {
+    if reduced {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            key,
+            Animation::new(std::time::Duration::from_millis(160)),
+            |d, t| d.opacity(1. - 0.32 * (1. - t).powi(3)),
+        )
+        .into_any_element()
+}
+
 fn settings_cards_row() -> Div {
     let mut row = div().mt_8().flex().flex_wrap().gap_8();
     // Let the taller card size the row, including the dev-to-stable notice.
@@ -16,7 +113,7 @@ fn muted(text: impl Into<SharedString>) -> Div {
 }
 fn title(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(34.))
+        .text_size(px(32.))
         .line_height(relative(1.15))
         .font_weight(FontWeight::BOLD)
         .child(text.into())
@@ -25,7 +122,7 @@ fn panel() -> Div {
     div()
         .bg(rgb(PANEL))
         .border_1()
-        .border_color(rgb(EDGE))
+        .border_color(rgb(theme::DIVIDER))
         .rounded_xl()
         .flex_shrink_0()
         .overflow_hidden()
@@ -42,7 +139,7 @@ pub(super) fn progress_bar(percent: u8, accent: u32) -> Div {
         .w_full()
         .h(px(6.))
         .rounded_full()
-        .bg(rgb(EDGE))
+        .bg(rgb(theme::DIVIDER))
         .overflow_hidden()
         .child(
             div()
@@ -58,9 +155,9 @@ fn pill(text: impl Into<SharedString>) -> Div {
         .px_3()
         .py_1()
         .rounded_full()
-        .bg(rgb(0x333333))
+        .bg(rgb(SELECT))
         .text_xs()
-        .text_color(rgb(0xe7e5e4))
+        .text_color(rgb(theme::ACCENT))
         .child(text.into())
 }
 fn field(label: &str, input: &Entity<TextInput>) -> Div {
@@ -76,6 +173,67 @@ fn field(label: &str, input: &Entity<TextInput>) -> Div {
 }
 
 impl Desktop {
+    pub(super) fn pack_banner(
+        &self,
+        index: usize,
+        id: &str,
+        name: String,
+        subtitle: String,
+        height: f32,
+        animated: bool,
+    ) -> AnyElement {
+        let hero = div()
+            .relative()
+            .w_full()
+            .h(px(height))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(self.art(index, Some(id)))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(0x00000000), 0.14),
+                        linear_color_stop(rgba(0x080808ff), 1.),
+                    ))
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .p_5()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(if height >= 240. { 31. } else { 24. }))
+                            .line_height(relative(1.2))
+                            .font_weight(FontWeight::BOLD)
+                            .w_full()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_sm()
+                            .text_color(rgb(theme::ACCENT))
+                            .child(subtitle),
+                    ),
+            );
+        if animated {
+            reveal(
+                hero,
+                format!("pack-cover-{id}").into(),
+                self.preferences.reduce_motion,
+            )
+        } else {
+            hero.into_any_element()
+        }
+    }
     fn art(&self, _index: usize, id: Option<&str>) -> AnyElement {
         self.pack_image(id, false)
     }
@@ -128,7 +286,7 @@ impl Desktop {
             container
                 .bg(rgb(match id {
                     Some(id) => theme::tile_bg(self.pack_accent(id)),
-                    None => 0x292929,
+                    None => theme::RAISED,
                 }))
                 .flex()
                 .items_center()
@@ -174,7 +332,7 @@ impl Desktop {
         div()
             .flex_1()
             .min_w_0()
-            .mb_7()
+            .mb_5()
             .flex()
             .flex_col()
             .gap_2()
@@ -268,6 +426,7 @@ impl Desktop {
             .tab_index(0)
             .tab_stop(enabled)
             .px_5()
+            .min_w(px(96.))
             .h(px(44.))
             .flex()
             .items_center()
@@ -335,6 +494,9 @@ impl Desktop {
                     cx.stop_propagation();
                 }
             }))
+            .when(enabled && signed_in && !running, |d| {
+                d.gap_2().child(play_mark())
+            })
             .child(if running {
                 "Stop".to_owned()
             } else if installing {
@@ -443,88 +605,74 @@ impl Desktop {
                 .flex()
                 .items_start()
                 .justify_between()
+                .gap_3()
                 .child(self.page_heading("Home"))
+                .child(self.button(
+                    "quick-store",
+                    "Explore the store",
+                    Act::Page(Page::Discover),
+                    false,
+                    true,
+                    cx,
+                ))
                 .child(self.button("home-new", "Create a pack", Act::New, false, !self.busy, cx)),
         );
         let mut recent = div().flex().gap_6();
         for (i, p) in &played {
-            recent =
-                recent.child(
-                    panel()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .h(px(200.))
-                                .min_h(px(200.))
-                                .max_h(px(200.))
-                                .flex_shrink_0()
-                                .overflow_hidden()
-                                .child(self.art(*i, Some(&p.id))),
-                        )
-                        .child(
-                            div()
-                                .p_6()
-                                .flex()
-                                .flex_col()
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_start()
-                                        .justify_between()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(23.))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .truncate()
-                                                        .child(p.name.clone()),
-                                                )
-                                                .child(muted(format!(
-                                                    "Minecraft {} · {}",
-                                                    p.game_version,
-                                                    model::loader(&p.loader)
-                                                ))),
-                                        )
-                                        .child(pill("Installed")),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div().flex_1().text_xs().text_color(rgb(MUTED)).child(
-                                                model::last_played(p.last_played.as_deref()),
-                                            ),
-                                        )
-                                        .child(self.button(
-                                            SharedString::from(format!("home-open-{i}")),
-                                            "Manage",
-                                            Act::OpenProfile(*i),
-                                            false,
-                                            true,
-                                            cx,
-                                        ))
-                                        .child(self.play_button(
-                                            SharedString::from(format!("home-play-{i}")),
-                                            *i,
-                                            cx,
-                                        )),
-                                ),
+            recent = recent.child(
+                panel()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.pack_banner(
+                        *i,
+                        &p.id,
+                        p.name.clone(),
+                        format!(
+                            "Minecraft {} · {}",
+                            p.game_version,
+                            model::loader(&p.loader)
                         ),
-                );
+                        216.,
+                        false,
+                    ))
+                    .child(
+                        div().px_5().py_4().child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(96.))
+                                        .text_sm()
+                                        .text_color(rgb(MUTED))
+                                        .child(model::last_played(p.last_played.as_deref())),
+                                )
+                                .child(self.button(
+                                    SharedString::from(format!("home-open-{i}")),
+                                    "Manage",
+                                    Act::OpenProfile(*i),
+                                    false,
+                                    true,
+                                    cx,
+                                ))
+                                .child(self.play_button(
+                                    SharedString::from(format!("home-play-{i}")),
+                                    *i,
+                                    cx,
+                                )),
+                        ),
+                    ),
+            );
         }
         page = page.child(
             div()
-                .mb_4()
+                .mb_3()
+                .text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Recently played"),
         );
@@ -558,7 +706,7 @@ impl Desktop {
                     div()
                         .py_4()
                         .border_b_1()
-                        .border_color(rgb(EDGE))
+                        .border_color(rgb(theme::DIVIDER))
                         .flex()
                         .items_center()
                         .gap_4()
@@ -599,6 +747,7 @@ impl Desktop {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(17.))
                                 .child("Your other packs"),
                         )
                         .child(self.button(
@@ -612,14 +761,7 @@ impl Desktop {
                 )
                 .child(list);
         }
-        page.child(div().mt_7().child(self.button(
-            "quick-store",
-            "Explore the store",
-            Act::Page(Page::Discover),
-            false,
-            true,
-            cx,
-        )))
+        page
     }
 
     fn library_v2(&self, viewport: Pixels, cx: &mut Context<Self>) -> Div {
@@ -824,45 +966,97 @@ impl Desktop {
         } else {
             "Installed"
         };
-        let mut detail=unclipped_panel().flex_1().min_w_0().flex().flex_col()
-            .child(div().h(px(240.)).min_h(px(240.)).max_h(px(240.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
-            .child(div().p_6().flex().flex_col().gap_5()
-                .child(div().flex().items_center().gap_3()
-                    .child(div().flex_1().min_w_0().child(title(p.name.clone())))
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref())))
-                    .child(pill(state)))
-                .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Adjust its memory and mods in Pack settings.".into())))
-                .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
-                    .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
-                    .child(self.metric("Mod loader",model::loader(&p.loader)).flex_1())
-                    .child(self.metric("Memory",format!("{} GB · {mode}",ram::gb(choice.heap))).flex_1()))
-                .child(div().flex().items_start().gap_3().relative()
-                    .child(self.play_button("library-play",self.selected,cx))
-                    .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy && !unfinished,cx))
-                    .child(self.button("library-folder","Open folder",Act::OpenFolder,false,!self.busy && !pending,cx))
-                    .child(div().relative()
-                        .child(self.button("library-more","More",Act::MoreActions,false,!self.busy && !pending,cx))
-                        .when(self.more_actions,|d|d.child(deferred(anchored().anchor(Corner::TopLeft).offset(point(px(0.),px(52.))).snap_to_window_with_margin(px(12.))
-                            .child(panel().w(px(240.)).p_2().shadow_lg().occlude()
-                                .on_mouse_down_out(cx.listener(|app,_,_,cx|{app.more_actions=false;cx.notify();}))
-                                .flex().flex_col().gap_1()
-                                .child(self.button("more-duplicate","Duplicate pack",Act::Duplicate,false,!self.busy,cx).justify_start())
-                                .child(self.button("more-delete","Delete pack…",Act::Delete,false,!self.busy,cx).justify_start().text_color(rgb(RED)))))
-                            .with_priority(10)))))
-                );
+        let mut detail = unclipped_panel()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(self.pack_banner(
+                self.selected,
+                &p.id,
+                p.name.clone(),
+                model::last_played(p.last_played.as_deref()),
+                240.,
+                true,
+            ))
+            .child(
+                div()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div().flex_1().min_w_0().text_color(rgb(MUTED)).child(
+                                    source
+                                        .and_then(|s| s.entry.description.clone())
+                                        .unwrap_or_else(|| "Your personal Minecraft pack".into()),
+                                ),
+                            )
+                            .child(pill(state)),
+                    )
+                    .child(
+                        div()
+                            .py_3()
+                            .border_y_1()
+                            .border_color(rgb(theme::DIVIDER))
+                            .flex()
+                            .gap_5()
+                            .child(self.metric("Minecraft", p.game_version.clone()).flex_1())
+                            .child(self.metric("Mod loader", model::loader(&p.loader)).flex_1())
+                            .child(
+                                self.metric(
+                                    "Memory",
+                                    format!("{} GB · {mode}", ram::gb(choice.heap)),
+                                )
+                                .flex_1(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .flex_wrap()
+                            .gap_2()
+                            .relative()
+                            .child(self.play_button("library-play", self.selected, cx))
+                            .child(self.button(
+                                "library-edit",
+                                "Edit pack",
+                                Act::EditProfile,
+                                false,
+                                !self.busy && !unfinished,
+                                cx,
+                            ))
+                            .child(self.button(
+                                "library-folder",
+                                "Open folder",
+                                Act::OpenFolder,
+                                false,
+                                !self.busy && !pending,
+                                cx,
+                            ))
+                            .child(self.library_more(pending, cx)),
+                    ),
+            );
         detail = detail.child(
             div()
-                .px_6()
-                .py_5()
+                .px_5()
+                .py_4()
                 .border_t_1()
-                .border_color(rgb(EDGE))
-                .bg(rgb(0x292929))
+                .border_color(rgb(theme::DIVIDER))
+                .bg(rgb(theme::RAISED))
                 .flex()
                 .items_center()
                 .gap_5()
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
                             if source.is_some() {
                                 "TheBoysStore pack"
@@ -871,7 +1065,7 @@ impl Desktop {
                             },
                         ))
                         .child(muted(if source.is_some() {
-                            "Update the pack without losing your worlds or personal files."
+                            "Updates keep your worlds and settings."
                         } else {
                             "You control this pack's Minecraft version and mods."
                         })),
@@ -900,6 +1094,67 @@ impl Desktop {
         );
         page
     }
+    fn library_more(&self, pending: bool, cx: &Context<Self>) -> Div {
+        let trigger = self.button(
+            "library-more",
+            "More",
+            Act::MoreActions,
+            false,
+            !self.busy && !pending,
+            cx,
+        );
+        div()
+            .relative()
+            .child(trigger)
+            .when(self.more_actions, |d| {
+                let menu = panel()
+                    .w(px(240.))
+                    .p_2()
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                        app.more_actions = false;
+                        cx.notify();
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        self.button(
+                            "more-duplicate",
+                            "Duplicate pack",
+                            Act::Duplicate,
+                            false,
+                            !self.busy,
+                            cx,
+                        )
+                        .justify_start(),
+                    )
+                    .child(
+                        self.button(
+                            "more-delete",
+                            "Delete pack…",
+                            Act::Delete,
+                            false,
+                            !self.busy,
+                            cx,
+                        )
+                        .justify_start()
+                        .text_color(rgb(RED)),
+                    );
+                d.child(
+                    deferred(
+                        anchored()
+                            .anchor(Corner::TopLeft)
+                            .offset(point(px(0.), px(52.)))
+                            .snap_to_window_with_margin(px(12.))
+                            .child(menu),
+                    )
+                    .with_priority(10),
+                )
+            })
+    }
+
     fn slider(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let value = self.memory_choice().heap;
         let max = 16384u32
@@ -1022,7 +1277,7 @@ impl Desktop {
             "All changes saved"
         };
         let heading = div()
-            .mb_7()
+            .mb_5()
             .flex()
             .items_center()
             .gap_5()
@@ -1051,7 +1306,7 @@ impl Desktop {
                 .child(pill(format!("Minecraft {}",p.game_version)))
                 .child(pill(model::loader(&p.loader)))
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Locked to this pack")))
-            .child(div().pt_5().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_3()
+            .child(div().pt_5().border_t_1().border_color(rgb(theme::DIVIDER)).flex().flex_col().gap_3()
                 .child(div().flex().items_center().justify_between()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Memory"))
                     .child(self.button("ram-auto",if self.memory_policy.manual_mb.is_none(){"Auto · on"}else{"Auto · off"},Act::ToggleAuto,self.memory_policy.manual_mb.is_none(),!self.busy,cx)))
@@ -1151,7 +1406,7 @@ impl Desktop {
                 div()
                     .py_3()
                     .border_b_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(theme::DIVIDER))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -1438,7 +1693,7 @@ impl Desktop {
                             .gap_5()
                             .child(
                                 div()
-                                    .text_size(px(34.))
+                                    .text_size(px(32.))
                                     .font_weight(FontWeight::BOLD)
                                     .child(p.name()),
                             )
@@ -1543,7 +1798,6 @@ impl Desktop {
     }
     fn pack_v2(&self, p: &store::Pack, cx: &mut Context<Self>) -> Div {
         let i = self.detail.unwrap_or(0);
-        let installed = self.profiles.iter().position(|q| q.id == p.entry.id);
         let memory = ram::pick(
             self.machine,
             ram::Policy {
@@ -1552,24 +1806,29 @@ impl Desktop {
                 manual_mb: None,
             },
         );
-        let snapshot: serde_json::Value =
-            serde_json::from_str(include_str!("../assets/winter-details.json")).unwrap_or_default();
-        let known = snapshot["source"].as_str() == Some(p.entry.pack_url.as_str());
+        static SNAPSHOT: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../assets/winter-details.json")).unwrap_or_default()
+        });
+        let snapshot = &*SNAPSHOT;
+        let known =
+            self.version == 0 && snapshot["source"].as_str() == Some(p.entry.pack_url.as_str());
         let mut overview = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .gap_5()
-            .child(
-                div()
-                    .h(px(296.))
-                    .min_h(px(296.))
-                    .max_h(px(296.))
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .child(self.art(i, Some(&p.entry.id))),
-            )
+            .child(div().rounded_xl().overflow_hidden().child(self.pack_banner(
+                i,
+                &p.entry.id,
+                p.name(),
+                format!(
+                    "By {} · TheBoysStore",
+                    p.entry.author.as_deref().unwrap_or("TheBoys")
+                ),
+                288.,
+                true,
+            )))
             .child(
                 div()
                     .text_size(px(20.))
@@ -1592,7 +1851,7 @@ impl Desktop {
                 div()
                     .pt_5()
                     .border_t_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(theme::DIVIDER))
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -1611,53 +1870,43 @@ impl Desktop {
             );
         }
         if known {
-            let mods = snapshot["mods"].as_array().cloned().unwrap_or_default();
+            let mods = snapshot["mods"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             let mut names = div().flex().flex_wrap().gap_2();
             for name in mods.iter().take(18).filter_map(|m| m.as_str()) {
                 names = names.child(pill(name.replace('-', " ")));
             }
-            overview=overview.child(div().pt_5().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_4()
+            overview=overview.child(div().pt_5().border_t_1().border_color(rgb(theme::DIVIDER)).flex().flex_col().gap_4()
                 .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(format!("Inside the pack · {} mods",mods.len())))
                 .child(muted("A preview from the pack index. Your installed mod list is editable in the library."))
                 .child(names)
                 .child(div().text_xs().text_color(rgb(MUTED)).child("Pack index snapshot · 6 Dec 2026. Latest files are checked at install.")));
         }
-        let accent = self.pack_accent(&p.entry.id);
         let mut aside = panel()
-            .border_color(rgb(accent))
-            .w(px(300.))
+            .w(px(292.))
             .flex_shrink_0()
-            .p_6()
+            .p_5()
             .flex()
             .flex_col()
-            .gap_5()
-            .child(if let Some(index) = installed {
-                self.button(
-                    "store-installed",
-                    "Open in library",
-                    Act::OpenProfile(index),
-                    true,
-                    !self.busy,
-                    cx,
-                )
-                .bg(rgb(accent))
-                .border_color(rgb(accent))
-                .into_any_element()
-            } else {
-                self.button(
-                    "store-install",
-                    "Install pack",
-                    Act::StoreInstall,
-                    true,
-                    !self.busy,
-                    cx,
-                )
-                .bg(rgb(accent))
-                .border_color(rgb(accent))
-                .into_any_element()
-            })
-            .child(muted("Java and the mod loader are set up for you."))
-            .child(div().h(px(1.)).bg(rgb(EDGE)));
+            .gap_4()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Pack details"),
+            )
+            .child(
+                div().flex().gap_2().flex_wrap().children(
+                    p.entry
+                        .tags
+                        .iter()
+                        .filter(|t| t.as_str() != "featured")
+                        .take(3)
+                        .map(|t| pill(t.clone())),
+                ),
+            );
         if known {
             aside = aside
                 .child(
@@ -1665,7 +1914,7 @@ impl Desktop {
                         "Minecraft",
                         snapshot["minecraft"]
                             .as_str()
-                            .unwrap_or("From pack.toml")
+                            .unwrap_or("Automatic")
                             .to_owned(),
                     ),
                 )
@@ -1674,7 +1923,7 @@ impl Desktop {
                         "Mod loader",
                         snapshot["loader"]
                             .as_str()
-                            .unwrap_or("From pack.toml")
+                            .unwrap_or("Automatic")
                             .to_owned(),
                     ),
                 )
@@ -1684,29 +1933,31 @@ impl Desktop {
                 ));
         } else {
             aside = aside.child(muted(
-                "Minecraft and loader versions are read from pack.toml during install.",
+                "The launcher sets up Minecraft, Java and the mod loader for this pack.",
             ));
         }
-        aside =
-            aside
-                .child(div().h(px(1.)).bg(rgb(EDGE)))
-                .child(self.metric(
-                    "Memory recommendation",
-                    format!("{} GB", ram::gb(p.entry.recommended_ram.unwrap_or(4096))),
-                ))
-                .child(muted(format!(
-                    "{} GB minimum · Auto uses {} GB on this PC",
-                    ram::gb(p.entry.min_ram.unwrap_or(2048)),
-                    ram::gb(memory.heap)
-                )))
-                .children(
-                    memory
-                        .warning
-                        .map(|w| div().text_sm().text_color(rgb(RED)).child(w)),
-                )
-                .child(div().text_xs().text_color(rgb(MUTED)).child(
-                    "Leaves memory for your other apps. Adjust this any time in Edit pack.",
-                ));
+        aside = aside
+            .child(div().h(px(1.)).bg(rgb(theme::DIVIDER)))
+            .child(self.metric(
+                "Memory recommendation",
+                format!("{} GB", ram::gb(p.entry.recommended_ram.unwrap_or(4096))),
+            ))
+            .child(muted(format!(
+                "{} GB minimum · Auto uses {} GB on this PC",
+                ram::gb(p.entry.min_ram.unwrap_or(2048)),
+                ram::gb(memory.heap)
+            )))
+            .children(
+                memory
+                    .warning
+                    .map(|w| div().text_sm().text_color(rgb(RED)).child(w)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Automatic memory leaves room for your other apps."),
+            );
         if !p.versions.is_empty() {
             aside = aside.child(self.button(
                 "version-current",
@@ -1729,36 +1980,10 @@ impl Desktop {
         }
         div()
             .flex()
-            .flex_col()
-            .child(
-                div()
-                    .mb_6()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(div().flex_1().child(title(p.name())).child(muted(format!(
-                        "By {} · TheBoysStore",
-                        p.entry.author.as_deref().unwrap_or("TheBoys")
-                    ))))
-                    .child(
-                        div().flex().gap_2().children(
-                            p.entry
-                                .tags
-                                .iter()
-                                .filter(|t| t.as_str() != "featured")
-                                .take(3)
-                                .map(|t| pill(t.clone())),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_6()
-                    .child(overview)
-                    .child(aside),
-            )
+            .items_start()
+            .gap_6()
+            .child(overview)
+            .child(aside)
     }
     fn click_button(
         &self,
@@ -1813,42 +2038,48 @@ impl Desktop {
         .border_color(rgb(accent))
         .into_any_element()
     }
-    fn pack_header(
-        &self,
-        p: &store::Pack,
-        index: usize,
-        gutter: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        div()
+    fn pack_header(&self, p: &store::Pack, gutter: f32, cx: &mut Context<Self>) -> Div {
+        let installed = self.profiles.iter().position(|q| q.id == p.entry.id);
+        let accent = self.pack_accent(&p.entry.id);
+        let mut header = div()
             .flex_shrink_0()
             .px(px(gutter))
             .py_3()
-            .bg(rgb(0x1b1b1b))
+            .bg(rgb(PANEL))
             .border_b_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(theme::DIVIDER))
             .flex()
             .items_center()
-            .gap_4()
-            .child(
-                self.button("pack-back", "Discover", Act::Back, false, true, cx)
-                    .h(px(40.))
-                    .text_xs(),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(p.name()),
-            )
-            .child(
-                div()
-                    .w(px(180.))
-                    .child(self.store_cta(index, "store-cta-top", cx)),
-            )
+            .gap_3()
+            .child(self.button("pack-back", "Back to Discover", Act::Back, false, true, cx))
+            .child(div().flex_1());
+        if let Some(index) = installed {
+            header = header
+                .child(self.button(
+                    "store-installed",
+                    "Open in library",
+                    Act::OpenProfile(index),
+                    false,
+                    !self.busy,
+                    cx,
+                ))
+                .child(self.play_button("store-cta-top", index, cx));
+        } else {
+            // StoreInstall honors the version selected on this page. The quick
+            // install action on a Discover card always uses the latest release.
+            header = header.child(
+                self.button(
+                    "store-install",
+                    "Install pack",
+                    Act::StoreInstall,
+                    true,
+                    !self.busy,
+                    cx,
+                )
+                .when(!self.busy, |d| d.bg(rgb(accent)).border_color(rgb(accent))),
+            );
+        }
+        header
     }
     fn external_store_v2(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div().flex_shrink_0().flex().flex_col().gap_4();
@@ -1938,7 +2169,7 @@ impl Desktop {
                 .child(div().flex().items_center().gap_6()
                     .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Reduce motion")).child(muted("Turns off every particle effect and seasonal background.")))
                     .child(self.button("motion-toggle",if self.preferences.reduce_motion{"On"}else{"Off"},Act::ToggleMotion,self.preferences.reduce_motion,true,cx).w(px(110.))))
-                .child(div().pt_4().border_t_1().border_color(rgb(EDGE)).flex().items_center().gap_6()
+                .child(div().pt_4().border_t_1().border_color(rgb(theme::DIVIDER)).flex().items_center().gap_6()
                     .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Seasonal background")).child(muted("Little touches for every season and holiday.")))
                     .child(self.button("season-toggle",if self.preferences.season==theme::Season::Auto{"On"}else{"Off"},Act::ToggleSeason,self.preferences.season==theme::Season::Auto,!self.preferences.reduce_motion,cx).w(px(110.))))
                 )
@@ -1946,7 +2177,7 @@ impl Desktop {
                 .child(panel().flex_1().min_w(px(SETTINGS_CARD_MIN)).p_7().flex().flex_col().gap_6()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Game"))
                     .child(muted("Memory and Java are chosen automatically for every pack. To change them for one pack, open Edit pack."))
-                    .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
+                    .child(div().pt_3().border_t_1().border_color(rgb(theme::DIVIDER)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Game files"))
                         .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(data))
                         .child(self.button("settings-data","Open folder",Act::OpenData,false,true,cx))
@@ -1956,7 +2187,7 @@ impl Desktop {
                     .child(muted("TheBoysStore is always first. Add other stores only if you want them."))
                     .child(div().flex().items_center().justify_between().child(div().child("Modrinth")).child(self.button("toggle-modrinth",if self.preferences.modrinth{"On"}else{"Off"},Act::ToggleSource(true),self.preferences.modrinth,!self.busy,cx)))
                     .child(div().flex().items_center().justify_between().child(div().child("CurseForge")).child(self.button("toggle-cf",if self.preferences.curseforge{"On"}else{"Off"},Act::ToggleSource(false),self.preferences.curseforge,!self.busy,cx)))
-                    .child(div().pt_3().border_t_1().border_color(rgb(EDGE)).flex().flex_col().gap_2()
+                    .child(div().pt_3().border_t_1().border_color(rgb(theme::DIVIDER)).flex().flex_col().gap_2()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Launcher updates"))
 
                         .child(div().text_xs().text_color(rgb(MUTED)).child(
@@ -1984,7 +2215,7 @@ impl Desktop {
                                 .child(muted("Updates download in the background and install next time you open the launcher."))
                         })
                         .when(self.confirm_stable, |d| d.child(
-                            div().p_4().bg(rgb(SELECT)).border_1().border_color(rgb(EDGE)).rounded_lg().flex().flex_col().gap_3()
+                            div().p_4().bg(rgb(SELECT)).border_1().border_color(rgb(theme::DIVIDER)).rounded_lg().flex().flex_col().gap_3()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Switch to stable?"))
                                 .child(muted("This can install an older version of the launcher."))
                                 .child(div().flex().gap_3()
@@ -2064,7 +2295,7 @@ impl Desktop {
             nav = nav.child(
                 self.button(
                     SharedString::from(format!("nav-{i}")),
-                    p.label(),
+                    "",
                     Act::Page(*p),
                     false,
                     true,
@@ -2072,11 +2303,19 @@ impl Desktop {
                 )
                 .w_full()
                 .justify_start()
-                .h(px(46.))
-                .rounded_md()
-                .border_0()
-                .bg(rgb(if self.page == *p { SELECT } else { 0x191919 }))
-                .text_color(rgb(if self.page == *p { LIME } else { MUTED }))
+                .h(px(44.))
+                .px_3()
+                .rounded_lg()
+                .border_color(rgb(if self.page == *p {
+                    theme::DIVIDER
+                } else {
+                    PANEL
+                }))
+                .focus(|s| s.border_color(rgb(LIME)))
+                .bg(rgb(if self.page == *p { SELECT } else { PANEL }))
+                .text_color(rgb(if self.page == *p { TEXT } else { MUTED }))
+                .child(nav_icon(*p, if self.page == *p { TEXT } else { MUTED }))
+                .child(div().ml_3().child(p.label()))
                 .child(div().flex_1())
                 .when(*p == Page::Library, |d| {
                     d.child(div().text_xs().child(self.profiles.len().to_string()))
@@ -2087,12 +2326,13 @@ impl Desktop {
             .w(px(SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(0x191919))
+            .bg(rgb(PANEL))
             .border_r_1()
-            .border_color(rgb(EDGE))
+            .border_color(rgb(theme::DIVIDER))
             .flex()
             .flex_col()
             .child(div().px_3().pt_4().child(nav))
+            .child(div().flex_1())
             .when_some(
                 self.update_state
                     .download_percent
@@ -2134,8 +2374,7 @@ impl Desktop {
                     ),
                 )
             })
-            .child(div().flex_1())
-            .child(self.account_footer(cx));
+            .child(div().mt_4().child(self.account_footer(cx)));
         let status = if self.preview {
             "Design preview · Sample library. Nothing will be installed.".to_owned()
         } else {
@@ -2160,7 +2399,7 @@ impl Desktop {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x171717))
+            .bg(rgb(BG))
             .relative()
             .when(
                 theme::seasonal_snow(
@@ -2180,9 +2419,9 @@ impl Desktop {
             )
             .children(
                 (self.page == Page::Discover)
-                    .then(|| self.detail.and_then(|i| self.packs.get(i).map(|p| (i, p))))
+                    .then(|| self.detail.and_then(|i| self.packs.get(i)))
                     .flatten()
-                    .map(|(i, p)| self.pack_header(p, i, layout.gutter, cx)),
+                    .map(|p| self.pack_header(p, layout.gutter, cx)),
             )
             .child(
                 div()
@@ -2203,8 +2442,8 @@ impl Desktop {
                                     .w_full()
                                     .min_w_0()
                                     .max_w(px(layout.max_width))
-                                    .pt_8()
-                                    .pb_12()
+                                    .pt_6()
+                                    .pb_8()
                                     .when(importing, |d| d.h_full().min_h_0().flex().flex_col())
                                     .when(!importing, |d| d.flex_shrink_0())
                                     .child(content.w_full().min_w_0()),
@@ -2215,11 +2454,12 @@ impl Desktop {
             .child(
                 div()
                     .id("status-bar")
+                    .bg(rgb(PANEL))
                     .h(px(36.))
                     .flex_shrink_0()
                     .px(px(layout.gutter))
                     .border_t_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(theme::DIVIDER))
                     .flex()
                     .items_center()
                     .gap_3()

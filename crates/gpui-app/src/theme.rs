@@ -1,11 +1,15 @@
 //! Stone chrome, accessible art-derived pack accents, and opt-in motion policy.
 use serde::{Deserialize, Serialize};
 
-pub const BG: u32 = 0x171717;
-pub const PANEL: u32 = 0x232323;
+pub const BG: u32 = 0x101010;
+pub const PANEL: u32 = 0x171717;
+pub const RAISED: u32 = 0x1c1c1c;
+pub const DIVIDER: u32 = 0x303030;
+pub const SELECTED: u32 = 0x2b2b2b;
+// Preserve higher contrast for input outlines, focus and other controls.
 pub const EDGE: u32 = 0x78716c;
 pub const TEXT: u32 = 0xf5f5f4;
-pub const MUTED: u32 = 0xb8b2ad;
+pub const MUTED: u32 = 0xb8b6b4;
 pub const ACCENT: u32 = 0xe7e5e4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -111,14 +115,16 @@ mod tests {
     use super::*;
     #[test]
     fn stone_is_aa_and_pack_buttons_are_aaa() {
-        for surface in [BG, PANEL, 0x292929, 0x333333] {
+        for surface in [BG, PANEL, RAISED, SELECTED, 0x292929, 0x333333] {
             for text in [TEXT, MUTED] {
                 assert!(contrast(text, surface) >= 4.5, "{text:x} on {surface:x}");
             }
         }
         assert!(contrast(EDGE, PANEL) >= 3.);
         for c in [0, 0xff0000, 0x00ff00, 0x0000ff, 0x192843, 0xffffff] {
-            assert!(contrast(accessible_accent(c), BG) >= 7.);
+            let accent = accessible_accent(c);
+            assert!(contrast(accent, BG) >= 7.);
+            assert!(contrast(accent, DIVIDER) >= 3., "progress fill on track");
         }
     }
     #[test]

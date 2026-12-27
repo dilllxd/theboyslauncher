@@ -1,5 +1,5 @@
 //! Foreground by default, with a background escape hatch and profile-owned cancellation.
-use crate::theme::{BG, EDGE, MUTED, PANEL};
+use crate::theme::{BG, DIVIDER, MUTED, PANEL, RAISED, TEXT};
 use crate::{model::Page, Act, Desktop};
 use gpui::{prelude::*, *};
 use shared::ProfileSummary;
@@ -36,165 +36,188 @@ impl Desktop {
                 true,
             ));
             let ready = !active && text == "Ready to play";
-            let name = self
-                .profiles
-                .iter()
-                .find(|p| &p.id == id)
-                .map(|p| p.name.clone())
+            let index = completed_target(&self.profiles, id);
+            let name = index
+                .map(|i| self.profiles[i].name.clone())
                 .unwrap_or_else(|| "Your pack".into());
             let accent = self.pack_accent(id);
-            let cancel_id = id.clone();
-            let retry_id = id.clone();
-            let mut buttons = div().flex().gap_3().child(
-                div()
-                    .id("install-background")
-                    .px_4()
-                    .py_3()
-                    .rounded_lg()
-                    .bg(rgb(accent))
-                    .text_color(rgb(BG))
-                    .font_weight(FontWeight::BOLD)
-                    .cursor_pointer()
-                    .child(if active {
-                        "Keep using launcher"
-                    } else {
-                        "Back to library"
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.install_foreground = None;
-                        cx.notify();
-                    })),
-            );
-            if ready && self.account.is_some() && !self.busy {
+            let play = ready && self.account.is_some() && !self.busy && index.is_some();
+            let mut buttons = div().flex().gap_3().justify_end().child(action(
+                "install-background",
+                if active {
+                    "Keep using launcher"
+                } else {
+                    "Back to library"
+                },
+                (active || (ready && !play)).then_some(accent),
+                cx,
+                |app, _, cx| {
+                    app.install_foreground = None;
+                    cx.notify();
+                },
+            ));
+            if play {
                 let play_id = id.clone();
-                buttons = buttons.child(
-                    div()
-                        .id("install-play")
-                        .px_4()
-                        .py_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(EDGE))
-                        .cursor_pointer()
-                        .child("Play")
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            if let Some(i) = completed_target(&app.profiles, &play_id) {
-                                app.install_foreground = None;
-                                if app.editor_dirty(cx) {
-                                    app.flush_editor(cx);
-                                    return;
-                                }
-                                app.editing = None;
-                                app.selected = i;
-                                app.act(Act::Play, window, cx);
+                buttons = buttons.child(action(
+                    "install-play",
+                    "Play",
+                    Some(accent),
+                    cx,
+                    move |app, window, cx| {
+                        if let Some(i) = completed_target(&app.profiles, &play_id) {
+                            app.install_foreground = None;
+                            if app.editor_dirty(cx) {
+                                app.flush_editor(cx);
+                                return;
                             }
-                        })),
-                );
-            }
-            if active {
-                buttons = buttons.child(
-                    div()
-                        .id("install-cancel")
-                        .px_4()
-                        .py_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(EDGE))
-                        .cursor_pointer()
-                        .child("Cancel installation")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let service = app.service.clone();
-                            let id = cancel_id.clone();
-                            app.runtime.spawn(async move {
-                                service.cancel_preparation(&id);
-                            });
-                            cx.notify();
-                        })),
-                );
+                            app.editing = None;
+                            app.selected = i;
+                            app.act(Act::Play, window, cx);
+                        }
+                    },
+                ));
+            } else if active {
+                let cancel_id = id.clone();
+                buttons = buttons.child(action(
+                    "install-cancel",
+                    "Cancel installation",
+                    None,
+                    cx,
+                    move |app, _, cx| {
+                        let service = app.service.clone();
+                        let id = cancel_id.clone();
+                        app.runtime.spawn(async move {
+                            service.cancel_preparation(&id);
+                        });
+                        cx.notify();
+                    },
+                ));
             } else if !ready {
-                buttons = buttons.child(
-                    div()
-                        .id("install-retry")
-                        .px_4()
-                        .py_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(EDGE))
-                        .cursor_pointer()
-                        .child("Retry installation")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned()
-                            {
-                                app.begin_install(&p, cx);
-                            }
-                        })),
-                );
+                let retry_id = id.clone();
+                buttons = buttons.child(action(
+                    "install-retry",
+                    "Retry installation",
+                    Some(accent),
+                    cx,
+                    move |app, _, cx| {
+                        if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned() {
+                            app.begin_install(&p, cx);
+                        }
+                    },
+                ));
             }
-            let title = if active {
-                format!("Preparing {name}")
+            let subtitle = if active {
+                "Installing pack"
             } else if ready {
-                format!("{name} is ready")
+                "Ready to play"
             } else {
-                format!("{name} isn’t ready yet")
+                "Installation incomplete"
             };
             let hint = if active {
-                "You can keep using the launcher. Play will be available when setup finishes."
+                "You can browse your library while we finish setting up this pack."
             } else if ready {
                 install_ready_hint(self.account.is_some())
             } else {
                 "Retry to finish setting up this pack."
             };
-            let card = div()
-                .w(px(560.))
-                .p_7()
-                .rounded_xl()
-                .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgb(EDGE))
-                .flex()
-                .flex_col()
-                .gap_5()
-                .child(
+            let mut content = div().p_6().flex().flex_col().gap_4();
+            if !ready {
+                content = content.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap_4()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
+                                .text_color(rgb(if active { TEXT } else { crate::RED }))
+                                .child(text),
                         )
-                        .when_some(percent.filter(|_| active), |row, value| {
-                            row.child(
+                        .when_some(percent.filter(|_| active), |d, value| {
+                            d.child(
                                 div()
-                                    .text_size(px(22.))
+                                    .text_lg()
                                     .font_weight(FontWeight::BOLD)
-                                    .child(format!("{value}%")),
+                                    .text_color(rgb(accent))
+                                    .child(format!("{}%", value.min(100))),
                             )
                         }),
-                )
-                .when_some(percent.filter(|_| active), |card, value| {
-                    card.child(crate::views::progress_bar(value, accent))
-                })
-                .when(!ready, |card| card.child(div().child(text)))
-                .when(!hint.is_empty(), |card| {
-                    card.child(div().text_sm().text_color(rgb(MUTED)).child(hint))
-                })
-                .child(buttons);
+                );
+            }
+            if let Some(value) = percent.filter(|_| active) {
+                content = content.child(crate::views::progress_bar(value, accent).h(px(8.)));
+            }
+            if !hint.is_empty() {
+                content = content.child(div().text_sm().text_color(rgb(MUTED)).child(hint));
+            }
+            let card = div()
+                .w(px(540.))
+                .rounded_xl()
+                .overflow_hidden()
+                .shadow_lg()
+                .bg(rgb(PANEL))
+                .border_1()
+                .border_color(rgb(DIVIDER))
+                .child(self.pack_banner(index.unwrap_or(0), id, name, subtitle.into(), 164., false))
+                .child(content.child(buttons));
             layer = layer
                 .bg(rgba(0x000000bb))
                 .occlude()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(card);
+                .child(crate::views::reveal(
+                    card,
+                    format!("install-card-{id}").into(),
+                    self.preferences.reduce_motion,
+                ));
         }
         layer
     }
+}
+
+fn action(
+    id: &'static str,
+    label: &'static str,
+    accent: Option<u32>,
+    cx: &Context<Desktop>,
+    run: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + Clone + 'static,
+) -> Stateful<Div> {
+    let keyboard = run.clone();
+    div()
+        .id(id)
+        .tab_index(0)
+        .focus(|s| s.border_color(rgb(TEXT)))
+        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                keyboard(app, window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_click(cx.listener(move |app, _, window, cx| run(app, window, cx)))
+        .px_4()
+        .h(px(44.))
+        .min_w(px(108.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(accent.unwrap_or(DIVIDER)))
+        .bg(rgb(accent.unwrap_or(RAISED)))
+        .text_color(rgb(if accent.is_some() { BG } else { TEXT }))
+        .hover(move |d| {
+            d.bg(rgb(
+                accent.map_or(crate::SELECT, |c| crate::theme::mix(c, TEXT, 0.18))
+            ))
+        })
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .when(id == "install-play", |d| {
+            d.gap_2().child(crate::views::play_mark())
+        })
+        .child(label)
 }
 
 fn completed_target(profiles: &[ProfileSummary], id: &str) -> Option<usize> {
