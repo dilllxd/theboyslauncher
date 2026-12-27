@@ -24,6 +24,8 @@ Local packaging never publishes unless --publish is explicitly added. Publicatio
 
 The manual workflow .github/workflows/launcher-velopack.yml builds Windows x64, macOS arm64 and Linux x64 with native matrix runners, then serially publishes every platform feed into launcher-stable or launcher-dev on dilllxd/theboyslauncher. The dev release is marked prerelease. Platform feed names keep their JSON manifests distinct inside a shared channel release. Channel tags are intentionally reused and asset uploads merged; GitHub artifact history is not a version archive. Workflow concurrency serializes each channel, avoiding overlapping publications. Additional CPU architectures need additional native matrix entries. GitHub Actions availability and limits depend on the repository's account.
 
+On the native branch, the older `v4-release-channels.yml` entry point forwards its inputs to this same workflow. Keep installer jobs in `launcher-velopack.yml`. Pull requests that change the installer scripts or workflows run offline packaging and manifest tests.
+
 ### Rehearse an update without publishing
 
 In **Launcher installers and updates**, choose the candidate branch, the new version and the channel. Select **verify_only** for tests. To also build installers, enter the latest published version on that channel in **rehearsal_base**. For example, use this command for a dev.9 to dev.10 rehearsal.
