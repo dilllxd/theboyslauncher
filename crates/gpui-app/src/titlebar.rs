@@ -133,7 +133,7 @@ impl Desktop {
                     .text_sm()
                     .text_color(rgb(MUTED))
                     .child(self.page.label());
-                let detail = if self.editing {
+                let detail = if self.editing.is_some() {
                     Some("Pack settings".to_owned())
                 } else {
                     self.detail

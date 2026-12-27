@@ -594,7 +594,7 @@ impl Desktop {
     }
 
     fn library_v2(&self, cx: &mut Context<Self>) -> Div {
-        if self.editing {
+        if self.editing.is_some() {
             return self.editor_v2(cx);
         }
         if self.import.is_some() {
@@ -607,7 +607,7 @@ impl Desktop {
             .profiles
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.name.to_lowercase().contains(&query))
+            .filter(|(_, p)| query.is_empty() || p.name.to_lowercase().contains(&query))
         {
             matched += 1;
             list = list.child(
@@ -765,39 +765,49 @@ impl Desktop {
                     )),
             );
         };
-        let choice = ram::pick(
-            self.machine,
-            if self.preview {
-                ram::Policy {
-                    min_mb: Some(4096),
-                    recommended_mb: Some(6144),
-                    manual_mb: None,
-                }
-            } else {
-                self.pack_details
-                    .get(&p.id)
-                    .map(|d| d.memory)
-                    .unwrap_or_default()
-            },
-        );
+        let policy = if self.preview {
+            ram::Policy {
+                min_mb: Some(4096),
+                recommended_mb: Some(6144),
+                manual_mb: None,
+            }
+        } else {
+            self.pack_details
+                .get(&p.id)
+                .map(|d| d.memory)
+                .unwrap_or_default()
+        };
+        let choice = ram::pick(self.machine, policy);
+        let mode = if policy.manual_mb.is_some() {
+            "Manual"
+        } else {
+            "Auto"
+        };
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
         let pending = self.pending_installs.contains_key(&p.id);
-        let unfinished = self
-            .preparations
-            .get(&p.id)
-            .is_some_and(|(text, _, _)| text != "Ready to play");
+        let installation = self.preparations.get(&p.id);
+        let installing = installation.is_some_and(|(_, _, active)| *active);
+        let unfinished =
+            installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
+        let state = if installing {
+            "Installing"
+        } else if unfinished {
+            "Incomplete"
+        } else {
+            "Installed"
+        };
         let mut detail=unclipped_panel().flex_1().min_w_0().flex().flex_col()
             .child(div().h(px(240.)).min_h(px(240.)).max_h(px(240.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
             .child(div().p_6().flex().flex_col().gap_5()
                 .child(div().flex().items_center().gap_3()
                     .child(div().flex_1().min_w_0().child(title(p.name.clone())))
                     .child(div().text_sm().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref())))
-                    .child(pill(if unfinished { "Installing" } else { "Installed" })))
+                    .child(pill(state)))
                 .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Adjust its memory and mods in Pack settings.".into())))
                 .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
                     .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
                     .child(self.metric("Mod loader",model::loader(&p.loader)).flex_1())
-                    .child(self.metric("Memory",format!("{} GB · Auto",ram::gb(choice.heap))).flex_1()))
+                    .child(self.metric("Memory",format!("{} GB · {mode}",ram::gb(choice.heap))).flex_1()))
                 .child(div().flex().items_start().gap_3().relative()
                     .child(self.play_button("library-play",self.selected,cx))
                     .child(self.button("library-edit","Edit pack",Act::EditProfile,false,!self.busy && !unfinished,cx))
@@ -844,7 +854,7 @@ impl Desktop {
                         "Check for updates",
                         Act::UpdatePack,
                         false,
-                        !self.busy,
+                        !self.busy && !unfinished,
                         cx,
                     ))
                 }),
@@ -973,7 +983,7 @@ impl Desktop {
         let choice = self.memory_choice();
         let save_label = if self.editor_save_error.is_some() {
             "Changes need attention"
-        } else if self.editor_dirty(cx) || self.editor_saving.is_some() {
+        } else if self.editor_dirty(cx) {
             "Saving changes…"
         } else if self.preview {
             "Preview · saved for this session"
@@ -1017,7 +1027,7 @@ impl Desktop {
                 .child(div().text_size(px(24.)).font_weight(FontWeight::MEDIUM).child(format!("{} GB",ram::gb(choice.heap))))
                 .child(muted(choice.explanation))
                 .child(self.slider(cx))
-                .child(muted("Auto leaves room for Windows and your other apps. Moving the slider switches to manual.")));
+                .child(muted("Auto leaves room for your computer and other apps. Moving the slider switches to manual.")));
         if let Some(warning) = choice.warning {
             basics = basics.child(div().text_color(rgb(RED)).child(warning));
         }
@@ -1067,9 +1077,12 @@ impl Desktop {
                     .child(self.button("danger-repair","Repair game files",Act::Prepare,false,!self.busy,cx))
                     .child(self.button("danger-delete","Delete pack…",Act::Delete,false,!self.busy,cx).text_color(rgb(RED))));
         }
+        let files = match &self.mods {
+            Load::Ready(files) => files.as_slice(),
+            _ => &[],
+        };
         let mut mods = div().flex().flex_col();
-        for (i, m) in self
-            .mod_files
+        for (i, m) in files
             .iter()
             .enumerate()
             .filter(|(_, m)| m.optional || self.show_required)
@@ -1167,7 +1180,7 @@ impl Desktop {
                     }),
             );
         }
-        let optional_count = self.mod_files.iter().filter(|m| m.optional).count();
+        let optional_count = files.iter().filter(|m| m.optional).count();
         let mut mod_panel = panel()
             .w(px(360.))
             .flex_shrink_0()
@@ -1195,36 +1208,47 @@ impl Desktop {
             )
             .child(muted("Changes apply when the game is closed."))
             .child(div().id("optional-mod-list").child(mods));
-        if self.mods_loading {
-            mod_panel = mod_panel.child(muted("Reading mods…"));
-        }
-        if optional_count == 0 && !self.show_required && !self.mods_loading {
-            mod_panel = mod_panel.child(muted("This pack has no optional mods yet."));
-        }
+        mod_panel = match &self.mods {
+            Load::Loading => mod_panel.child(muted("Reading mods…")),
+            Load::Failed(error) => mod_panel.child(muted(error.clone())).child(self.button(
+                "retry-mods",
+                "Try again",
+                Act::RetryMods,
+                false,
+                !self.busy,
+                cx,
+            )),
+            Load::Ready(_) => mod_panel
+                .when(optional_count == 0 && !self.show_required, |panel| {
+                    panel.child(muted("This pack has no optional mods yet."))
+                })
+                .when(files.len() > optional_count, |panel| {
+                    panel.child(
+                        self.button(
+                            "mods-required",
+                            if self.show_required {
+                                "Hide required mods".into()
+                            } else {
+                                format!("View all {} mods", files.len())
+                            },
+                            Act::ShowRequired,
+                            false,
+                            true,
+                            cx,
+                        )
+                        .w_full()
+                        .h(px(36.)),
+                    )
+                }),
+        };
         mod_panel = mod_panel
-            .child(
-                self.button(
-                    "mods-required",
-                    if self.show_required {
-                        "Hide required mods".into()
-                    } else {
-                        format!("View all {} mods", self.mod_files.len())
-                    },
-                    Act::ShowRequired,
-                    false,
-                    true,
-                    cx,
-                )
-                .w_full()
-                .h(px(36.)),
-            )
             .child(
                 self.button(
                     "mods-add",
                     "Add your own mod",
                     Act::PickMod,
                     false,
-                    !self.busy,
+                    !self.busy && matches!(self.mods, Load::Ready(_)),
                     cx,
                 )
                 .w_full(),
@@ -1336,14 +1360,13 @@ impl Desktop {
                 ))),
         );
         if filtered.is_empty() {
-            return page.child(
-                panel()
-                    .p_8()
-                    .child(muted("No packs match. Try a different name or category.")),
-            );
-        }
-        let single = self.packs.len() == 1;
-        if single {
+            let message = if self.packs.is_empty() {
+                "No packs are available right now."
+            } else {
+                "No packs match. Try a different name or category."
+            };
+            page = page.child(panel().p_8().child(muted(message)));
+        } else if self.packs.len() == 1 {
             let (i, p) = filtered[0];
             page = page.child(
                 panel()
@@ -1473,7 +1496,7 @@ impl Desktop {
                         "Refresh store",
                         Act::Refresh,
                         false,
-                        !self.busy,
+                        !self.catalog_loading && !self.preview,
                         cx,
                     )
                     .h(px(34.))
@@ -1942,12 +1965,14 @@ impl Desktop {
                     }
                     if !app.preview {
                         app.dispatch(Command::Refresh, cx);
+                        app.refresh_catalog(true);
                     }
                 });
             });
         }
         let layout = PageLayout::for_width(f32::from(window.viewport_size().width));
-        let importing = self.page == Page::Library && !self.editing && self.import.is_some();
+        let importing =
+            self.page == Page::Library && self.editing.is_none() && self.import.is_some();
         let content = match self.page {
             Page::Home => self.home_v2(cx),
             Page::Library => self.library_v2(cx),
@@ -2210,16 +2235,9 @@ impl Desktop {
                         app.act(Act::Back, w, cx);
                     }
                 } else if e.keystroke.key == "enter" {
-                    match app.modal {
-                        Some(Modal::Store) => app.act(Act::ConfirmStore, w, cx),
-                        Some(Modal::Delete) => app.act(Act::ConfirmDelete, w, cx),
-                        Some(Modal::Install) => app.act(Act::ConfirmInstall, w, cx),
-                        Some(Modal::New) => app.act(Act::Create, w, cx),
-                        Some(Modal::Quit) => app.act(Act::ConfirmQuit, w, cx),
-                        Some(Modal::StopGame) => app.act(Act::ConfirmStop, w, cx),
-                        Some(Modal::CloseForUpdate) => app.act(Act::StopForUpdate, w, cx),
-                        Some(Modal::Uninstall) => {}
-                        None => {}
+                    // Uninstall requires an explicit button press.
+                    if let Some(modal) = app.modal.filter(|m| *m != Modal::Uninstall) {
+                        app.act(modal.confirmation(), w, cx);
                     }
                 }
             }))

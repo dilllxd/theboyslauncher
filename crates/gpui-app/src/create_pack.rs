@@ -2,6 +2,7 @@
 //! Metadata comes from the public Mojang, Fabric, Quilt, Forge and NeoForge services.
 //! Results return over a private channel so shared service code is untouched.
 use crate::input::TextInput;
+use crate::model::Load;
 use crate::service::Message;
 use crate::theme::{BG, EDGE, MUTED, PANEL, TEXT};
 use crate::{ram, Desktop, LIME, RED, SELECT};
@@ -25,12 +26,6 @@ pub struct McVersion {
     pub id: String,
     pub release: bool,
 }
-#[derive(Clone, Debug, PartialEq)]
-pub enum Load<T> {
-    Loading,
-    Ready(T),
-    Failed(String),
-}
 #[derive(Clone, Debug)]
 pub enum Op {
     ToggleMc,
@@ -47,7 +42,7 @@ pub enum Op {
 pub enum Event {
     Versions(Result<(String, Vec<McVersion>), String>),
     Loader(u64, ModLoader, Load<Vec<String>>),
-    Created(Result<(ProfileSummary, Message), String>),
+    Created(Result<Box<(ProfileSummary, Message)>, String>),
 }
 pub struct Form {
     pub name: Entity<TextInput>,
@@ -174,7 +169,7 @@ pub fn neoforge_list(xml: &str, mc: &str) -> Vec<String> {
     stable_first(all)
 }
 pub fn meta_list(json: &serde_json::Value, flag_stable: bool) -> Vec<String> {
-    let items = json.as_array().cloned().unwrap_or_default();
+    let items = json.as_array().map(Vec::as_slice).unwrap_or_default();
     let versions: Vec<(String, Option<bool>)> = items
         .iter()
         .filter_map(|i| {
@@ -433,7 +428,8 @@ impl Desktop {
                 }
                 self.pack.loaders[slot(&loader)] = result;
             }
-            Event::Created(Ok((profile, snapshot))) => {
+            Event::Created(Ok(created)) => {
+                let (profile, snapshot) = *created;
                 self.pack.creating = false;
                 self.modal = None;
                 self.receive(snapshot, cx);
@@ -564,7 +560,7 @@ impl Desktop {
             let result = tokio::task::spawn_blocking(move || create_blocking(request, pin))
                 .await
                 .unwrap_or_else(|_| Err("Creating the pack ended unexpectedly. Try again.".into()));
-            let _ = tx.send(Event::Created(result)).await;
+            let _ = tx.send(Event::Created(result.map(Box::new))).await;
         });
         cx.notify();
     }

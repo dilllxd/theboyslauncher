@@ -106,8 +106,7 @@ pub fn views(cache_dir: &Path, list: &[StoredMinecraftAccountSummary]) -> Vec<Ac
             id: a.account_id.clone(),
             name: a.username.clone(),
             active: a.active,
-            head: std::fs::read(head_path(cache_dir, a.uuid))
-                .ok()
+            head: crate::cache::read(&head_path(cache_dir, a.uuid), HEAD_MAX_BYTES)
                 .and_then(|b| decode_head(&b)),
         })
         .collect()
@@ -170,25 +169,17 @@ pub async fn fetch_heads(
             let Ok(response) = client.get(&url).send().await else {
                 continue;
             };
-            if !response.status().is_success()
-                || response
-                    .content_length()
-                    .is_some_and(|n| n as usize > HEAD_MAX_BYTES)
-            {
-                continue;
-            }
-            let Ok(bytes) = response.bytes().await else {
+            let Ok(bytes) = crate::cache::body(response, HEAD_MAX_BYTES).await else {
                 continue;
             };
             let Some(pixels) = decode_head(&bytes) else {
                 continue;
             };
             let path = head_path(cache_dir, a.uuid);
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-                changed.push((a.account_id.clone(), pixels));
-                break;
-            }
+            // A read-only cache should not hide a valid head for this session.
+            let _ = crate::cache::write(&path, &bytes);
+            changed.push((a.account_id.clone(), pixels));
+            break;
         }
     }
     changed

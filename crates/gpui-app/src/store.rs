@@ -1,10 +1,9 @@
 //! Backwards-compatible first-party catalog and opt-in provider registry.
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use shared::ModpackCatalogEntry;
 use std::{
     collections::HashSet,
-    io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -170,13 +169,12 @@ pub fn save_preferences(p: &Preferences) -> Result<()> {
     atomic_json(&path("desktop.json")?, p)
 }
 
+pub fn stage_json(path: &Path, value: &impl Serialize) -> Result<tempfile::NamedTempFile> {
+    crate::cache::stage(path, &serde_json::to_vec_pretty(value)?)
+}
+
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let dir = path.parent().context("Missing settings folder")?;
-    let bytes = serde_json::to_vec_pretty(value)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(&bytes)?;
-    tmp.persist(path).map_err(|err| err.error)?;
-    Ok(())
+    crate::cache::write(path, &serde_json::to_vec_pretty(value)?)
 }
 #[derive(Deserialize, Serialize)]
 struct Cache {
@@ -186,15 +184,7 @@ struct Cache {
 // Cache files are local, but still bounded and revalidated before use. Reading an
 // older catalog must never bypass the URL/id checks applied to live responses.
 fn read_cache(cache: &Path, url: &str) -> Option<Vec<Pack>> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(cache)
-        .ok()?
-        .take(16 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return None;
-    }
+    let bytes = crate::cache::read(cache, 16 * 1024 * 1024)?;
     let cache: Cache = serde_json::from_slice(&bytes).ok()?;
     if cache.url != url || validate_packs(&cache.packs).is_err() {
         return None;
@@ -206,56 +196,55 @@ pub fn cached() -> Option<Vec<Pack>> {
     https_url(DEFAULT_CATALOG).ok()?;
     read_cache(&path("store-cache.json").ok()?, DEFAULT_CATALOG)
 }
-pub async fn fetch() -> Result<(Vec<Pack>, String)> {
+pub async fn fetch() -> Result<Vec<Pack>> {
     https_url(DEFAULT_CATALOG)?;
-    let cache = path("store-cache.json")?;
-    let remote = async {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(12))
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
-                    attempt.stop()
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()?;
-        let mut response = client
-            .get(DEFAULT_CATALOG)
-            .send()
-            .await?
-            .error_for_status()?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(
-                bytes.len() + chunk.len() <= 2 * 1024 * 1024,
-                "Catalog is too large"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
-        parse(&bytes)
-    }
-    .await;
-    match remote {
-        Ok(packs) => {
-            let snapshot = Cache {
-                url: DEFAULT_CATALOG.into(),
-                packs,
-            };
-            let _ = atomic_json(&cache, &snapshot);
-            Ok((snapshot.packs, "Up to date".into()))
-        }
-        Err(_) => {
-            if let Some(packs) = read_cache(&cache, DEFAULT_CATALOG) {
-                return Ok((packs, "Saved store. You are offline.".into()));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
+                attempt.stop()
+            } else {
+                attempt.follow()
             }
-            Ok((
-                parse(BUNDLED.as_bytes()).context("Bundled catalog")?,
-                "Offline. Connect to refresh.".into(),
-            ))
-        }
+        }))
+        .build()?;
+    let response = client
+        .get(DEFAULT_CATALOG)
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = crate::cache::body(response, 2 * 1024 * 1024).await?;
+    let snapshot = Cache {
+        url: DEFAULT_CATALOG.into(),
+        packs: parse(&bytes)?,
+    };
+    if let Ok(cache) = path("store-cache.json") {
+        let _ = atomic_json(&cache, &snapshot);
     }
+    Ok(snapshot.packs)
 }
+
+// A refresh can reorder the catalog or remove an explicitly selected version.
+// Never silently substitute a different pack or version at the same index.
+pub fn restored_selection(
+    old: &[Pack],
+    detail: Option<usize>,
+    version: usize,
+    next: &[Pack],
+) -> Option<(usize, usize)> {
+    let pack = old.get(detail?)?;
+    let index = next.iter().position(|p| p.entry.id == pack.entry.id)?;
+    if version == 0 {
+        return Some((index, 0));
+    }
+    let selected = pack.versions.get(version - 1)?;
+    next[index]
+        .versions
+        .iter()
+        .position(|v| v.id == selected.id && v.pack_url == selected.pack_url)
+        .map(|v| (index, v + 1))
+}
+
 pub fn filter<'a>(packs: &'a [Pack], query: &str, category: &str) -> Vec<(usize, &'a Pack)> {
     let q = query.trim().to_lowercase();
     packs
@@ -366,6 +355,26 @@ mod tests {
             packs[0].entry.tags.join(" ")
         );
         assert!(!filter(&packs, &original, "All packs").is_empty());
+    }
+    #[test]
+    fn refresh_follows_pack_and_version_by_identity_or_closes_detail() {
+        let mut old = parse(BUNDLED.as_bytes()).unwrap();
+        old[0].versions = ["a", "b"]
+            .map(|id| PackVersion {
+                id: id.into(),
+                pack_url: format!("https://example.invalid/{id}"),
+            })
+            .into();
+        let mut next = old.clone();
+        let mut other = next[0].clone();
+        other.entry.id = "other".into();
+        next.insert(0, other);
+        next[1].versions.reverse();
+        assert_eq!(restored_selection(&old, Some(0), 0, &next), Some((1, 0)));
+        assert_eq!(restored_selection(&old, Some(0), 1, &next), Some((1, 2)));
+        next[1].versions.pop();
+        assert_eq!(restored_selection(&old, Some(0), 1, &next), None);
+        assert_eq!(restored_selection(&old, Some(0), 0, &[]), None);
     }
     #[test]
     fn saved_catalog_is_url_scoped_and_revalidated() {

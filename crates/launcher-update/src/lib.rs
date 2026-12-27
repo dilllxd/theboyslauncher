@@ -70,7 +70,7 @@ impl Channel {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub version: String,
     pub download_percent: Option<u8>,

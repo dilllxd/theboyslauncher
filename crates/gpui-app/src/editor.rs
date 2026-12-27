@@ -1,9 +1,13 @@
 //! One debounced auto-save model. Invalid drafts never overwrite the last valid profile.
 use crate::*;
+fn target_matches(profiles: &[ProfileSummary], selected: usize, id: &str) -> bool {
+    profiles.get(selected).is_some_and(|p| p.id == id)
+}
+
 impl Desktop {
     pub(super) fn editor_fingerprint(&self, cx: &Context<Self>) -> String {
         serde_json::to_string(&(
-            self.profiles.get(self.selected).map(|p| &p.id),
+            self.editing.as_deref(),
             self.edit_fields
                 .each_ref()
                 .map(|f| f.read(cx).content.to_string()),
@@ -12,13 +16,17 @@ impl Desktop {
         .unwrap_or_default()
     }
     pub(super) fn editor_dirty(&self, cx: &Context<Self>) -> bool {
-        self.editing && self.editor_saved != self.editor_fingerprint(cx)
+        // A user can undo an edit before its write finishes. Stay in the
+        // editor until we can compare the draft with the newly saved value.
+        self.editing.is_some()
+            && (self.editor_saving.is_some() || self.editor_saved != self.editor_fingerprint(cx))
     }
     pub(super) fn queue_autosave(&mut self, cx: &mut Context<Self>) {
-        if !self.editor_dirty(cx) {
+        self.editor_save_error = None;
+        if !self.editor_dirty(cx) || self.editor_saving.is_some() {
+            self.editor_save_task = None;
             return;
         }
-        self.editor_save_error = None;
         self.editor_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(650))
@@ -27,7 +35,24 @@ impl Desktop {
         }));
         cx.notify();
     }
+    pub(super) fn check_editor_target(&mut self, cx: &mut Context<Self>) {
+        if self
+            .editing
+            .as_deref()
+            .is_some_and(|id| !target_matches(&self.profiles, self.selected, id))
+        {
+            self.editing = None;
+            self.editor_save_task = None;
+            self.editor_wants_done = false;
+            self.show_toast(
+                "This pack is no longer selected. Unsaved changes were discarded.".into(),
+                true,
+                cx,
+            );
+        }
+    }
     pub(super) fn flush_editor(&mut self, cx: &mut Context<Self>) {
+        self.check_editor_target(cx);
         if !self.editor_dirty(cx) || self.busy || self.editor_saving.is_some() {
             return;
         }
@@ -51,7 +76,7 @@ impl Desktop {
                     }
                     self.editor_saved = fingerprint;
                     if self.editor_wants_done {
-                        self.editing = false;
+                        self.editing = None;
                         self.editor_wants_done = false;
                     }
                 } else {
@@ -71,8 +96,22 @@ impl Desktop {
         if self.editor_dirty(cx) {
             self.flush_editor(cx);
         } else {
-            self.editing = false;
+            self.editing = None;
             self.editor_wants_done = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::target_matches;
+    #[test]
+    fn draft_cannot_follow_the_selection_when_a_profile_disappears() {
+        let mut packs = crate::model::sample_profiles();
+        let id = packs[1].id.clone();
+        assert!(target_matches(&packs, 1, &id));
+        packs.remove(1);
+        assert!(!target_matches(&packs, 1, &id));
+        assert!(!target_matches(&[], 0, &id));
     }
 }

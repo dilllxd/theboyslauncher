@@ -1,5 +1,12 @@
 use shared::*;
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Home,
@@ -153,9 +160,64 @@ pub fn sample_hits() -> Vec<DiscoverModpackSearchResult> {
     .collect()
 }
 
+// An install can replace a placeholder before the selected pack in the list.
+pub fn register_profile(
+    profiles: &mut Vec<ProfileSummary>,
+    selected: usize,
+    old: &str,
+    profile: ProfileSummary,
+) -> usize {
+    let selected_id = profiles.get(selected).map(|p| {
+        if p.id == old {
+            profile.id.clone()
+        } else {
+            p.id.clone()
+        }
+    });
+    if old != profile.id {
+        profiles.retain(|p| p.id != old);
+    }
+    if let Some(p) = profiles.iter_mut().find(|p| p.id == profile.id) {
+        *p = profile;
+    } else {
+        profiles.push(profile);
+    }
+    selected_id
+        .and_then(|id| profiles.iter().position(|p| p.id == id))
+        .unwrap_or(selected.min(profiles.len() - 1))
+}
+
+fn played_at(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let value = value.trim();
+    if let Some(seconds) = value.strip_prefix("unix:") {
+        return chrono::DateTime::from_timestamp(seconds.parse().ok()?, 0);
+    }
+    // Imported launchers use either raw epoch seconds, milliseconds or RFC 3339.
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        return match value.len() {
+            10 => chrono::DateTime::from_timestamp(value.parse().ok()?, 0),
+            13 => chrono::DateTime::from_timestamp_millis(value.parse().ok()?),
+            _ => None,
+        };
+    }
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|d| d.to_utc())
+}
+
+pub fn sort_recent(profiles: &mut [ProfileSummary]) {
+    profiles.sort_by_cached_key(|p| {
+        // Keep unrecognized legacy labels behind dated runs and ahead of unplayed packs.
+        std::cmp::Reverse(p.last_played.as_deref().map(played_at))
+    });
+}
+
 pub fn last_played(value: Option<&str>) -> String {
-    match value.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
-        Some(date) => format!("Last played {}", date.format("%b %-d")),
+    match value.and_then(played_at) {
+        Some(date) => format!(
+            "Last played {}",
+            date.with_timezone(&chrono::Local).format("%b %-d")
+        ),
         None if value.is_some() => "Played before".into(),
         None => "Not played yet".into(),
     }
@@ -164,6 +226,58 @@ pub fn last_played(value: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacing_pending_pack_preserves_selected_identity() {
+        let mut packs = sample_profiles();
+        let old = packs[0].id.clone();
+        let editing = packs[1].id.clone();
+        let registered = packs[2].clone();
+        let mut other = packs.clone();
+        let selected = register_profile(&mut packs, 1, &old, registered.clone());
+        assert_eq!(packs[selected].id, editing);
+        let selected = register_profile(&mut other, 0, &old, registered.clone());
+        assert_eq!(other[selected].id, registered.id);
+    }
+
+    #[test]
+    fn recent_packs_compare_instants_across_launcher_and_import_formats() {
+        let midnight = "2024-01-01T00:00:00Z";
+        for value in [
+            "unix:1704067200",
+            "1704067200",
+            "1704067200000",
+            "2023-12-31T19:00:00-05:00",
+        ] {
+            assert_eq!(played_at(value), played_at(midnight));
+            assert_eq!(last_played(Some(value)), last_played(Some(midnight)));
+        }
+        let mut packs = sample_profiles();
+        let dates = [
+            Some("Yesterday"),
+            None,
+            Some("unix:1704067199"),
+            Some(midnight),
+        ];
+        for (p, date) in packs.iter_mut().zip(dates) {
+            p.last_played = date.map(str::to_owned);
+        }
+        sort_recent(&mut packs);
+        assert_eq!(
+            packs
+                .iter()
+                .map(|p| p.last_played.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                Some(midnight),
+                Some("unix:1704067199"),
+                Some("Yesterday"),
+                None
+            ]
+        );
+        assert_eq!(last_played(Some("unix:broken")), "Played before");
+        assert_eq!(last_played(None), "Not played yet");
+    }
+
     #[test]
     fn external_text_removes_controls_and_bidi() {
         assert_eq!(clean("abc\n\u{202e}def"), "abcdef");

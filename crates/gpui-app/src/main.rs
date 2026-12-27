@@ -2,6 +2,7 @@
 
 mod account_switcher;
 mod branding;
+mod cache;
 mod console;
 mod create_pack;
 mod editor;
@@ -26,7 +27,7 @@ mod toast;
 
 use gpui::{prelude::*, *};
 use input::TextInput;
-use model::Page;
+use model::{Load, Page};
 use service::{Command, Message, Service};
 use shared::*;
 use std::sync::Arc;
@@ -36,7 +37,7 @@ const LIME: u32 = theme::ACCENT;
 const RED: u32 = 0xffa3a3;
 const SELECT: u32 = 0x333333;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Act {
     Page(Page),
     OpenProfile(usize),
@@ -46,6 +47,7 @@ enum Act {
     ToggleAuto,
     SetMemory(u32),
     PickMod,
+    RetryMods,
     PickIcon,
     ToggleMod(String),
     RemoveMod(String),
@@ -121,6 +123,28 @@ enum Modal {
     Uninstall,
 }
 
+impl Modal {
+    fn confirmation(self) -> Act {
+        match self {
+            Self::New => Act::Create,
+            Self::Install => Act::ConfirmInstall,
+            Self::Quit => Act::ConfirmQuit,
+            Self::StopGame => Act::ConfirmStop,
+            Self::CloseForUpdate => Act::StopForUpdate,
+            Self::Delete => Act::ConfirmDelete,
+            Self::Store => Act::ConfirmStore,
+            Self::Uninstall => Act::ConfirmUninstall,
+        }
+    }
+    fn can_confirm(self, busy: bool, pack_ready: bool) -> bool {
+        matches!(self, Self::Quit | Self::StopGame) || (!busy && (self != Self::New || pack_ready))
+    }
+    fn allows(self, action: &Act, busy: bool, pack_ready: bool) -> bool {
+        matches!(action, Act::Close | Act::Quit)
+            || (*action == self.confirmation() && self.can_confirm(busy, pack_ready))
+    }
+}
+
 struct Desktop {
     auto_import: bool,
     updater: Option<launcher_update::Updater>,
@@ -160,15 +184,15 @@ struct Desktop {
     title_drag_origin: Option<Point<Pixels>>,
     preferences: store::Preferences,
     packs: Vec<store::Pack>,
-    catalog_status: String,
+    catalog_status: &'static str,
+    catalog_loading: bool,
     detail: Option<usize>,
     category: String,
     version: usize,
-    editing: bool,
+    editing: Option<String>,
     edit_fields: [Entity<TextInput>; 7],
-    mod_files: Vec<library::ModFile>,
+    mods: Load<Vec<library::ModFile>>,
     mod_generation: u64,
-    mods_loading: bool,
     memory_policy: ram::Policy,
     machine: ram::Machine,
     illustrations: [Arc<Image>; 2],
@@ -345,8 +369,8 @@ impl Desktop {
                 "Bundled catalog · preview"
             } else {
                 "Loading your store"
-            }
-            .into(),
+            },
+            catalog_loading: false,
             detail: if requested == "pack-detail" {
                 Some(0)
             } else {
@@ -354,11 +378,10 @@ impl Desktop {
             },
             category: "All packs".into(),
             version: 0,
-            editing: requested == "library-edit",
+            editing: None,
             edit_fields: std::array::from_fn(|_| cx.new(|cx| TextInput::new("", "", cx))),
-            mod_files: vec![],
+            mods: Load::Loading,
             mod_generation: 0,
-            mods_loading: false,
             memory_policy: ram::Policy::default(),
             machine: if preview {
                 ram::Machine {
@@ -513,7 +536,7 @@ impl Desktop {
                 }
             }
         }
-        if app.editing {
+        if requested == "library-edit" {
             app.load_editor(cx);
         }
         // Visual acceptance fixture only. Never create sample notifications in
@@ -528,42 +551,33 @@ impl Desktop {
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
             Message::ModsChanged(id) => {
-                if self.editing && self.profiles.get(self.selected).is_some_and(|p| p.id == id) {
+                if self.editing.as_deref() == Some(id.as_str()) {
                     self.request_mods(cx);
                 }
             }
             Message::Mods(id, generation, result) => {
-                if self.editing
-                    && generation == self.mod_generation
-                    && self.profiles.get(self.selected).is_some_and(|p| p.id == id)
+                if self.editing.as_deref() == Some(id.as_str()) && generation == self.mod_generation
                 {
-                    self.mods_loading = false;
-                    match result {
-                        Ok(mods) => self.mod_files = mods,
-                        Err(e) => {
-                            self.error = true;
-                            self.status = format!("Could not read mods: {e}");
-                        }
-                    }
+                    self.mods = match result {
+                        Ok(mods) => Load::Ready(mods),
+                        Err(error) => Load::Failed(error),
+                    };
                 }
             }
             Message::LogShared(result) => self.console_shared(result, cx),
             Message::GameTick => {
-                if self.console_sync() && self.console.open {
-                    cx.notify();
-                }
-                let mut ids: Vec<String> = self
-                    .profiles
-                    .iter()
-                    .filter(|p| self.is_running(&p.id))
-                    .map(|p| p.id.clone())
-                    .collect();
-                ids.sort();
-                if ids == self.running_ids {
+                // The registry snapshot includes game logs. Share one copy per tick,
+                // regardless of the number of packs installed.
+                let Ok(processes) = self.service.processes.list() else {
                     return;
-                }
-                if self.console.pack.is_none() {
-                    self.console_sync();
+                };
+                let changed = self.console_sync(&processes);
+                let ids = store_update::running_profiles(&processes);
+                if ids == self.running_ids {
+                    if changed && self.console.open {
+                        cx.notify();
+                    }
+                    return;
                 }
                 let running_status_finished = self.profiles.iter().any(|p| {
                     self.running_ids.contains(&p.id)
@@ -578,9 +592,12 @@ impl Desktop {
                 }
             }
             Message::UpdateTick => {
-                if let Some(u) = &self.updater {
-                    self.update_state = u.snapshot();
+                let Some(u) = &self.updater else { return };
+                let next = u.snapshot();
+                if self.update_state == next {
+                    return;
                 }
+                self.update_state = next;
             }
             Message::StoreChecked(pack, available) => {
                 if available {
@@ -592,14 +609,33 @@ impl Desktop {
                 self.store_pending = Some((pack, true));
                 self.modal = Some(Modal::CloseForUpdate);
             }
-            Message::Catalog(packs, source) => {
-                self.packs = packs;
-                self.catalog_status = source;
-                self.detail = self.detail.filter(|i| *i < self.packs.len());
+            Message::CachedCatalog(packs) => {
+                self.replace_catalog(packs);
+                self.catalog_status = "Saved store. Checking for updates.";
+            }
+            Message::Catalog(result) => {
+                self.catalog_loading = false;
+                if let Some(packs) = result {
+                    self.replace_catalog(packs);
+                    self.catalog_status = "Up to date";
+                } else {
+                    // Keep the last visible catalog, including any cached copy.
+                    self.catalog_status =
+                        "Couldn’t refresh the store. Try again when you’re online.";
+                }
             }
             Message::PackDetails(details) => self.pack_details = details,
             Message::Artwork(id, details) => {
                 self.pack_details.insert(id, details);
+            }
+            Message::ProfileEdited(profile, policy) => {
+                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
+                    self.pack_details
+                        .entry(profile.id.clone())
+                        .or_default()
+                        .memory = policy;
+                    *p = profile;
+                }
             }
             Message::Snapshot(profiles, settings, account) => {
                 let selected_id = self.profiles.get(self.selected).map(|p| p.id.clone());
@@ -609,11 +645,11 @@ impl Desktop {
                         self.profiles.push(p.clone());
                     }
                 }
-                self.profiles
-                    .sort_by(|a, b| b.last_played.cmp(&a.last_played));
+                model::sort_recent(&mut self.profiles);
                 self.selected = selected_id
                     .and_then(|id| self.profiles.iter().position(|p| p.id == id))
                     .unwrap_or(self.selected.min(self.profiles.len().saturating_sub(1)));
+                self.check_editor_target(cx);
                 self.settings = settings;
                 self.account = account;
             }
@@ -673,7 +709,6 @@ impl Desktop {
                 self.pending_installs.remove(&old);
                 if old != id {
                     self.install_aliases.insert(old.clone(), id.clone());
-                    self.profiles.retain(|p| p.id != old);
                     if let Some(state) = self.preparations.remove(&old) {
                         self.preparations.insert(id.clone(), state);
                     }
@@ -681,11 +716,9 @@ impl Desktop {
                         self.install_foreground = Some(id.clone());
                     }
                 }
-                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) {
-                    *p = profile;
-                } else {
-                    self.profiles.push(profile);
-                }
+                self.selected =
+                    model::register_profile(&mut self.profiles, self.selected, &old, profile);
+                self.check_editor_target(cx);
             }
             Message::Preparation(id, text, percent, active) => {
                 let id = self.install_aliases.get(&id).cloned().unwrap_or(id);
@@ -764,15 +797,13 @@ impl Desktop {
                         if self.editor_dirty(cx) {
                             self.queue_autosave(cx);
                         } else if self.editor_wants_done {
-                            self.editing = false;
+                            self.editing = None;
                             self.editor_wants_done = false;
                         }
                     }
                 } else if self.editor_dirty(cx) && self.editor_save_error.is_none() {
                     self.queue_autosave(cx);
                 }
-                // Fetch the store only once after initial snapshot, without delaying
-                // the first frame or making provider network requests before opt-in.
                 // Discovery follows refresh rather than racing the single-flight
                 // service. Persist even an empty scan so later launches stay quiet.
                 if self.auto_import && !self.preferences.importer_checked {
@@ -787,14 +818,42 @@ impl Desktop {
                     }
                     self.auto_import = false;
                 }
-                if self.catalog_status == "Loading your store" {
-                    self.catalog_status = "Refreshing catalog".into();
-                    self.dispatch(Command::Catalog, cx);
-                }
             }
         }
         cx.notify();
     }
+    fn replace_catalog(&mut self, packs: Vec<store::Pack>) {
+        let selection = store::restored_selection(&self.packs, self.detail, self.version, &packs);
+        self.detail = selection.map(|s| s.0);
+        self.version = selection.map_or(0, |s| s.1);
+        if !packs
+            .iter()
+            .any(|p| p.entry.category.as_ref() == Some(&self.category))
+        {
+            self.category = "All packs".into();
+        }
+        self.packs = packs;
+    }
+
+    // A slow store should never hold the service busy or overwrite the result
+    // of a foreground operation like sign-in, Play or a settings save.
+    fn refresh_catalog(&mut self, initial: bool) {
+        if self.preview || self.catalog_loading {
+            return;
+        }
+        self.catalog_loading = true;
+        self.catalog_status = "Checking for updates…";
+        let tx = self.result_tx.clone();
+        self.runtime.spawn(async move {
+            if initial {
+                if let Some(packs) = store::cached() {
+                    let _ = tx.send(Message::CachedCatalog(packs));
+                }
+            }
+            let _ = tx.send(Message::Catalog(store::fetch().await.ok()));
+        });
+    }
+
     fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.preview {
             self.status = match &command {
@@ -825,33 +884,28 @@ impl Desktop {
         cx.notify();
     }
     fn is_running(&self, id: &str) -> bool {
-        self.service
-            .processes
-            .list()
-            .unwrap_or_default()
-            .iter()
-            .any(|p| {
-                matches!(
-                    p.state,
-                    ManagedProcessState::Running | ManagedProcessState::StopRequested
-                ) && p
-                    .command
-                    .env
-                    .iter()
-                    .any(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == id)
-            })
+        self.running_ids.iter().any(|running| running == id)
+    }
+    fn working(&self) -> bool {
+        self.busy || self.preparations.values().any(|(_, _, active)| *active)
     }
     fn active(&self) -> bool {
-        self.busy
-            || self.preparations.values().any(|(_, _, active)| *active)
-            || self.profiles.iter().any(|p| self.is_running(&p.id))
+        self.working() || !self.running_ids.is_empty()
+    }
+    // Recheck the registry at the moment of a destructive action. Render paths
+    // only use the most recent tick, which can lag a new game by half a second.
+    fn active_now(&self) -> bool {
+        self.working()
+            || self.service.processes.list().map_or(true, |rows| {
+                rows.iter().any(|p| p.state != ManagedProcessState::Exited)
+            })
     }
     fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editor_dirty(cx) {
             self.flush_editor(cx);
             cx.notify();
             false
-        } else if self.active() {
+        } else if self.active_now() {
             self.modal = Some(Modal::Quit);
             window.focus(&self.root_focus);
             cx.notify();
@@ -880,18 +934,9 @@ impl Desktop {
     }
 
     fn act(&mut self, action: Act, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal.is_some()
-            && !matches!(
-                action,
-                Act::Close
-                    | Act::Create
-                    | Act::ConfirmInstall
-                    | Act::Quit
-                    | Act::ConfirmQuit
-                    | Act::ConfirmDelete
-                    | Act::ConfirmStore
-                    | Act::ConfirmUninstall
-            )
+        if self
+            .modal
+            .is_some_and(|modal| !modal.allows(&action, self.busy, self.pack.ready()))
         {
             return;
         }
@@ -904,7 +949,10 @@ impl Desktop {
         {
             self.flush_editor(cx);
             if self.editor_dirty(cx) {
-                self.status = "Your changes are being saved. Stay here until they're ready.".into();
+                self.error = self.editor_save_error.is_some();
+                self.status = self.editor_save_error.clone().unwrap_or_else(|| {
+                    "Saving changes. Please stay here until they’re ready.".into()
+                });
                 cx.notify();
                 return;
             }
@@ -942,7 +990,7 @@ impl Desktop {
             Act::ShowRequired => self.show_required = !self.show_required,
             Act::Danger => self.danger = !self.danger,
             Act::Uninstall => {
-                if self.active() || self.update_state.working {
+                if self.active_now() || self.update_state.working {
                     return;
                 }
                 window.focus(&self.root_focus);
@@ -952,7 +1000,7 @@ impl Desktop {
                 if self.update_state.working {
                     self.error = true;
                     self.status = "Wait for the update to finish.".into();
-                } else if self.active() || java_running() {
+                } else if self.active_now() || java_running() {
                     self.error = true;
                     self.status = "Finish playing before uninstalling.".into();
                 } else if self.preview {
@@ -1003,7 +1051,7 @@ impl Desktop {
             }
             Act::RestartUpdate => {
                 if let Some(u) = &self.updater {
-                    if let Err(e) = u.apply(self.active() || java_running()) {
+                    if let Err(e) = u.apply(self.active_now() || java_running()) {
                         self.status = e.to_string();
                         self.error = true;
                     }
@@ -1013,13 +1061,10 @@ impl Desktop {
             Act::Page(page) => {
                 self.page = page;
                 self.selected = 0;
-                self.editing = false;
+                self.editing = None;
                 self.detail = None;
             }
-            Act::Select(i) => {
-                self.selected = i;
-                self.load_editor(cx);
-            }
+            Act::Select(i) => self.selected = i,
             Act::Provider(i) => {
                 self.provider = i;
                 self.hits.clear();
@@ -1063,10 +1108,7 @@ impl Desktop {
                     self.dispatch(Command::Login, cx);
                 }
             }
-            Act::Refresh => {
-                self.catalog_status = "Loading your store".into();
-                self.dispatch(Command::Refresh, cx);
-            }
+            Act::Refresh => self.refresh_catalog(false),
             Act::Play | Act::Prepare => {
                 if let Some(p) = self.profiles.get(self.selected).cloned() {
                     self.dispatch(
@@ -1095,6 +1137,7 @@ impl Desktop {
                     if !ids.is_empty() {
                         self.stop_target = Some((id, ids));
                         self.modal = Some(Modal::StopGame);
+                        window.focus(&self.root_focus);
                     } else {
                         self.modal = None;
                         self.status =
@@ -1110,13 +1153,8 @@ impl Desktop {
                 }
                 if let Some((profile_id, ids)) = target {
                     for process in self.service.processes.list().unwrap_or_default() {
-                        if matches!(
-                            process.state,
-                            ManagedProcessState::Running | ManagedProcessState::StopRequested
-                        ) && ids.contains(&process.id.to_string())
-                            && process.command.env.iter().any(|e| {
-                                e.key == "THEBOYSLAUNCHER_PROFILE_ID" && e.value == profile_id
-                            })
+                        if ids.contains(&process.id.to_string())
+                            && store_update::owns_running_process(&process, &profile_id)
                         {
                             self.status = match self.service.processes.stop(process.id) {
                                 Ok(_) => "Stopping Minecraft…".into(),
@@ -1212,15 +1250,13 @@ impl Desktop {
             Act::OpenProfile(i) => {
                 self.selected = i;
                 self.page = Page::Library;
-                self.editing = false;
-                self.load_editor(cx);
+                self.editing = None;
             }
             Act::EditProfile => {
                 self.load_editor(cx);
-                self.editing = true;
             }
             Act::Back => {
-                self.editing = false;
+                self.editing = None;
                 self.detail = None;
             }
             Act::EditorDone => self.editor_done(cx),
@@ -1248,6 +1284,7 @@ impl Desktop {
                     cx.notify();
                 });
             }
+            Act::RetryMods => self.request_mods(cx),
             Act::PickMod | Act::PickIcon => {
                 self.pick_file(matches!(action, Act::PickIcon), cx);
             }
@@ -1267,7 +1304,7 @@ impl Desktop {
                 }
             }
             Act::Delete => {
-                if self.editor_dirty(cx) || self.editor_saving.is_some() {
+                if self.editor_dirty(cx) {
                     self.flush_editor(cx);
                     return;
                 }
@@ -1276,7 +1313,7 @@ impl Desktop {
                 }
             }
             Act::ConfirmDelete => {
-                self.editing = false;
+                self.editing = None;
                 self.editor_save_task = None;
                 self.modal = None;
                 if let Some(p) = self.profiles.get(self.selected) {
@@ -1502,24 +1539,28 @@ impl Desktop {
     fn request_mods(&mut self, cx: &mut Context<Self>) {
         self.mod_generation = self.mod_generation.wrapping_add(1);
         if self.preview {
-            self.mod_files = Self::preview_mods();
-            self.mods_loading = false;
+            self.mods = Load::Ready(Self::preview_mods());
             return;
         }
         let Some(id) = self.profiles.get(self.selected).map(|p| p.id.clone()) else {
             return;
         };
-        self.mods_loading = true;
+        // Never expose a previous pack's mod actions while this scan runs.
+        self.mods = Load::Loading;
         let generation = self.mod_generation;
         let tx = self.result_tx.clone();
         self.runtime.spawn_blocking(move || {
-            let result = library::mods(&id).map_err(|e| e.to_string());
+            let result = library::mods(&id).map_err(|_| {
+                "Couldn’t read this pack’s mods. Check that the pack folder is available."
+                    .to_owned()
+            });
             let _ = tx.send(Message::Mods(id, generation, result));
         });
         cx.notify();
     }
     fn load_editor(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.profiles.get(self.selected) {
+            self.editing = Some(p.id.clone());
             self.memory_policy = if self.preview {
                 ram::Policy {
                     min_mb: Some(4096),
@@ -1527,7 +1568,10 @@ impl Desktop {
                     manual_mb: None,
                 }
             } else {
-                ram::load(&p.id)
+                self.pack_details
+                    .get(&p.id)
+                    .map(|d| d.memory)
+                    .unwrap_or_else(|| ram::load(&p.id))
             };
             if let Some(pack) = self.packs.iter().find(|s| s.entry.id == p.id) {
                 self.memory_policy.min_mb = pack.entry.min_ram.or(self.memory_policy.min_mb);
@@ -1553,6 +1597,7 @@ impl Desktop {
             }
             self.request_mods(cx);
         }
+        self.show_required = false;
         self.editor_saved = self.editor_fingerprint(cx);
         self.editor_save_error = None;
         self.editor_wants_done = false;
@@ -1668,21 +1713,52 @@ impl Desktop {
     }
     fn modal_view(&self, cx: &mut Context<Self>) -> Div {
         let modal = self.modal.unwrap();
-        let (title, description, label, action) = match modal {
-            Modal::New => ("Create a pack".to_owned(), "", "Create pack", Act::Create),
-            Modal::Install => (format!("Install {}?", self.install_pending.as_ref().map(|h|model::clean(&h.title)).unwrap_or_default()), "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.", "Install pack", Act::ConfirmInstall),
-            Modal::Store => (format!("{} {}?",if self.store_pending.as_ref().is_some_and(|(_,u)|*u) {"Update"}else{"Install"},self.store_pending.as_ref().map(|(p,_)|p.name()).unwrap_or_default()),"Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.","Continue",Act::ConfirmStore),
+        let (title, description, label) = match modal {
+            Modal::New => ("Create a pack".to_owned(), "", "Create pack"),
+            Modal::Install => (
+                format!("Install {}?", self.install_pending.as_ref()
+                    .map(|h| model::clean(&h.title))
+                    .unwrap_or_default()),
+                "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.",
+                "Install pack",
+            ),
+            Modal::Store => (
+                format!("{} {}?", if self.store_pending.as_ref().is_some_and(|(_, update)| *update) {
+                    "Update"
+                } else {
+                    "Install"
+                }, self.store_pending.as_ref().map(|(p, _)| p.name()).unwrap_or_default()),
+                "Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.",
+                "Continue",
+            ),
             Modal::CloseForUpdate => (
                 store_update::close_to_update(&self.store_pending.as_ref()
                     .map(|(p, _)| self.profiles.iter().find(|v| v.id == p.entry.id)
                         .map(|v| v.name.clone()).unwrap_or_else(|| p.name()))
                     .unwrap_or_else(|| "this pack".into())),
                 "Close this pack's Minecraft window, or stop it here. Your other packs will keep running.",
-                "Stop Minecraft", Act::StopForUpdate),
-            Modal::StopGame => ("Stop Minecraft?".into(), "Unsaved progress may be lost.", "Stop Minecraft", Act::ConfirmStop),
-            Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
-            Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds, settings and sign-in data will stay on this computer.","Uninstall",Act::ConfirmUninstall),
-            Modal::Quit => ("Close the launcher?".into(), "Downloads will be cancelled. Games started by this launcher will be stopped.", "Close launcher", Act::ConfirmQuit),
+                "Stop Minecraft",
+            ),
+            Modal::StopGame => (
+                "Stop Minecraft?".into(),
+                "Unsaved progress may be lost.",
+                "Stop Minecraft",
+            ),
+            Modal::Delete => (
+                "Delete this pack?".into(),
+                "This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.",
+                "Delete pack",
+            ),
+            Modal::Uninstall => (
+                "Uninstall the launcher?".into(),
+                "Your packs, worlds, settings and sign-in data will stay on this computer.",
+                "Uninstall",
+            ),
+            Modal::Quit => (
+                "Close the launcher?".into(),
+                "Downloads will be cancelled. Games started by this launcher will be stopped.",
+                "Close launcher",
+            ),
         };
         let mut card = div()
             .w(px(560.))
@@ -1731,10 +1807,9 @@ impl Desktop {
                         .child(self.button(
                             "confirm",
                             label,
-                            action,
+                            modal.confirmation(),
                             true,
-                            (!self.busy && (modal != Modal::New || self.pack.ready()))
-                                || matches!(modal, Modal::Quit | Modal::StopGame),
+                            modal.can_confirm(self.busy, self.pack.ready()),
                             cx,
                         ))
                         .child(self.button(
@@ -1844,4 +1919,19 @@ fn main() {
 
 fn velopack_start() {
     launcher_update::initialize();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Act, Modal};
+
+    #[test]
+    fn stop_confirmation_works_during_launch_and_rejects_other_dialog_actions() {
+        assert!(Modal::CloseForUpdate.allows(&Act::StopForUpdate, false, false));
+        assert!(Modal::StopGame.allows(&Act::ConfirmStop, true, false));
+        assert!(!Modal::StopGame.allows(&Act::ConfirmDelete, false, false));
+        assert!(!Modal::Store.allows(&Act::ConfirmStore, true, true));
+        assert!(!Modal::New.allows(&Act::Create, false, false));
+        assert!(Modal::New.allows(&Act::Close, true, false));
+    }
 }

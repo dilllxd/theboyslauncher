@@ -1,4 +1,5 @@
 use super::*;
+use crate::store_update::profile_of;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -201,45 +202,20 @@ impl State {
     }
 }
 
-pub fn profile_of(process: &ManagedProcessSummary) -> Option<&str> {
-    process
-        .command
-        .env
-        .iter()
-        .find(|e| e.key == "THEBOYSLAUNCHER_PROFILE_ID")
-        .map(|e| e.value.as_str())
-}
-
 /// The process whose log the console should show: the pack's newest run, or the newest running one.
 pub fn pick<'a>(
     processes: &'a [ManagedProcessSummary],
     pack: Option<&str>,
 ) -> Option<&'a ManagedProcessSummary> {
-    let newest = |it: Vec<&'a ManagedProcessSummary>| {
-        it.into_iter().max_by_key(|p| p.started_at_unix_seconds)
-    };
-    match pack {
-        Some(id) => newest(
-            processes
-                .iter()
-                .filter(|p| profile_of(p) == Some(id))
-                .collect(),
-        ),
-        None => newest(
-            processes
-                .iter()
-                .filter(|p| p.state == ManagedProcessState::Running && profile_of(p).is_some())
-                .collect(),
-        )
-        .or_else(|| {
-            newest(
-                processes
-                    .iter()
-                    .filter(|p| profile_of(p).is_some())
-                    .collect(),
+    processes
+        .iter()
+        .filter(|p| profile_of(p).is_some_and(|id| pack.is_none_or(|wanted| wanted == id)))
+        .max_by_key(|p| {
+            (
+                pack.is_none() && p.state == ManagedProcessState::Running,
+                p.started_at_unix_seconds,
             )
-        }),
-    }
+        })
 }
 
 pub fn crashed(process: &ManagedProcessSummary) -> bool {
@@ -447,15 +423,15 @@ impl Desktop {
         }
         let reduce = self.preferences.reduce_motion;
         self.console.toggle(true, reduce);
-        self.console_sync();
-    }
-    pub(super) fn console_sync(&mut self) -> bool {
-        if self.preview {
-            return false;
+        if !self.preview {
+            if let Ok(processes) = self.service.processes.list() {
+                self.console_sync(&processes);
+            }
         }
-        let processes = self.service.processes.list().unwrap_or_default();
+    }
+    pub(super) fn console_sync(&mut self, processes: &[ManagedProcessSummary]) -> bool {
         let mut pack = self.console.pack.as_ref().map(|(id, _)| id.clone());
-        if let Some(running) = pick(&processes, None) {
+        if let Some(running) = pick(processes, None) {
             if running.state == ManagedProcessState::Running
                 && profile_of(running) != pack.as_deref()
             {
@@ -463,7 +439,7 @@ impl Desktop {
                 self.console.pack = None;
             }
         }
-        let Some(process) = pick(&processes, pack.as_deref()) else {
+        let Some(process) = pick(processes, pack.as_deref()) else {
             return false;
         };
         if self.console.pack.is_none() {

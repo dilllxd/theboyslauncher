@@ -65,7 +65,7 @@ impl Desktop {
                         cx.notify();
                     })),
             );
-            if ready && self.account.is_some() {
+            if ready && self.account.is_some() && !self.busy {
                 let play_id = id.clone();
                 buttons = buttons.child(
                     div()
@@ -79,8 +79,13 @@ impl Desktop {
                         .child("Play")
                         .on_click(cx.listener(move |app, _, window, cx| {
                             if let Some(i) = completed_target(&app.profiles, &play_id) {
-                                app.selected = i;
                                 app.install_foreground = None;
+                                if app.editor_dirty(cx) {
+                                    app.flush_editor(cx);
+                                    return;
+                                }
+                                app.editing = None;
+                                app.selected = i;
                                 app.act(Act::Play, window, cx);
                             }
                         })),
@@ -137,7 +142,7 @@ impl Desktop {
                     .child(div().text_sm().text_color(rgb(MUTED)).child(if active {
                         "Minecraft, Java, the mod loader and pack files are being prepared. You can keep using the launcher while this finishes."
                     } else if ready { install_ready_hint(self.account.is_some()) }
-                    else { "Your pack and downloaded files are kept. Retry to finish safely. Play stays unavailable until installation completes." }))
+                    else { "Retry to finish setting up this pack. You can play once the installation completes." }))
                     .child(buttons)
             );
         }
