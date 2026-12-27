@@ -1,4 +1,15 @@
 use super::*;
+use crate::launch::{
+    build_launch_plan_for_profile, build_launch_plan_for_profile_with_version_details,
+    cached_minecraft_version_details_path, offline_uuid_seed,
+};
+use crate::loaders::modloader_metadata_path;
+use crate::minecraft::prepend_version_json_download_item;
+use crate::profiles::profiles_path;
+use shared::{
+    DownloadKind, LaunchPlan, LauncherOperation, ManagedProcessState, ManagedProcessSummary,
+    MinecraftSession, ProcessCommandSpec, ServerLaunchTarget,
+};
 
 #[test]
 fn offline_launch_plan_uses_profile_settings_and_directories() {

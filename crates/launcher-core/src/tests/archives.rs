@@ -1,4 +1,6 @@
 use super::*;
+use crate::curseforge::local_curseforge_loader_version_for_profile;
+use shared::ImportKind;
 
 #[test]
 fn curseforge_archive_plan_reads_manifest_and_extracts_overrides() {

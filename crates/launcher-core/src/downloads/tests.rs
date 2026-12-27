@@ -419,19 +419,48 @@ async fn interrupted_verified_download_resumes_only_at_the_exact_offset() {
 
 #[tokio::test]
 async fn rejected_range_falls_back_to_a_clean_full_download() {
-    let root = tempfile::tempdir().unwrap();
-    let (url, requests) = serve_http_responses(vec![
-        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nst".into(),
-        http_response("416 Range Not Satisfiable", ""),
-        http_response("200 OK", "valid"),
-    ]);
-    let item = DownloadItem {
-        url,
-        sha1: Some(sha1_hex(b"valid")),
-        size: Some(5),
-        ..fixture(&root.path().join("client.jar"))
-    };
-    download_item(&item).await.unwrap();
-    assert_eq!(requests.load(Ordering::SeqCst), 3);
-    assert_eq!(fs::read(&item.destination).unwrap(), b"valid");
+    for status in [
+        "400 Bad Request",
+        "416 Range Not Satisfiable",
+        "501 Not Implemented",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (url, requests) = serve_http_responses(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nst".into(),
+            http_response(status, ""),
+            http_response("200 OK", "valid"),
+        ]);
+        let item = DownloadItem {
+            url,
+            sha1: Some(sha1_hex(b"valid")),
+            size: Some(5),
+            ..fixture(&root.path().join("client.jar"))
+        };
+        download_item(&item).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert_eq!(fs::read(&item.destination).unwrap(), b"valid");
+    }
+}
+
+#[tokio::test]
+async fn whole_file_ranges_require_exact_bounds_and_a_verified_digest() {
+    for (range, verified, contents, accepted) in [
+        ("0-4/5", true, "hello", true),
+        ("0-4/5", false, "hello", false),
+        ("0-4/5", true, "wrong", false),
+        ("1-5/6", true, "hello", false),
+        ("0-4/6", true, "hello", false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let response = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}\r\nContent-Length: 5\r\nConnection: close\r\n\r\n{contents}");
+        let (url, _) = serve_http_responses(vec![response]);
+        let item = DownloadItem {
+            url,
+            sha1: verified.then(|| sha1_hex(b"hello")),
+            size: Some(5),
+            ..fixture(&root.path().join("client.jar"))
+        };
+        assert_eq!(download_item(&item).await.is_ok(), accepted);
+        assert_eq!(Path::new(&item.destination).exists(), accepted);
+    }
 }

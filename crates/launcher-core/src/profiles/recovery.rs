@@ -383,7 +383,8 @@ fn restore_at(catalog: &Path, dirs: &LauncherDirectories, entry: &Entry) -> Resu
 }
 
 fn jar_name(name: &str) -> Result<&str> {
-    ensure_safe_path_segment(name, "mod name")?;
+    // Local JAR names can start with spaces. Preserve the exact filename on disk.
+    ensure_safe_path_segment(name.trim_start_matches(' '), "mod name")?;
     let base = name.strip_suffix(".disabled").unwrap_or(name);
     ensure!(base.ends_with(".jar"), "This file is not a mod.");
     Ok(base)

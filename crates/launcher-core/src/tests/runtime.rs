@@ -1,4 +1,10 @@
 use super::*;
+use crate::operations::build_repair_auxiliary_download_plan_for_profile;
+use crate::packwiz::repair_catalog_entry_for_profile;
+use crate::runtime::extract_managed_java_runtime_tar_gz;
+use shared::{
+    DownloadItem, DownloadKind, DownloadPlan, JavaRuntimeDownloadRequest, LauncherOperation,
+};
 
 #[test]
 fn managed_java_runtime_download_plan_targets_runtime_directory() {

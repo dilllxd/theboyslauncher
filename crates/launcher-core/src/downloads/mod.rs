@@ -115,20 +115,25 @@ async fn download_attempt(
 ) -> Result<DownloadOutcome> {
     use reqwest::{header, StatusCode};
     let mut request = download_http_client().get(&item.url);
+    let has_digest = item.sha1.is_some() || item.sha256.is_some() || item.sha512.is_some();
     let mut offset = 0;
     if let (Some(state), Some(total)) = (partial.as_ref(), item.size) {
         let written = state.checks.size;
-        if written > 0
-            && written < total
-            && (item.sha1.is_some() || item.sha256.is_some() || item.sha512.is_some())
-        {
+        if written > 0 && written < total && has_digest {
             offset = written;
             request = request.header(header::RANGE, format!("bytes={offset}-"));
         }
     }
     let mut response = request.send().await?;
     // Some mirrors reject range requests. Restart once without Range.
-    if offset > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+    if offset > 0
+        && matches!(
+            response.status(),
+            StatusCode::RANGE_NOT_SATISFIABLE
+                | StatusCode::BAD_REQUEST
+                | StatusCode::NOT_IMPLEMENTED
+        )
+    {
         *partial = None;
         response = download_http_client().get(&item.url).send().await?;
         offset = 0;
@@ -138,9 +143,10 @@ async fn download_attempt(
         StatusCode::OK => {
             // A server may ignore Range and return the entire file.
             offset = 0;
-            *partial = None;
         }
-        StatusCode::PARTIAL_CONTENT if offset > 0 => {
+        // A mirror may label a complete response as a range starting at zero.
+        // Require both the exact requested span and a digest of the entire file.
+        StatusCode::PARTIAL_CONTENT if has_digest && item.size.is_some_and(|size| size > 0) => {
             let total = item.size.context("missing download size")?;
             let expected = format!("bytes {offset}-{}/{total}", total - 1);
             ensure!(
@@ -148,7 +154,7 @@ async fn download_attempt(
                     .headers()
                     .get(header::CONTENT_RANGE)
                     .is_some_and(|value| value == expected.as_str()),
-                "download '{}' returned an unexpected file range",
+                "download '{}' returned an unexpected file range (HTTP status 206)",
                 item.id
             );
         }
@@ -168,7 +174,7 @@ async fn download_attempt(
         );
     }
 
-    if partial.is_none() {
+    if offset == 0 {
         let (file, path) = stage(Path::new(&item.destination))?.into_parts();
         *partial = Some(PartialDownload {
             writer: BufWriter::with_capacity(BUFFER_SIZE, tokio::fs::File::from_std(file)),
