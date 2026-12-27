@@ -1,5 +1,6 @@
 //! Native packwiz orchestration atop launcher-core's TOML/provider/hash implementation.
 //! A ledger owns exact bytes, not whole folders. Modified and untracked files survive.
+mod recovery;
 use crate::{library::child, store::Pack};
 use anyhow::{ensure, Context, Result};
 use launcher_core as core;
@@ -13,6 +14,8 @@ use std::{
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Ledger {
+    #[serde(default)]
+    transaction: Option<uuid::Uuid>,
     pub source: String,
     pub version: String,
     pub files: BTreeMap<String, String>,
@@ -86,6 +89,7 @@ fn relative_key(relative: &Path) -> Result<String> {
 }
 fn normalized_ledger(root: &Path, ledger: &Ledger) -> Result<Ledger> {
     let mut normalized = Ledger {
+        transaction: ledger.transaction,
         source: ledger.source.clone(),
         version: ledger.version.clone(),
         files: BTreeMap::new(),
@@ -234,23 +238,20 @@ fn matches_fingerprint(path: &Path, item: &DownloadItem, hash: &str, size: u64) 
 
 pub async fn apply(
     root: &Path,
+    records: &Path,
     files: &DownloadPlan,
     source: &str,
     version: &str,
     mut note: impl FnMut(String, Option<u8>) -> Result<()>,
 ) -> Result<usize> {
-    let old = load(root)?;
+    let (mut transaction, old) = recovery::Transaction::begin(root, records)?;
+    let stage = transaction.stage.clone();
+    let cleanup = Stage(Some(stage.clone()));
     ensure!(
         old.source.is_empty() || old.source == source,
         "Pack source changed. Install it as a new pack instead."
     );
     let mut delta = plan(root, files, &old)?;
-    let stage = child(
-        root,
-        Path::new(&format!(".packwiz-stage-{}", uuid::Uuid::new_v4())),
-    )?;
-    std::fs::create_dir(&stage)?;
-    let cleanup = Stage(Some(stage.clone()));
     let mut download = DownloadPlan {
         version_id: files.version_id.clone(),
         items: vec![],
@@ -267,6 +268,7 @@ pub async fn apply(
     })
     .await?;
     // All network and hash validation succeeds before the first installed file changes.
+    transaction.prepare(root, &old, &delta)?;
     let backup = stage.join(".rollback");
     std::fs::create_dir(&backup)?;
     let mut changes = Vec::new();
@@ -277,7 +279,7 @@ pub async fn apply(
             child(root, relative)?;
             let name = relative_key(relative)?;
             let staged = child(&stage, relative)?;
-            let hash = digest(&staged)?;
+            let hash = transaction.staged_hash(&name)?;
             let current = if target.exists() {
                 Some(digest(&target)?)
             } else {
@@ -329,6 +331,7 @@ pub async fn apply(
         crate::store::atomic_json(
             &ledger_path(root)?,
             &Ledger {
+                transaction: Some(transaction.id()),
                 source: source.into(),
                 version: version.into(),
                 files: delta.owned,
@@ -636,7 +639,7 @@ mod tests {
         let delta = plan(r, &files, &load(r).unwrap()).unwrap();
         assert!(delta.download.is_empty());
         assert!(delta.remove.is_empty());
-        apply(r, &files, "fixture", "2", |_, _| Ok(()))
+        apply(r, r, &files, "fixture", "2", |_, _| Ok(()))
             .await
             .unwrap();
         for file in personal {
@@ -661,14 +664,14 @@ mod tests {
             version_id: "2".into(),
             items: vec![fresh, existing],
         };
-        apply(r, &files, "fixture", "2", |_, _| Ok(()))
+        apply(r, r, &files, "fixture", "2", |_, _| Ok(()))
             .await
             .unwrap();
         server.join().unwrap();
         assert!(!r.join("mods/obsolete.jar").exists());
 
         files.items.clear();
-        apply(r, &files, "fixture", "3", |_, _| Ok(()))
+        apply(r, r, &files, "fixture", "3", |_, _| Ok(()))
             .await
             .unwrap();
         assert_eq!(
@@ -706,7 +709,7 @@ mod tests {
             items: vec![replacement],
         };
         assert_eq!(
-            apply(r, &files, "fixture", "new", |_, _| Ok(()))
+            apply(r, r, &files, "fixture", "new", |_, _| Ok(()))
                 .await
                 .unwrap(),
             0
@@ -824,7 +827,7 @@ mod tests {
             version_id: "new".into(),
             items: vec![download],
         };
-        let error = apply(r, &files, "fixture", "new", |_, _| Ok(()))
+        let error = apply(r, r, &files, "fixture", "new", |_, _| Ok(()))
             .await
             .unwrap_err();
         server.join().unwrap();

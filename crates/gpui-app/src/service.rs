@@ -954,6 +954,7 @@ impl Service {
             self.phase(90, 99, "Updating pack files");
             let kept = crate::packwiz::apply(
                 &root,
+                &Self::recipe_root()?,
                 recipe
                     .files
                     .as_ref()
