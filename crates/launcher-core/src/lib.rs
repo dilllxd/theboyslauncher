@@ -5,7 +5,10 @@ pub mod imports;
 mod java;
 mod processes;
 mod profiles;
+mod settings;
 mod storage;
+use settings::{default_settings, validate_settings};
+pub use settings::{load_settings, save_settings};
 use storage::{write_file_atomic, write_private_file_atomic};
 
 pub use accounts::{
@@ -1494,14 +1497,6 @@ pub fn execute_import_plan_and_persist_profile(plan: &ImportPlan) -> Result<Oper
     let operation = execute_import_plan(plan)?;
     persist_imported_profile_at_path(&profiles_path()?, plan)?;
     Ok(operation)
-}
-
-pub fn load_settings() -> Result<LauncherSettings> {
-    load_settings_from_path(&settings_path()?)
-}
-
-pub fn save_settings(settings: &LauncherSettings) -> Result<LauncherSettings> {
-    save_settings_to_path(&settings_path()?, settings)
 }
 
 pub fn plan_install_pack(pack_id: &str) -> Result<OperationPlan> {
@@ -11185,12 +11180,6 @@ pub fn prepare_launcher_directories() -> Result<LauncherDirectories> {
     })
 }
 
-fn settings_path() -> Result<PathBuf> {
-    let config_dir = launcher_config_dir()?;
-    fs::create_dir_all(&config_dir)?;
-    Ok(config_dir.join("settings.json"))
-}
-
 fn launcher_project_dirs() -> Result<ProjectDirs> {
     ProjectDirs::from("com", "theboys", "TheBoysLauncher")
         .ok_or_else(|| anyhow!("could not resolve launcher directories"))
@@ -11251,50 +11240,6 @@ fn env_path(name: &str) -> Result<Option<PathBuf>> {
         "{name} must not be empty when it is configured"
     );
     Ok(Some(PathBuf::from(value)))
-}
-
-fn load_settings_from_path(path: &Path) -> Result<LauncherSettings> {
-    if !path.is_file() {
-        let settings = default_settings();
-        save_settings_to_path(path, &settings)?;
-        return Ok(settings);
-    }
-
-    let settings = serde_json::from_slice::<LauncherSettings>(&fs::read(path)?)?;
-    validate_settings(&settings)?;
-    Ok(settings)
-}
-
-fn save_settings_to_path(path: &Path, settings: &LauncherSettings) -> Result<LauncherSettings> {
-    validate_settings(settings)?;
-    write_private_file_atomic(path, &serde_json::to_vec_pretty(settings)?)?;
-    Ok(settings.clone())
-}
-
-fn validate_settings(settings: &LauncherSettings) -> Result<()> {
-    ensure!(
-        settings.min_memory_mb >= MIN_MEMORY_MB,
-        "minimum memory must be at least 512 MB"
-    );
-    ensure!(
-        settings.max_memory_mb >= settings.min_memory_mb,
-        "maximum memory must be greater than or equal to minimum memory"
-    );
-    ensure!(
-        settings.max_memory_mb <= MAX_MEMORY_MB,
-        "maximum memory must be 32768 MB or lower"
-    );
-    ensure!(
-        !settings.offline_username.trim().is_empty(),
-        "offline username is required"
-    );
-    if let Some(path) = settings.java_runtime_override_path.as_deref() {
-        ensure!(
-            !path.trim().is_empty(),
-            "global Java runtime override path must not be empty"
-        );
-    }
-    Ok(())
 }
 
 fn default_import_roots() -> Vec<PathBuf> {
@@ -12103,16 +12048,6 @@ fn operation_event(
         message: message.into(),
         progress_percent,
         occurred_at_unix_seconds: current_unix_seconds(),
-    }
-}
-
-fn default_settings() -> LauncherSettings {
-    LauncherSettings {
-        max_memory_mb: 6144,
-        min_memory_mb: 2048,
-        offline_username: "Player".to_owned(),
-        telemetry_enabled: false,
-        java_runtime_override_path: None,
     }
 }
 
@@ -24731,39 +24666,6 @@ version = "safeVersion"
             fs::read_to_string(&renamed_destination).expect("renamed destination reads"),
             "new"
         );
-    }
-
-    #[test]
-    fn settings_round_trip_to_json() {
-        let root = tempfile::tempdir().expect("tempdir should be available");
-        let path = root.path().join("settings.json");
-        let settings = LauncherSettings {
-            max_memory_mb: 8192,
-            min_memory_mb: 1024,
-            offline_username: "Builder".to_owned(),
-            telemetry_enabled: true,
-            java_runtime_override_path: None,
-        };
-
-        save_settings_to_path(&path, &settings).expect("settings should save");
-        let loaded = load_settings_from_path(&path).expect("settings should load");
-
-        assert_eq!(loaded, settings);
-    }
-
-    #[test]
-    fn settings_validation_rejects_invalid_memory_ranges() {
-        let root = tempfile::tempdir().expect("tempdir should be available");
-        let path = root.path().join("settings.json");
-        let settings = LauncherSettings {
-            max_memory_mb: 1024,
-            min_memory_mb: 2048,
-            offline_username: "Builder".to_owned(),
-            telemetry_enabled: false,
-            java_runtime_override_path: None,
-        };
-
-        assert!(save_settings_to_path(&path, &settings).is_err());
     }
 
     fn minecraft_manifest_fixture() -> MinecraftVersionManifest {
