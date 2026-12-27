@@ -112,7 +112,16 @@ jobs:
         if: ${{ matrix.task == 'build' && !inputs.verify_only && inputs.rehearsal_base == '' }}
         with:
           name: launcher-${{ matrix.os }}
-          path: dist/velopack/
+          # Velopack also leaves the previous full package here. It is
+          # already on the release and only needed locally to build the delta.
+          path: |
+            dist/velopack/*/TheBoysLauncher-${{ inputs.version }}-*.nupkg
+            dist/velopack/*/releases.*.json
+            dist/velopack/*/*.AppImage
+            dist/velopack/*/*.exe
+            dist/velopack/*/*.pkg
+            dist/velopack/*/*.zip
+            dist/velopack/*/*.ps1
           if-no-files-found: error
           # Only the publisher in this run needs the already compressed packages.
           compression-level: 0
