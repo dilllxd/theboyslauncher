@@ -1,4 +1,5 @@
 //! Bounded, non-executing reads of mod manifests and embedded icons. Never extracts a JAR.
+pub mod checks;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,6 +8,7 @@ use std::{io::Read, path::Path};
 pub struct Info {
     pub name: Option<String>,
     pub icon: Option<String>,
+    pub manifest: checks::Manifest,
 }
 fn entry<R: Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
@@ -38,7 +40,7 @@ pub fn inspect(root: &Path, jar: &Path) -> Result<Info> {
         "{:x}",
         Sha256::digest(
             format!(
-                "{}:{}:{:?}",
+                "v2:{}:{}:{:?}",
                 jar.file_name()
                     .context("Missing mod name")?
                     .to_string_lossy(),
@@ -50,7 +52,7 @@ pub fn inspect(root: &Path, jar: &Path) -> Result<Info> {
     );
     let dir = crate::library::child(root, Path::new(".mod-icons"))?;
     let cache = crate::library::child(root, Path::new(&format!(".mod-icons/{key}.json")))?;
-    if let Some(bytes) = crate::cache::read(&cache, 4096) {
+    if let Some(bytes) = crate::cache::read(&cache, 32 * 1024) {
         if let Ok(info) = serde_json::from_slice::<Info>(&bytes) {
             return Ok(info);
         }
@@ -61,6 +63,7 @@ pub fn inspect(root: &Path, jar: &Path) -> Result<Info> {
     let mut logo = None;
     if let Ok(bytes) = entry(&mut z, "fabric.mod.json", 128 * 1024) {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            info.manifest = checks::Manifest::fabric(&v);
             info.name = v["name"].as_str().map(clean);
             logo = v["icon"].as_str().map(str::to_owned).or_else(|| {
                 v["icon"]
@@ -83,6 +86,11 @@ pub fn inspect(root: &Path, jar: &Path) -> Result<Info> {
         for path in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
             if let Ok(bytes) = entry(&mut z, path, 128 * 1024) {
                 if let Ok(v) = std::str::from_utf8(&bytes)?.parse::<toml::Value>() {
+                    info.manifest = checks::Manifest::forge(
+                        &v,
+                        path == "META-INF/neoforge.mods.toml",
+                        z.by_name("META-INF/jarjar/metadata.json").is_ok(),
+                    );
                     if let Some(v) = v
                         .get("mods")
                         .and_then(|a| a.as_array())

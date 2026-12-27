@@ -38,11 +38,15 @@ Desktop preferences in the launcher config's desktop.json include `reduceMotion`
 
 Native packwiz behavior
 
+Check for updates reads the remote pack.toml before asking you to install. The confirmation shows the installed and offered pack versions, plus any changes to Minecraft or the loader family.
+
 Publish index and pack files before publishing the manifest, and preserve exact hashes. The Rust installer verifies manifests, index entries and mod downloads. It uses an ownership ledger for incremental updates, keeps modified or unmanaged files, respects server-only filtering, and preserves optional choices between updates, including changes to mod JAR filenames. No Java packwiz bootstrap is required.
 
 A fresh pack can include default worlds and settings. Later updates leave saves, screenshots, server lists, hotbar presets and personal options alone, even when an earlier launcher recorded those files as pack-owned. Changes to the contents of a world, including new region files, need to be distributed separately.
 
 If the launcher closes during a Store update, choose Retry installation. The launcher checks the previous update record, undoes unfinished changes and starts the update again. If a changed file prevents safe recovery, the launcher keeps the backup in the pack folder under `.packwiz-stage-<id>/.rollback`. Back up both copies before resolving a conflict. The update record covers launcher file changes during installation. Keep separate backups of worlds before opening them with a new Minecraft version.
+
+Edit pack highlights duplicate active mods, explicit conflicts, simple Minecraft version mismatches and missing client requirements. The local scan checks [Fabric](https://docs.fabricmc.net/develop/loader/fabric-mod-json), [Forge](https://docs.minecraftforge.net/en/latest/gettingstarted/modfiles/) and [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/) metadata. It does not run mods or block Play. Bundled libraries, unreadable files and mixed loaders can hide dependencies, so the launcher skips missing-mod warnings when it cannot see the full set. It leaves complex version expressions, snapshots and Quilt dependency rules to the game loader.
 
 After installation or a pack update, optional mods from client packwiz metadata appear as named toggles, including initially disabled optional mods. Initially disabled mods are fetched and hash-verified only when enabled. Disabling retains the JAR for re-enabling. Required pack mods are visible but locked. Existing installations without the metadata sidecar receive that inventory on their next pack update. Unmanaged local JARs can still be toggled. Where available, names and icons are read from Fabric, Quilt, Forge or NeoForge archive metadata off the UI thread, with bounded icon decoding. Missing metadata falls back to a readable name.
 

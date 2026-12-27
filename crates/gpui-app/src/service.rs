@@ -176,7 +176,7 @@ pub enum Message {
     InstallRegistered(String, ProfileSummary),
     CachedCatalog(Vec<crate::store::Pack>),
     Catalog(Option<Vec<crate::store::Pack>>),
-    StoreChecked(crate::store::Pack, bool),
+    StoreUpdateAvailable(crate::store::Pack, String),
     StoreUpdateBlocked(crate::store::Pack),
     Progress(String, Option<u8>),
     AuthUrl(String),
@@ -343,14 +343,12 @@ impl Service {
                     .into_iter()
                     .find(|p| p.id == pack.entry.id)
                     .context("This pack is not installed")?;
-                let available = crate::store_update::check(&pack, &installed).await?;
-                let text = if available {
-                    format!("An update is available for {}", installed.name)
+                if let Some(changes) = crate::store_update::check(&pack, &installed).await? {
+                    self.send(Message::StoreUpdateAvailable(pack, changes))?;
+                    Ok(format!("An update is available for {}", installed.name))
                 } else {
-                    format!("{} is up to date", installed.name)
-                };
-                self.send(Message::StoreChecked(pack, available))?;
-                Ok(text)
+                    Ok(format!("{} is up to date", installed.name))
+                }
             }
             Command::StoreInstall(pack, update) => {
                 let existing = core::load_profiles()?
@@ -1198,12 +1196,12 @@ impl Service {
             return Ok(());
         }
         let required = core::required_java_major_for_minecraft(&p.game_version);
-        let ready =
-            || core::select_java_runtime(&core::discover_java_runtimes(), required).is_some();
-        if ready() {
+        // Running java -version must not occupy the async workers.
+        let ready = || tokio::task::spawn_blocking(move || core::has_compatible_java(required));
+        if ready().await? {
             return Ok(());
         }
-        self.note("Preparing a compatible Java runtime", None);
+        self.note(format!("Getting Java {required} for this pack"), None);
         let entry = core::fetch_recommended_java_runtime_manifest()
             .await?
             .into_iter()
@@ -1218,7 +1216,7 @@ impl Service {
         self.downloads(&plan, "Java").await?;
         core::execute_managed_java_runtime_install(&plan)?;
         ensure!(
-            ready(),
+            ready().await?,
             "Java didn't start after installation. Retry the download."
         );
         Ok(())

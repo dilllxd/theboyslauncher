@@ -1087,7 +1087,7 @@ impl Desktop {
         for (i, m) in files
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.optional || self.show_required)
+            .filter(|(_, m)| m.optional || m.issue.is_some() || self.show_required)
         {
             let icon = if let Some(path) = &m.icon {
                 div()
@@ -1140,6 +1140,9 @@ impl Desktop {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(m.title.clone()),
                             )
+                            .when_some(m.issue.as_ref(), |d, issue| {
+                                d.child(div().text_sm().text_color(rgb(RED)).child(issue.clone()))
+                            })
                             .child(div().text_xs().text_color(rgb(MUTED)).child(if m.optional {
                                 if m.enabled {
                                     "Enabled"
@@ -1183,6 +1186,13 @@ impl Desktop {
             );
         }
         let optional_count = files.iter().filter(|m| m.optional).count();
+        let issues = files.iter().filter(|m| m.issue.is_some()).count();
+        let hidden = files.iter().any(|m| !m.optional && m.issue.is_none());
+        let (heading_text, count) = if issues > 0 {
+            ("Check your mods", issues)
+        } else {
+            ("Optional mods", optional_count)
+        };
         let mut mod_panel = panel()
             .w(px(360.))
             .flex_shrink_0()
@@ -1199,13 +1209,13 @@ impl Desktop {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Optional mods"),
+                            .child(heading_text),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child(optional_count.to_string()),
+                            .child(count.to_string()),
                     ),
             )
             .child(muted("Changes apply when the game is closed."))
@@ -1221,10 +1231,11 @@ impl Desktop {
                 cx,
             )),
             Load::Ready(_) => mod_panel
-                .when(optional_count == 0 && !self.show_required, |panel| {
-                    panel.child(muted("This pack has no optional mods yet."))
-                })
-                .when(files.len() > optional_count, |panel| {
+                .when(
+                    optional_count == 0 && issues == 0 && !self.show_required,
+                    |panel| panel.child(muted("This pack has no optional mods yet.")),
+                )
+                .when(hidden, |panel| {
                     panel.child(
                         self.button(
                             "mods-required",

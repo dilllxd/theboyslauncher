@@ -57,9 +57,36 @@ pub fn apply_blocked(
 }
 
 /// Fetch only pack.toml. No process guard, profile writes, resolution, or downloads.
-pub async fn check(pack: &crate::store::Pack, installed: &ProfileSummary) -> Result<bool> {
+pub async fn check(
+    pack: &crate::store::Pack,
+    installed: &ProfileSummary,
+) -> Result<Option<String>> {
     let info = launcher_core::fetch_packwiz_pack_info(&pack.entry.pack_url).await?;
-    Ok(installed.installed_pack_version.as_deref() != Some(info.pack_version.as_str()))
+    if installed.installed_pack_version.as_deref() == Some(info.pack_version.as_str()) {
+        return Ok(None);
+    }
+
+    let label = |s: &str| crate::model::clean(s).chars().take(48).collect::<String>();
+    let offered = label(&info.pack_version);
+    let mut summary = match installed.installed_pack_version.as_deref() {
+        Some(old) => format!("Pack version {} → {offered}", label(old)),
+        None => format!("Available version {offered}"),
+    };
+    if info.minecraft_version != installed.game_version {
+        summary.push_str(&format!(
+            "\nMinecraft {} → {}",
+            label(&installed.game_version),
+            label(&info.minecraft_version)
+        ));
+    }
+    if info.loader != installed.loader {
+        summary.push_str(&format!(
+            "\n{} → {}",
+            crate::model::loader(&installed.loader),
+            crate::model::loader(&info.loader)
+        ));
+    }
+    Ok(Some(summary))
 }
 
 #[cfg(test)]
@@ -126,13 +153,18 @@ mod tests {
         pack.entry.pack_url = format!("http://{address}/pack.toml");
         let mut installed = crate::model::sample_profiles().remove(0);
         installed.id = "winterpack".into();
+        installed.game_version = "1.20.1".into();
+        installed.loader = shared::ModLoader::Fabric;
         installed.installed_pack_version = Some("1.0".into());
         let before = serde_json::to_value(&installed).unwrap();
-        assert!(check(&pack, &installed).await.unwrap());
+        let summary = check(&pack, &installed).await.unwrap().unwrap();
+        assert!(summary.contains("Pack version 1.0 → 2.0"));
+        assert!(summary.contains("Minecraft 1.20.1 → 1.21.1"));
+        assert!(summary.contains("Fabric → Vanilla"));
         assert_eq!(before, serde_json::to_value(&installed).unwrap());
         assert!(owns_running_process(&running, "winterpack"));
         installed.installed_pack_version = Some("2.0".into());
-        assert!(!check(&pack, &installed).await.unwrap());
+        assert!(check(&pack, &installed).await.unwrap().is_none());
         server.await.unwrap();
     }
 

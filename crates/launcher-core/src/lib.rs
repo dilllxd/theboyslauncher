@@ -31,8 +31,9 @@ pub use downloads::{
 };
 pub use events::LauncherEventLog;
 pub use java::{
-    discover_java_runtimes, fetch_recommended_java_runtime_manifest, inspect_java_runtime,
-    java_runtime_from_version_output, java_runtime_request_from_manifest_entry, parse_java_version,
+    discover_java_runtimes, fetch_recommended_java_runtime_manifest, has_compatible_java,
+    inspect_java_runtime, java_runtime_from_version_output,
+    java_runtime_request_from_manifest_entry, parse_java_version,
     recommended_java_runtime_manifest, required_java_major_for_minecraft, select_java_runtime,
 };
 pub use processes::{

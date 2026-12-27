@@ -44,12 +44,13 @@ pub struct ModFile {
     pub enabled: bool,
     pub title: String,
     pub optional: bool,
+    pub issue: Option<String>,
     pub icon: Option<PathBuf>,
 }
-pub fn mods(id: &str) -> Result<Vec<ModFile>> {
-    mods_at(&profile_root(id)?)
+pub fn mods(profile: &ProfileSummary) -> Result<Vec<ModFile>> {
+    mods_at(&profile_root(&profile.id)?, profile)
 }
-fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
+fn mods_at(root: &Path, profile: &ProfileSummary) -> Result<Vec<ModFile>> {
     let dir = child(root, Path::new("mods"))?;
     let inventory = crate::mod_options::load(root)?;
     let mut inventory_by_path = std::collections::HashMap::with_capacity(inventory.len());
@@ -60,6 +61,7 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
     }
     let owned = crate::packwiz::load(root)?.files;
     let mut files = vec![];
+    let mut manifests = vec![];
     if dir.exists() {
         for e in std::fs::read_dir(&dir)? {
             let e = e?;
@@ -84,7 +86,9 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
                 .icon
                 .and_then(|p| child(root, Path::new(&p)).ok())
                 .filter(|p| p.is_file());
+            manifests.push(info.manifest);
             files.push(ModFile {
+                issue: None,
                 name: n.clone(),
                 title,
                 enabled: n.ends_with(".jar"),
@@ -95,6 +99,7 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
             });
         }
     }
+    crate::mod_metadata::checks::annotate(&mut files, &manifests, profile);
     for m in &inventory {
         if !m.optional
             || !Path::new(&m.relative).starts_with("mods")
@@ -106,6 +111,7 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
         let disabled = child(root, Path::new(&format!("{}.disabled", m.relative)))?;
         if !path.exists() && !disabled.exists() {
             files.push(ModFile {
+                issue: None,
                 name: path
                     .file_name()
                     .context("Missing mod filename")?
@@ -118,7 +124,7 @@ fn mods_at(root: &Path) -> Result<Vec<ModFile>> {
             });
         }
     }
-    files.sort_by_cached_key(|m| (!m.optional, m.title.to_lowercase()));
+    files.sort_by_cached_key(|m| (m.issue.is_none(), !m.optional, m.title.to_lowercase()));
     Ok(files)
 }
 fn clean_mod_filename(n: &str) -> String {
@@ -343,10 +349,11 @@ mod tests {
     fn mod_scan_distinguishes_an_unreadable_inventory_from_an_empty_list_and_recovers() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        assert!(mods_at(root).unwrap().is_empty());
+        let profile = crate::model::sample_profiles().remove(0);
+        assert!(mods_at(root, &profile).unwrap().is_empty());
         let inventory = root.join(".pack-mods.json");
         std::fs::write(&inventory, b"truncated").unwrap();
-        assert!(mods_at(root).is_err());
+        assert!(mods_at(root, &profile).is_err());
 
         std::fs::create_dir(root.join("mods")).unwrap();
         std::fs::write(root.join("mods/a.jar.disabled"), b"fixture").unwrap();
@@ -357,12 +364,155 @@ mod tests {
                 "download": {"id": id, "kind": "pack_file", "url": "https://example.invalid/", "destination": id}
             })).collect();
         std::fs::write(inventory, serde_json::to_vec(&entries).unwrap()).unwrap();
-        let mods = mods_at(root).unwrap();
+        let mods = mods_at(root, &profile).unwrap();
         assert_eq!(
             mods.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(),
             ["A", "B"]
         );
         assert!(mods.iter().all(|m| m.optional && !m.enabled));
+    }
+
+    fn put_jar(root: &Path, name: &str, manifest: &str, body: &str) {
+        use std::io::Write;
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        let file = std::fs::File::create(root.join("mods").join(name)).unwrap();
+        let mut jar = zip::ZipWriter::new(file);
+        jar.start_file(manifest, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        jar.write_all(body.as_bytes()).unwrap();
+        jar.finish().unwrap();
+    }
+
+    #[test]
+    fn fabric_inspection_uses_enabled_ids_aliases_and_only_the_active_loader() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut profile = crate::model::sample_profiles().remove(0);
+        profile.loader = ModLoader::Fabric;
+        profile.game_version = "1.21.1".into();
+        let jar = |name, body| put_jar(root, name, "fabric.mod.json", body);
+        jar(
+            "addon.jar",
+            r#"{"id":"addon","depends":{"java":">=17","fabricloader":"*","minecraft":">=1.21 <1.22","shared":"*"},"breaks":{"forge":"*","quilt_loader":"*","legacy":"<2"}} "#,
+        );
+        jar(
+            "library.jar.disabled",
+            r#"{"id":"lib","provides":["shared"]}"#,
+        );
+        jar("server.jar", r#"{"id":"shared","environment":"server"}"#);
+        let scan = || mods_at(root, &profile).unwrap();
+        assert!(scan()[0].issue.as_deref().unwrap().contains("Needs shared"));
+        jar("lib.jar", r#"{"id":"lib","provides":["shared"]}"#);
+        jar("legacy.jar", r#"{"id":"legacy"}"#);
+        assert!(scan().iter().all(|m| m.issue.is_none()));
+        jar("duplicate.jar", r#"{"id":"lib"}"#);
+        jar("conflict.jar", r#"{"id":"problem","breaks":{"addon":"*"}}"#);
+        jar(
+            "outdated.jar",
+            r#"{"id":"old","depends":{"minecraft":"<1.21"}}"#,
+        );
+        let files = scan();
+        assert_eq!(files.iter().filter(|m| m.issue.is_some()).count(), 4);
+        for (file, warning) in [
+            ("lib.jar", "copy"),
+            ("duplicate.jar", "copy"),
+            ("conflict.jar", "addon"),
+            ("outdated.jar", "1.21.1"),
+        ] {
+            let entry = files.iter().find(|m| m.name == file).unwrap();
+            assert!(entry.issue.as_deref().unwrap().contains(warning));
+        }
+    }
+
+    #[test]
+    fn embedded_or_unreadable_libraries_do_not_trigger_absence_warnings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut profile = crate::model::sample_profiles().remove(0);
+        profile.loader = ModLoader::Fabric;
+        put_jar(
+            root,
+            "addon.jar",
+            "fabric.mod.json",
+            r#"{"id":"addon","depends":{"shared":"*"}}"#,
+        );
+        put_jar(
+            root,
+            "bundle.jar",
+            "fabric.mod.json",
+            r#"{"id":"bundle","jars":[{"file":"shared.jar"}]}"#,
+        );
+        assert!(mods_at(root, &profile)
+            .unwrap()
+            .iter()
+            .all(|m| m.issue.is_none()));
+        std::fs::write(root.join("mods/bundle.jar"), b"unreadable").unwrap();
+        assert!(mods_at(root, &profile)
+            .unwrap()
+            .iter()
+            .all(|m| m.issue.is_none()));
+    }
+
+    #[test]
+    fn forge_family_checks_only_client_requirements_and_unconditional_conflicts() {
+        for (loader, manifest, required, optional) in [
+            (
+                ModLoader::Forge,
+                "META-INF/mods.toml",
+                "mandatory=true",
+                "mandatory=false",
+            ),
+            (
+                ModLoader::Neoforge,
+                "META-INF/neoforge.mods.toml",
+                "type='required'",
+                "type='optional'",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let mut profile = crate::model::sample_profiles().remove(0);
+            profile.loader = loader;
+            profile.game_version = "1.21.1".into();
+            put_jar(
+                root,
+                "main.jar",
+                manifest,
+                &format!(
+                    r#"
+[[mods]]
+modId="main"
+[[dependencies.main]]
+modId="optional"
+{optional}
+[[dependencies.main]]
+modId="server"
+side="SERVER"
+{required}
+[[dependencies.main]]
+modId="minecraft"
+versionRange="[1.21,1.22)"
+{required}
+[[dependencies.main]]
+modId="shared"
+{required}
+"#
+                ),
+            );
+            let scan = || mods_at(root, &profile).unwrap();
+            assert!(scan()[0].issue.as_deref().unwrap().contains("Needs shared"));
+            put_jar(
+                root,
+                "lib.jar",
+                manifest,
+                "[[mods]]\nmodId='bundle'\n[[mods]]\nmodId='shared'",
+            );
+            assert!(scan().iter().all(|m| m.issue.is_none()));
+            if profile.loader == ModLoader::Neoforge {
+                put_jar(root,"other.jar",manifest,"[[mods]]\nmodId='other'\n[[dependencies.other]]\nmodId='main'\ntype='incompatible'");
+                assert!(scan()[0].issue.as_deref().unwrap().contains("main"));
+            }
+        }
     }
 
     #[test]
