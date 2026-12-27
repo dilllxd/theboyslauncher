@@ -220,12 +220,29 @@ INSERT INTO instance_launch_overrides VALUES('id',jsonb('{"memory":{"maximum":61
 INSERT INTO profiles VALUES('winter','Winter','1.20.1','forge','47.4.0',NULL,123,100,25,6144,'/java',jsonb('["-Dfoo=bar"]'));"#).unwrap();
         }
         drop(db);
+        for folder in ["winter", "other"] {
+            write(
+                &root,
+                &format!("profiles/{folder}/profile.json"),
+                r#"{"metadata":{"name":"Legacy","game_version":"1.16.5","loader":"vanilla"}}"#,
+            );
+        }
         let before = fs::read(&dbpath).unwrap();
         let s = inspect_source(&root).unwrap().remove(0);
         assert_eq!(s.loader_version.as_deref(), Some("47.4.0"));
         assert_eq!(s.memory_mb, Some(6144));
         assert_eq!(s.jvm_args, ["-Dfoo=bar"]);
         assert_eq!(s.playtime_seconds, Some(125));
+        let profiles = root.join("profiles");
+        for roots in [[root.clone(), profiles.clone()], [profiles, root.clone()]] {
+            let found = scan_sources_in_roots(roots).unwrap();
+            assert_eq!(found.len(), 2);
+            let winter = found.iter().find(|source| source.id == s.id).unwrap();
+            assert_eq!(winter.name, "Winter");
+            assert_eq!(winter.game_version.as_deref(), Some("1.20.1"));
+            assert_eq!(winter.memory_mb, Some(6144));
+            assert!(found.iter().any(|source| source.name == "Legacy"));
+        }
         assert_eq!(fs::read(&dbpath).unwrap(), before);
         assert!(!root.join("app.db-shm").exists());
     }
@@ -371,6 +388,45 @@ async fn execution_copies_offline_and_preserves_source_rejects_changes() {
     assert!(!Path::new(&d.config_dir).join("profiles.json").exists());
 }
 #[tokio::test]
+async fn mrpack_download_completion_leaves_room_for_overrides() {
+    let t = tempfile::tempdir().unwrap();
+    let path = archive(
+        t.path(),
+        "options.mrpack",
+        &[
+            (
+                "modrinth.index.json",
+                r#"{"formatVersion":1,"game":"minecraft","name":"MR","versionId":"v1","files":[],"dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.14"}}"#,
+            ),
+            ("overrides/options.txt", "keep"),
+        ],
+    );
+    let d = dirs(t.path());
+    let plan = plan(inspect_source(&path).unwrap().remove(0), &d);
+    let mut previous = 0;
+    let mut downloaded = false;
+    let report = execute_import_with_progress(&plan, &d, |step, percent| {
+        assert!(
+            percent >= previous,
+            "{step} went from {previous} to {percent}"
+        );
+        if step == "Downloading pack files" {
+            downloaded = true;
+            assert!(percent < 100);
+        }
+        previous = percent;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(downloaded);
+    assert_eq!(
+        fs::read(Path::new(&report.destination_path).join("options.txt")).unwrap(),
+        b"keep"
+    );
+}
+
+#[tokio::test]
 async fn prism_archive_execute_preserves_game_data() {
     let t = tempfile::tempdir().unwrap();
     let p = archive(
@@ -390,7 +446,30 @@ async fn prism_archive_execute_preserves_game_data() {
     let s = inspect_source(&p).unwrap().remove(0);
     let d = dirs(t.path());
     let plan = plan(s, &d);
-    let r = execute_import(&plan, &d).await.unwrap();
+    let mut events = Vec::new();
+    let r = execute_import_with_progress(&plan, &d, |step, percent| {
+        events.push((step.to_owned(), percent));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(
+        events.windows(2).all(|pair| pair[0].1 <= pair[1].1),
+        "{events:?}"
+    );
+    let copying: Vec<_> = events
+        .iter()
+        .filter(|(step, _)| step == "Copying extracted files")
+        .map(|(_, percent)| *percent)
+        .collect();
+    let first = copying[0];
+    let last = *copying.last().unwrap();
+    assert!(
+        copying.iter().any(|&p| first < p && p < last),
+        "{copying:?}"
+    );
+    assert_eq!(r.files_copied, 2);
+    assert_eq!(r.bytes_copied, 14);
     let root = Path::new(&r.destination_path);
     assert_eq!(
         fs::read(root.join("config/config.json")).unwrap(),
@@ -733,7 +812,13 @@ async fn cancellation_mid_copy_rolls_back_and_retry_keeps_source_unchanged() {
 
 #[tokio::test]
 async fn cancellation_during_archive_check_copy_and_extract_leaves_source_retryable() {
-    for stage in ["Checking archive", "Copying archive", "Extracting archive"] {
+    for stage in [
+        "Checking archive",
+        "Copying archive",
+        "Extracting archive",
+        "Checking extracted files",
+        "Copying extracted files",
+    ] {
         let t = tempfile::tempdir().unwrap();
         let zip = archive(
             t.path(),
@@ -745,13 +830,21 @@ async fn cancellation_during_archive_check_copy_and_extract_leaves_source_retrya
                     r#"{"components":[{"uid":"net.minecraft","version":"1.20.1"}]}"#,
                 ),
                 ("Pack/minecraft/options.txt", "unchanged"),
+                ("Pack/minecraft/large.dat", &"x".repeat(192 * 1024)),
             ],
         );
         let before = fs::read(&zip).unwrap();
         let source = inspect_source(&zip).unwrap().remove(0);
         let d = dirs(t.path());
         let p = plan(source, &d);
+        let mut checks = 0;
         let result = execute_import_with_progress(&p, &d, |step, _| {
+            if step == "Checking extracted files" {
+                checks += 1;
+                if checks < 3 {
+                    return Ok(());
+                }
+            }
             ensure!(step != stage, "fixture cancel {stage}");
             Ok(())
         })
@@ -787,7 +880,7 @@ fn copy_verified_accepts_aliased_root_but_rejects_real_escapes() {
     let alias = t.path().join("source-alias");
     symlink(&root, &alias).unwrap();
     let mut files = vec![];
-    collect_files(&root, &root, &mut files, &mut vec![]).unwrap();
+    collect_files(&root, &root, &mut files, &mut vec![], &mut || Ok(())).unwrap();
     let stage = t.path().join("stage");
     copy_verified(&files[0], &alias, &stage, &mut |_| Ok(())).unwrap();
     assert_eq!(fs::read(stage.join("options.txt")).unwrap(), b"safe");
