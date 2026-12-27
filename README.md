@@ -38,4 +38,4 @@ python3 -m unittest discover -s tools -p 'test_*launcher.py'
 python3 -m unittest discover -s tools -p test_windows_manifest.py
 ```
 
-For cross-platform checks, the manual desktop workflow has a verification-only option. Select it explicitly to skip packaging and publication.
+For cross-platform checks, the manual desktop workflow has a verification-only option. Select it explicitly and leave the rehearsal base blank to skip packaging and publication. See [the rehearsal instructions](docs/UPDATES.md#rehearse-an-update-without-publishing) to test installers and deltas.

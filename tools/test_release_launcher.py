@@ -42,7 +42,7 @@ class ReleaseTests(unittest.TestCase):
         pack = next(c for c in commands if c[:2] == ["vpk", "pack"])
         self.assertIn("stable-win-x64", pack)
         self.assertIn("BestSpeed", pack)
-        self.assertTrue(pack[pack.index("--icon") + 1].endswith("/tbl.ico"))
+        self.assertEqual(Path(pack[pack.index("--icon") + 1]).name, "tbl.ico")
         self.assertFalse(any("upload" in c for c in commands))
     def test_dev_linux_feed_is_separate(self):
         commands = self.simulate("Linux", "x86_64", "dev", "0.3.0-dev.1")
@@ -51,7 +51,7 @@ class ReleaseTests(unittest.TestCase):
         commands = self.simulate("Darwin", "arm64", "stable", "0.2.0")
         pack = next(c for c in commands if c[:2] == ["vpk", "pack"])
         self.assertIn("stable-osx-arm64", pack)
-        self.assertTrue(pack[pack.index("--icon") + 1].endswith("/tbl.icns"))
+        self.assertEqual(Path(pack[pack.index("--icon") + 1]).name, "tbl.icns")
         self.assertTrue(pack[pack.index("--packDir") + 1].endswith(".app"))
     def test_rejects_prerelease_in_stable(self):
         with patch("sys.argv", ["release", "0.3.0-dev.1"]):

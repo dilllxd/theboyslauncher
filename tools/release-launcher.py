@@ -75,6 +75,7 @@ def main():
         with urllib.request.urlopen(request, timeout=30) as response:
             json.load(response)
     except urllib.error.HTTPError as error:
+        error.close()
         if error.code != 404:
             raise
         print("No previous feed yet. This platform's first release will be full-only.")

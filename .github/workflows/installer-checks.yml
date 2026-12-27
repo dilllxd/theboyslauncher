@@ -1,0 +1,21 @@
+name: Installer checks
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/installer-checks.yml"
+      - ".github/workflows/launcher-velopack.yml"
+      - ".github/workflows/v4-release-channels.yml"
+      - "tools/*launcher.py"
+      - "tools/*windows*py"
+      - "crates/gpui-app/*.manifest"
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tools -p 'test_*launcher.py'
+      - run: python3 -m unittest discover -s tools -p test_windows_manifest.py
