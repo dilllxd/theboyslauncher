@@ -294,7 +294,7 @@ fn stop(pid: u32) -> Result<()> {
 }
 fn restore(tx: &Transaction) -> Result<()> {
     restore_application(tx)?;
-    restore_config(&tx)?;
+    restore_config(tx)?;
     fs::write(tx.config.join("update-notice.txt"),"That update didn't start properly, so we restored your previous launcher. Your packs and worlds are untouched.")?;
     // Pause retries after rollback. No repeated crash/update loop.
     fs::write(tx.config.join("update-paused"), b"")?;

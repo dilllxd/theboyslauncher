@@ -1535,10 +1535,8 @@ pub fn execute_import_plan(plan: &ImportPlan) -> Result<OperationPlan> {
                 }
             }
         }
-        if source.exists() {
-            if !skipped {
-                copy_path_recursively(&source, &destination)?;
-            }
+        if source.exists() && !skipped {
+            copy_path_recursively(&source, &destination)?;
         }
         let progress = 25 + (((index + 1) * 60) / total) as u8;
         let message = if skipped {
@@ -1761,7 +1759,7 @@ pub async fn fetch_pack_install_profile_from_catalog_entry(
     catalog_entry: &ModpackCatalogEntry,
 ) -> Result<ProfileSummary> {
     let pack_info = fetch_packwiz_pack_info(&catalog_entry.pack_url).await?;
-    pack_profile_from_catalog_entry_and_pack_info(&catalog_entry, &pack_info)
+    pack_profile_from_catalog_entry_and_pack_info(catalog_entry, &pack_info)
 }
 
 fn build_repair_auxiliary_download_plan_for_profile(
@@ -3303,7 +3301,7 @@ pub fn execute_modloader_installer_processor_plans(
     execute_modloader_installer_processor_plans_with_runner_and_events(
         profile_id,
         processors,
-        |spec| run_process_command_spec_to_completion(spec),
+        run_process_command_spec_to_completion,
         |_| Ok(()),
     )
 }
@@ -3319,7 +3317,7 @@ where
     execute_modloader_installer_processor_plans_with_runner_and_events(
         profile_id,
         processors,
-        |spec| run_process_command_spec_to_completion(spec),
+        run_process_command_spec_to_completion,
         on_event,
     )
 }
@@ -4262,7 +4260,7 @@ fn maven_coordinate_artifact_path(coordinate: &str) -> Result<String> {
     let classifier = parts.get(3).map(|classifier| classifier.trim());
     ensure_safe_relative_path(&group.replace('.', "/"), "Maven group path")?;
     ensure_safe_path_segment(artifact, "Maven artifact id")?;
-    ensure_safe_path_segment(&version, "Maven version")?;
+    ensure_safe_path_segment(version, "Maven version")?;
     if let Some(classifier) = classifier {
         ensure_safe_path_segment(classifier, "Maven classifier")?;
     }
@@ -4752,7 +4750,7 @@ async fn fetch_packwiz_pack_file_download_plan_for_entry(
     let pack_info = fetch_packwiz_pack_info(&entry.pack_url).await?;
     let index = fetch_packwiz_index(&entry.pack_url, &pack_info).await?;
     let plan =
-        build_packwiz_pack_file_download_plan_from_index(&entry, &pack_info, &index, directories)?;
+        build_packwiz_pack_file_download_plan_from_index(entry, &pack_info, &index, directories)?;
     Ok((plan, pack_info))
 }
 
@@ -5718,7 +5716,7 @@ fn is_packwiz_metafile_download_item(item: &DownloadItem) -> Result<bool> {
         .map_err(|error| anyhow!("pack file url '{}' is invalid: {error}", item.url))?;
     let file_name = parsed
         .path_segments()
-        .and_then(|segments| segments.last())
+        .and_then(|mut segments| segments.next_back())
         .unwrap_or_default()
         .to_ascii_lowercase();
     Ok(file_name.ends_with(".pw.toml"))
@@ -7958,11 +7956,9 @@ fn curseforge_mod_response_to_discover_result(
     let latest_file = curseforge_select_latest_modpack_file(pack.latest_files.as_slice());
     let latest_version_id = latest_file.map(|file| file.id.to_string());
     let game_versions = latest_file
-        .map(|file| curseforge_file_game_versions(file))
+        .map(curseforge_file_game_versions)
         .unwrap_or_else(|| curseforge_latest_indexes_game_versions(&pack.latest_files_indexes));
-    let loaders = latest_file
-        .map(|file| curseforge_file_loaders(file))
-        .unwrap_or_default();
+    let loaders = latest_file.map(curseforge_file_loaders).unwrap_or_default();
     DiscoverModpackSearchResult {
         provider: "curseforge".to_owned(),
         project_id: pack.id.to_string(),
@@ -8222,7 +8218,7 @@ fn atlauncher_search_results_from_json(
         })
         .filter(|result| query.is_empty() || discover_result_matches_query(result, &query))
         .collect::<Vec<_>>();
-    results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    results.sort_by_cached_key(|result| result.title.to_lowercase());
     results.truncate(limit);
     Ok(results)
 }
@@ -11510,7 +11506,7 @@ fn create_profile_at_path(path: &Path, request: CreateProfileRequest) -> Result<
         java_runtime_override_path: None,
     };
     profiles.push(profile.clone());
-    profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    profiles.sort_by_cached_key(|profile| profile.name.to_lowercase());
     save_profiles_to_path(path, &profiles)?;
     Ok(profile)
 }
@@ -11639,7 +11635,7 @@ fn duplicate_profile_at_path(
 
     let copied_data_dir = copy_profile_data_dir(directories, &source.id, &duplicate.id)?;
     profiles.push(duplicate.clone());
-    profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    profiles.sort_by_cached_key(|profile| profile.name.to_lowercase());
     if let Err(error) = save_profiles_to_path(path, &profiles) {
         if copied_data_dir {
             let _ = remove_profile_data_dir(directories, &duplicate.id);
@@ -11806,7 +11802,7 @@ fn persist_imported_profile_at_path(path: &Path, plan: &ImportPlan) -> Result<Pr
         profiles.push(profile.clone());
     }
 
-    profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    profiles.sort_by_cached_key(|profile| profile.name.to_lowercase());
     save_profiles_to_path(path, &profiles)?;
     Ok(profile)
 }
@@ -11838,7 +11834,7 @@ fn persist_installed_pack_profile_at_path(
         saved_profile = profile.clone();
     }
 
-    profiles.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    profiles.sort_by_cached_key(|profile| profile.name.to_lowercase());
     save_profiles_to_path(path, &profiles)?;
     Ok(saved_profile)
 }
@@ -12476,10 +12472,8 @@ fn apply_instance_cfg_identity(source_path: &Path, identity: &mut ImportIdentity
             "notes" | "Notes" | "description" | "Description" => {
                 set_if_empty(&mut identity.summary, value)
             }
-            "iconKey" | "icon" | "Icon" => {
-                if identity.icon_path.is_none() {
-                    identity.icon_path = resolve_import_icon_reference(source_path, value);
-                }
+            "iconKey" | "icon" | "Icon" if identity.icon_path.is_none() => {
+                identity.icon_path = resolve_import_icon_reference(source_path, value);
             }
             _ => {}
         }
@@ -13029,7 +13023,7 @@ fn pack_profile_from_catalog_entry_and_pack_info(
     let name = entry
         .display_name
         .as_deref()
-        .or_else(|| info.name.as_deref())
+        .or(info.name.as_deref())
         .unwrap_or(entry.instance_name.as_str())
         .trim()
         .to_owned();
