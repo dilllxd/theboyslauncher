@@ -8,10 +8,14 @@ on:
         required: true
         type: string
       verify_only:
-        description: 'Run native regression tests only. Never package or publish a release.'
+        description: 'Test without publishing. Set rehearsal_base to also build and check local packages.'
         required: false
         default: false
         type: boolean
+      rehearsal_base:
+        description: 'Optional previous version for a private delta rehearsal, e.g. 5.0.0-dev.9. Disables all uploads.'
+        type: string
+        default: ''
       channel:
         description: 'Update channel'
         required: true
@@ -40,18 +44,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: gpui-native-complete-v1
-          save-if: ${{ !inputs.verify_only }}
+          save-if: ${{ !inputs.verify_only && inputs.rehearsal_base == '' }}
       - uses: actions/setup-dotnet@v4
-        if: ${{ !inputs.verify_only }}
+        if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
         with:
           dotnet-version: '8.0.x'
       - name: Linux desktop build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2
+          sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev libxcb-keysyms1-dev libwayland-dev libvulkan-dev libfuse2 squashfs-tools
       - name: Install matching Velopack CLI
-        if: ${{ !inputs.verify_only }}
+        if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
         run: dotnet tool install --global vpk --version 1.2.161
       - name: Offline packaging and manifest contract tests
         run: |
@@ -83,22 +87,29 @@ jobs:
         if: inputs.verify_only
         run: cargo test --locked --profile gpui-release -p launcher-core --lib year_versions -- --test-threads=1
       - name: Build and package unsigned installers
-        if: ${{ !inputs.verify_only }}
+        if: ${{ !inputs.verify_only || inputs.rehearsal_base != '' }}
         env:
           THEBOYS_CURSEFORGE_API_KEY: ${{ secrets.THEBOYS_CURSEFORGE_API_KEY }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
         run: python tools/release-launcher.py "$RELEASE_VERSION" --channel "$RELEASE_CHANNEL"
         shell: bash
+      - name: Rebuild and compare packages without uploading
+        if: inputs.rehearsal_base != ''
+        shell: bash
+        env:
+          CANDIDATE: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.rehearsal_base }}
+        run: python tools/rehearse-launcher.py "$CANDIDATE" "$PREVIOUS"
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.verify_only }}
+        if: ${{ !inputs.verify_only && inputs.rehearsal_base == '' }}
         with:
           name: launcher-${{ matrix.os }}
           path: dist/velopack/
           if-no-files-found: error
   # Single serialized publisher prevents competing matrix jobs mutating one release.
   publish:
-    if: github.repository == 'dilllxd/theboyslauncher' && !inputs.verify_only
+    if: github.repository == 'dilllxd/theboyslauncher' && !inputs.verify_only && inputs.rehearsal_base == ''
     needs: package
     runs-on: ubuntu-latest
     permissions:
