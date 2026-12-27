@@ -114,14 +114,33 @@ fn installed_identity() -> (String, Channel) {
 }
 
 fn available_release(
-    check: UpdateCheck,
+    channel: Channel,
+    check: Result<UpdateCheck, velopack::Error>,
 ) -> Result<Option<Box<velopack::UpdateInfo>>, &'static str> {
-    match check {
-        UpdateCheck::RemoteIsEmpty => {
-            Err("No releases are available on this channel yet. We'll check again later.")
+    use velopack::{Error, NetworkError};
+    // GitHub returns 404 until the first release on a platform. Keep the user's
+    // selection and let them decide whether to switch to early builds.
+    let missing = match channel {
+        Channel::Stable => {
+            "No stable release is available yet. You can wait or turn on early updates."
         }
-        UpdateCheck::NoUpdateAvailable => Ok(None),
-        UpdateCheck::UpdateAvailable(info) => Ok(Some(info)),
+        Channel::Dev => "No early release is available yet. We'll check again later.",
+    };
+    match check {
+        Ok(UpdateCheck::RemoteIsEmpty) => Err(missing),
+        Ok(UpdateCheck::NoUpdateAvailable) => Ok(None),
+        Ok(UpdateCheck::UpdateAvailable(info)) => Ok(Some(info)),
+        Err(Error::Network(error)) => match *error {
+            NetworkError::Http(ureq::Error::StatusCode(404)) => Err(missing),
+            NetworkError::Http(
+                ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed,
+            ) => {
+                Err("Couldn't reach the update service. Check your connection and try again later.")
+            }
+            _ => Err("Couldn't reach the update service. We'll try again later."),
+        },
+        Err(Error::Json(_)) => Err("Couldn't read the update list. We'll try again later."),
+        Err(_) => Err("Couldn't check right now. We'll try again later."),
     }
 }
 
@@ -266,10 +285,7 @@ impl Updater {
                     "Can't find the launcher installation. Open the installed launcher to get updates."
                 }
             })?;
-            let check = manager
-                .check_for_updates()
-                .map_err(|_| "Couldn't check right now. We'll try again later.")?;
-            if let Some(info) = available_release(check)? {
+            if let Some(info) = available_release(channel, manager.check_for_updates())? {
                 record_download_progress(&self.state, 0);
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let progress_state = Arc::clone(&self.state);
@@ -431,10 +447,27 @@ mod tests {
     use super::*;
     #[test]
     fn empty_feed_is_not_an_up_to_date_result() {
-        assert!(available_release(UpdateCheck::RemoteIsEmpty).is_err());
-        assert!(available_release(UpdateCheck::NoUpdateAvailable)
-            .unwrap()
-            .is_none());
+        assert!(available_release(Channel::Dev, Ok(UpdateCheck::RemoteIsEmpty)).is_err());
+        assert!(
+            available_release(Channel::Dev, Ok(UpdateCheck::NoUpdateAvailable))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn missing_feed_gives_channel_specific_guidance_but_outages_do_not() {
+        let error = |channel, status| {
+            available_release(channel, Err(ureq::Error::StatusCode(status).into())).unwrap_err()
+        };
+        let missing = error(Channel::Stable, 404);
+        assert_eq!(
+            missing,
+            available_release(Channel::Stable, Ok(UpdateCheck::RemoteIsEmpty)).unwrap_err()
+        );
+        assert!(missing.contains("stable") && missing.contains("early updates"));
+        assert_ne!(error(Channel::Stable, 503), missing);
+        assert_ne!(error(Channel::Dev, 404), missing);
     }
 
     #[test]
