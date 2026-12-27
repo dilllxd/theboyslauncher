@@ -361,8 +361,9 @@ impl Updater {
         }
         Ok(())
     }
-    pub fn startup_apply(&self, game_running: bool) -> Result<()> {
-        if game_running || self.config.join("update-paused").exists() {
+    /// Scan processes only if this launch could actually apply an update.
+    pub fn startup_apply(&self, game_running: impl FnOnce() -> bool) -> Result<()> {
+        if self.config.join("update-paused").exists() {
             return Ok(());
         }
         let channel = self.snapshot().channel;
@@ -370,9 +371,13 @@ impl Updater {
             fs::read(self.config.join("staged-update.json"))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
-        if receipt.is_some_and(|r| validate_receipt(channel, r).is_ok()) {
+        if receipt.is_some_and(|r| validate_receipt(channel, r).is_ok()) && !game_running() {
             self.state.lock().unwrap().ready = true;
-            self.apply(false)?;
+            if let Err(error) = self.apply(false) {
+                // The desktop keeps using this updater if startup apply fails.
+                self.state.lock().unwrap().ready = false;
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -484,6 +489,48 @@ mod tests {
             Channel::Stable.with_saved_choice(config.path()),
             Channel::Dev
         );
+    }
+
+    #[test]
+    fn startup_scans_processes_only_for_a_valid_unpaused_receipt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let updater = Updater::new(dir.path().join("config"))?;
+        let receipt = updater.config.join("staged-update.json");
+        let paused = updater.config.join("update-paused");
+        let no_scan = || panic!("no applicable update");
+        updater.startup_apply(no_scan)?;
+        fs::write(&receipt, "{")?;
+        updater.startup_apply(no_scan)?;
+        let asset = VelopackAsset {
+            FileName: "update-full.nupkg".into(),
+            Type: "Full".into(),
+            ..Default::default()
+        };
+        let channel = updater.snapshot().channel;
+        let other = if channel == Channel::Dev {
+            Channel::Stable
+        } else {
+            Channel::Dev
+        };
+        write_json(&receipt, &(other, &asset))?;
+        updater.startup_apply(no_scan)?;
+        write_json(&receipt, &(channel, &asset))?;
+        fs::write(&paused, "")?;
+        updater.startup_apply(no_scan)?;
+        fs::remove_file(paused)?;
+        let mut scanned = false;
+        updater.startup_apply(|| {
+            scanned = true;
+            true
+        })?;
+        assert!(scanned && receipt.is_file());
+        assert!(!updater.snapshot().ready);
+
+        // A busy updater must not carry a false "restart now" into the desktop.
+        let _busy = updater.operation.lock().unwrap();
+        assert!(updater.startup_apply(|| false).is_err());
+        assert!(!updater.snapshot().ready);
+        Ok(())
     }
 
     #[test]

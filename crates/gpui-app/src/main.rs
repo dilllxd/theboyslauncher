@@ -228,6 +228,7 @@ impl Desktop {
     fn new(
         runtime: Arc<tokio::runtime::Runtime>,
         started: std::time::Instant,
+        startup: Startup,
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::sync_channel(128);
@@ -248,23 +249,22 @@ impl Desktop {
         })
         .detach();
         let settings = model::default_settings();
-        let args: Vec<String> = std::env::args().collect();
-        let preview = args.iter().any(|a| a == "--preview");
-        let page = args
-            .windows(2)
-            .find(|w| w[0] == "--page")
-            .map(|w| Page::from_name(&w[1]))
-            .unwrap_or(Page::Home);
+        let Startup {
+            args,
+            preview,
+            config,
+            updater,
+        } = startup;
         let requested = args
             .windows(2)
             .find(|w| w[0] == "--page")
             .map(|w| w[1].as_str())
             .unwrap_or("home");
-        let mut preferences = if preview {
-            store::Preferences::default()
-        } else {
-            store::load_preferences()
-        };
+        let page = Page::from_name(requested);
+        let mut preferences = config
+            .as_deref()
+            .map(store::load_preferences)
+            .unwrap_or_default();
         let mut packs = store::parse(store::BUNDLED.as_bytes()).unwrap_or_default();
         if preview {
             // Screenshot/animation fixtures cannot perform real installs or launches.
@@ -288,13 +288,6 @@ impl Desktop {
                 }
             }
         }
-        let updater = if preview {
-            None
-        } else {
-            launcher_core::prepare_launcher_directories()
-                .ok()
-                .and_then(|d| launcher_update::Updater::new(d.config_dir.into()).ok())
-        };
         let mut update_state = updater.as_ref().map(|u| u.snapshot()).unwrap_or_default();
         if preview {
             update_state.text = "Ready when you are. Your game can keep running.".into();
@@ -527,14 +520,8 @@ impl Desktop {
         if requested == "pack-detail" {
             app.page = Page::Discover;
         }
-        if !preview {
-            if let Ok(d) = launcher_core::prepare_launcher_directories() {
-                if let Some(notice) =
-                    launcher_update::take_notice(std::path::Path::new(&d.config_dir))
-                {
-                    app.status = notice;
-                }
-            }
+        if let Some(notice) = config.as_deref().and_then(launcher_update::take_notice) {
+            app.status = notice;
         }
         if requested == "library-edit" {
             app.load_editor(cx);
@@ -1850,7 +1837,46 @@ fn java_running() -> bool {
                 && matches!(name.as_str(), "tbl-desktop" | "tbl-desktop.exe"))
     })
 }
+
+struct Startup {
+    args: Vec<String>,
+    preview: bool,
+    config: Option<std::path::PathBuf>,
+    updater: Option<launcher_update::Updater>,
+}
+
+impl Startup {
+    fn load(args: Vec<String>) -> Self {
+        let preview = args.iter().any(|arg| arg == "--preview");
+        let config = if preview {
+            None
+        } else {
+            launcher_core::prepare_launcher_directories()
+                .ok()
+                .map(|dirs| std::path::PathBuf::from(dirs.config_dir))
+        };
+        let updater = config
+            .as_ref()
+            .and_then(|path| launcher_update::Updater::new(path.clone()).ok());
+        if let Some(updater) = &updater {
+            if !args.iter().any(|arg| arg == "--launcher-update-health") {
+                if let Err(error) = updater.startup_apply(java_running) {
+                    eprintln!("Update deferred: {error:#}");
+                }
+            }
+        }
+        Self {
+            args,
+            preview,
+            config,
+            updater,
+        }
+    }
+}
+
 fn main() {
+    // Include staged update checks in --startup-report's first-frame time.
+    let started = std::time::Instant::now();
     match launcher_update::early_start() {
         Ok(true) => return,
         Ok(false) => {}
@@ -1860,16 +1886,7 @@ fn main() {
         }
     }
     velopack_start();
-    if !std::env::args().any(|a| a == "--preview" || a == "--launcher-update-health") {
-        if let Ok(d) = launcher_core::prepare_launcher_directories() {
-            if let Ok(u) = launcher_update::Updater::new(d.config_dir.into()) {
-                if let Err(e) = u.startup_apply(java_running()) {
-                    eprintln!("Update deferred: {e:#}");
-                }
-            }
-        }
-    }
-    let started = std::time::Instant::now();
+    let startup = Startup::load(std::env::args().collect());
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1903,7 +1920,7 @@ fn main() {
                 if let Err(error) = branding::set_native_icon(window) {
                     eprintln!("Could not set app icon: {error:#}");
                 }
-                let view = cx.new(|cx| Desktop::new(runtime, started, cx));
+                let view = cx.new(|cx| Desktop::new(runtime, started, startup, cx));
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |app, cx| app.allow_window_close(window, cx))
