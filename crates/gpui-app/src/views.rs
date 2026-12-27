@@ -2768,9 +2768,12 @@ impl Desktop {
             .min_h_0()
             .relative()
             .flex()
-            .child(sidebar)
+            .when(!self.onboarding.importing(), |d| d.child(sidebar))
             .child(workspace)
             .child(rail);
+        if self.onboarding.welcoming() {
+            body = self.welcome_view(window.viewport_size().height, cx);
+        }
         if self.modal.is_some() {
             body = body.child(self.modal_view(cx));
         }

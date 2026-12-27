@@ -7,6 +7,7 @@ pub(super) struct Icons;
 
 // Name, square view box, stroke width (zero for filled shapes), path.
 const MARKS: &[(&str, u8, f32, &str)] = &[
+    ("import",24,2.,"M12 3V15M6 9L12 15L18 9M3 14V21H21V14"),
     ("home", 20, 1.55, "M2 8L10 2L18 8V18H12V12H8V18H2Z"),
     ("library", 20, 1.55, "M3 3V17M7 3V17M11 3V17M14 4L18 17"),
     (

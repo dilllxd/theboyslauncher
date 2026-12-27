@@ -153,7 +153,7 @@ pub enum Command {
     Install(DiscoverModpackSearchResult),
     Prepare(ProfileSummary),
     Play(ProfileSummary),
-    Login,
+    Login(tokio::sync::oneshot::Receiver<()>),
     AccountSwitch(String),
     AccountRemove(String),
     ImportScan,
@@ -161,6 +161,7 @@ pub enum Command {
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
+    WelcomeSources(Vec<core::imports::ImportSource>),
     PackDetails(std::collections::HashMap<String, crate::library::PackDetails>),
     Artwork(String, crate::library::PackDetails),
     ProfileEdited(ProfileSummary, crate::ram::Policy),
@@ -183,6 +184,7 @@ pub enum Message {
     StoreUpdateBlocked(crate::store::Pack),
     Progress(String, Option<u8>),
     AuthUrl(String),
+    AuthReceived,
     Snapshot(Vec<ProfileSummary>, LauncherSettings, Option<String>),
     DiscoveryOrigins(std::collections::HashMap<String, (String, String)>),
     Search(Vec<DiscoverModpackSearchResult>),
@@ -323,7 +325,7 @@ impl Service {
     }
     pub async fn run(&self, command: Command) {
         // Error strings from OAuth/HTTP clients may include credentials or callback codes.
-        let sensitive = matches!(command, Command::Login);
+        let sensitive = matches!(command, Command::Login(_));
         let refreshing = matches!(command, Command::Refresh);
         let result = self.execute(command).await;
         let result = result.map_err(|e| {
@@ -607,9 +609,9 @@ impl Service {
                 self.queue_install(profile, InstallSource::Provider(hit))?;
                 Ok("Installing pack".into())
             }
-            Command::Login => {
+            Command::Login(cancel) => {
                 let _account = self.account_lock.lock().await;
-                self.login().await?;
+                self.login(cancel).await?;
                 self.snapshot()?;
                 Ok("Microsoft account connected".into())
             }
@@ -1526,7 +1528,7 @@ impl Service {
             committed: false,
         })
     }
-    async fn login(&self) -> Result<()> {
+    async fn login(&self, cancel: tokio::sync::oneshot::Receiver<()>) -> Result<()> {
         let v4 = TcpListener::bind("127.0.0.1:53682").await.ok();
         let v6 = TcpListener::bind("[::1]:53682").await.ok();
         ensure!(
@@ -1544,7 +1546,11 @@ impl Service {
         };
         self.note(status, None);
         tokio::time::timeout(Duration::from_secs(180), async {
-            let plan = callback::receive(v4.as_ref(), v6.as_ref(), &flow).await?;
+            let plan = tokio::select! {
+                result = callback::receive(v4.as_ref(), v6.as_ref(), &flow) => result?,
+                _ = cancel => return Err(core::MicrosoftSignInCancelled.into()),
+            };
+            self.send(Message::AuthReceived)?;
             let tokens = core::exchange_microsoft_authorization_code(plan).await?;
             core::authenticate_and_save_minecraft_session(&tokens).await?;
             Ok::<(), anyhow::Error>(())
