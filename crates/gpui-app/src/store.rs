@@ -1,5 +1,5 @@
 //! Backwards-compatible first-party catalog and opt-in provider registry.
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use shared::ModpackCatalogEntry;
 use std::{
