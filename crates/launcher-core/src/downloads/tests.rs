@@ -2,6 +2,9 @@ use super::*;
 use crate::tests::{
     generated_forge_version_json_fixture, http_response, serve_http_responses, write_zip_archive,
 };
+use md5::Md5;
+use sha2::Sha512;
+use std::fs;
 use std::sync::atomic::Ordering;
 
 #[tokio::test]
@@ -273,8 +276,8 @@ fn download_item_writer_validates_sha512_and_md5() {
         url: "https://example.invalid/config/example.toml".to_owned(),
         sha1: None,
         sha256: None,
-        sha512: Some(sha512_hex(bytes)),
-        md5: Some(md5_hex(bytes)),
+        sha512: Some(format!("{:x}", Sha512::digest(bytes))),
+        md5: Some(format!("{:x}", Md5::digest(bytes))),
         murmur2: None,
         size: Some(bytes.len() as u64),
         destination: display_path(&root.path().join("config/example.toml")),
@@ -332,7 +335,7 @@ fn download_item_writer_validates_murmur2() {
         sha256: None,
         sha512: None,
         md5: None,
-        murmur2: Some(murmur2_fingerprint(bytes).to_string()),
+        murmur2: Some("1066292213".into()),
         size: Some(bytes.len() as u64),
         destination: display_path(&root.path().join("mods/example.jar")),
     };
@@ -364,9 +367,26 @@ fn download_item_writer_rejects_murmur2_mismatch() {
 }
 
 #[test]
-fn murmur2_fingerprint_ignores_curseforge_whitespace_bytes() {
-    assert_eq!(
-        murmur2_fingerprint(b"abc"),
-        murmur2_fingerprint(b"a b\r\n\tc")
-    );
+fn murmur2_fingerprint_ignores_whitespace_across_buffer_boundaries() {
+    for (bytes, expected) in [
+        (Vec::new(), "1540447798"),
+        (b"a".to_vec(), "626045324"),
+        (b"a b".to_vec(), "1692487918"),
+        (b"a b\r\n\tc".to_vec(), "1621425345"),
+        (b"ab\tcd".repeat(16001), "3805376273"),
+    ] {
+        let item = DownloadItem {
+            id: "fingerprint".into(),
+            kind: DownloadKind::PackFile,
+            url: String::new(),
+            destination: String::new(),
+            sha1: None,
+            sha256: None,
+            sha512: None,
+            md5: None,
+            murmur2: Some(expected.into()),
+            size: None,
+        };
+        validate_download_bytes(&item, &bytes).unwrap();
+    }
 }
