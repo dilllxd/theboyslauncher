@@ -27,7 +27,7 @@ pub struct Policy {
 pub struct Choice {
     pub heap: u32,
     pub initial: u32,
-    pub explanation: String,
+    pub explanation: &'static str,
     pub warning: Option<String>,
 }
 pub fn pick(m: Machine, p: Policy) -> Choice {
@@ -63,16 +63,16 @@ pub fn pick(m: Machine, p: Policy) -> Choice {
         None
     };
     let reason = if p.manual_mb.is_some() {
-        "your manual setting"
+        "Set manually"
     } else if heap >= recommended {
-        "recommended for this pack"
+        "Recommended for this pack"
     } else {
-        "leaving room for your PC"
+        "Adjusted to leave memory for other apps"
     };
     Choice {
         heap,
         initial: heap.min(1024),
-        explanation: format!("Using {} GB, {reason}", gb(heap)),
+        explanation: reason,
         warning,
     }
 }

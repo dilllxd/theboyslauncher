@@ -1530,15 +1530,14 @@ impl Desktop {
                             .when_some(m.issue.as_ref(), |d, issue| {
                                 d.child(div().text_sm().text_color(rgb(RED)).child(issue.clone()))
                             })
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(if m.optional {
-                                if m.enabled {
-                                    "Enabled"
-                                } else {
-                                    "Disabled"
-                                }
-                            } else {
-                                "Required by this pack"
-                            })),
+                            .when(!m.optional, |row| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child("Required by this pack"),
+                                )
+                            }),
                     )
                     .child(if m.optional {
                         self.button(
