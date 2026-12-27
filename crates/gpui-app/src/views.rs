@@ -785,17 +785,24 @@ impl Desktop {
         };
         let source = self.packs.iter().find(|s| s.entry.id == p.id);
         let pending = self.pending_installs.contains_key(&p.id);
-        let unfinished = self
-            .preparations
-            .get(&p.id)
-            .is_some_and(|(text, _, _)| text != "Ready to play");
+        let installation = self.preparations.get(&p.id);
+        let installing = installation.is_some_and(|(_, _, active)| *active);
+        let unfinished =
+            installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
+        let state = if installing {
+            "Installing"
+        } else if unfinished {
+            "Incomplete"
+        } else {
+            "Installed"
+        };
         let mut detail=unclipped_panel().flex_1().min_w_0().flex().flex_col()
             .child(div().h(px(240.)).min_h(px(240.)).max_h(px(240.)).overflow_hidden().child(self.art(self.selected,Some(&p.id))))
             .child(div().p_6().flex().flex_col().gap_5()
                 .child(div().flex().items_center().gap_3()
                     .child(div().flex_1().min_w_0().child(title(p.name.clone())))
                     .child(div().text_sm().text_color(rgb(MUTED)).child(model::last_played(p.last_played.as_deref())))
-                    .child(pill(if unfinished { "Installing" } else { "Installed" })))
+                    .child(pill(state)))
                 .child(div().text_color(rgb(MUTED)).child(source.and_then(|s|s.entry.description.clone()).unwrap_or_else(||"Your personal Minecraft pack. Adjust its memory and mods in Pack settings.".into())))
                 .child(div().py_4().border_y_1().border_color(rgb(EDGE)).flex().gap_5()
                     .child(self.metric("Minecraft",p.game_version.clone()).flex_1())
@@ -847,7 +854,7 @@ impl Desktop {
                         "Check for updates",
                         Act::UpdatePack,
                         false,
-                        !self.busy,
+                        !self.busy && !unfinished,
                         cx,
                     ))
                 }),

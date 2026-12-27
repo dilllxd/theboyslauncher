@@ -167,6 +167,28 @@ pub struct Service {
     progress_state: Arc<std::sync::Mutex<PreparationProgress>>,
     cancelled: Arc<AtomicBool>,
 }
+fn operation_error(error: &anyhow::Error) -> String {
+    use std::io::ErrorKind;
+    if let Some(io) = error.downcast_ref::<std::io::Error>() {
+        match io.kind() {
+            ErrorKind::StorageFull => return "There isn’t enough space. Free up space and try again.".into(),
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => return "The launcher can’t access a file it needs. Check your folder permissions and try again.".into(),
+            _ => {}
+        }
+    }
+    // HTTP errors may include signed URLs. Keep them off the status bar.
+    if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+        return if http.is_timeout() || http.is_connect() {
+            "Couldn’t connect. Check your internet connection and try again.".into()
+        } else if http.status() == Some(reqwest::StatusCode::NOT_FOUND) {
+            "This file is no longer available. Refresh the pack and try again.".into()
+        } else {
+            "Couldn’t load the requested data. Try again in a few minutes.".into()
+        };
+    }
+    error.to_string()
+}
+
 fn install_error_text(prefix: &str, error: &str) -> String {
     if error == crate::packwiz::CHANGED_WHILE_DOWNLOADING {
         error.to_owned()
@@ -236,7 +258,7 @@ impl Service {
             } else if sensitive {
                 "Sign-in failed. Check your connection and sign in again.".to_owned()
             } else {
-                format!("{e:#}")
+                operation_error(&e)
             }
         });
         let _ = self.send(Message::Done(result));
@@ -585,7 +607,7 @@ impl Service {
     pub fn report_install_error(&self, id: &str, error: anyhow::Error) -> Result<()> {
         self.send(Message::Preparation(
             id.into(),
-            install_error_text("Installation failed", &format!("{error:#}")),
+            install_error_text("Installation failed", &operation_error(&error)),
             None,
             false,
         ))
@@ -772,7 +794,7 @@ impl Service {
                 Err(error) => Ok(Err(error)),
             };
             let result = match result {
-                Ok(r) => r.map_err(|e| format!("{e:#}")),
+                Ok(r) => r.map_err(|e| operation_error(&e)),
                 Err(_) => Err("Preparation ended unexpectedly. Try Prepare again.".into()),
             };
             let _order = service.job_start.lock().unwrap_or_else(|e| e.into_inner());
@@ -1550,6 +1572,20 @@ mod tests {
             let message = session_refresh_error_text(&error);
             assert!(message.contains("still saved"));
             assert!(!message.contains("Sign in again"));
+        }
+    }
+
+    #[test]
+    fn wrapped_disk_errors_give_recovery_steps_without_internal_paths() {
+        for (kind, expected) in [
+            (std::io::ErrorKind::StorageFull, "Free up space"),
+            (std::io::ErrorKind::PermissionDenied, "permissions"),
+        ] {
+            let error =
+                anyhow::Error::new(std::io::Error::from(kind)).context("internal file path");
+            let text = operation_error(&error);
+            assert!(text.contains(expected));
+            assert!(!text.contains("internal file path"));
         }
     }
 
