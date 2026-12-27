@@ -472,7 +472,7 @@ fn format_download_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{downloads::tests::fixture, sha1_hex};
+    use crate::{downloads::sha1_hex, downloads::tests::fixture};
     use std::{
         fs,
         path::Path,

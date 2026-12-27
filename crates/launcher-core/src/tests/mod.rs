@@ -15,7 +15,7 @@ use crate::{
     accounts::minecraft_session_path,
     java::JAVA_RUNTIME_DISCOVERY_OVERRIDE,
     processes::{classpath_entries, launch_plan_argument_value},
-    profiles::{create_profile_at_path, save_profiles_to_path},
+    profiles::{create_profile_at_path, profiles_path, save_profiles_to_path},
 };
 use shared::{
     CreateProfileRequest, DeleteProfileRequest, JavaRuntimeSource, JavaRuntimeSummary, PackStatus,

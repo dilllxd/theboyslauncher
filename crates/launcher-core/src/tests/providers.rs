@@ -1,4 +1,38 @@
 use super::*;
+use crate::atlauncher::{
+    atlauncher_install_plan_from_config_json, atlauncher_search_results_from_json,
+    latest_atlauncher_version_id_from_packs_json,
+};
+use crate::curseforge::{
+    curseforge_download_plan_from_file, curseforge_exact_project_file_download_plan,
+    curseforge_exact_project_id_query, curseforge_file_from_file_json,
+    curseforge_keyless_search_results, curseforge_manifest_download_item_from_resolved_file,
+    curseforge_project_id_from_search_json, curseforge_search_result_from_project_json,
+    curseforge_search_results_from_json, curseforge_slug_file_download_plan,
+    curseforge_slug_latest_download_plan, CurseForgeFileHashResponse, CurseForgeFileResponse,
+    CurseForgeManifestFile,
+};
+use crate::discovery::{
+    discover_provider_result_from_query, ftb_private_code_from_all_sources_query,
+    interleave_discover_provider_results,
+};
+use crate::ftb::{
+    ftb_install_plan_from_version_json, ftb_legacy_metadata_from_xml,
+    ftb_legacy_search_results_from_xml, ftb_modpack_ids_from_index_json,
+    ftb_search_result_from_pack_json, latest_ftb_version_id_from_pack_json,
+};
+use crate::modrinth::{
+    modrinth_archive_resolution_from_version_json, modrinth_archive_resolution_from_versions_json,
+    modrinth_search_results_from_json,
+};
+use crate::technic::{
+    extract_technic_zip_root_to_profile, technic_search_results_from_json,
+    technic_solder_download_plan_from_build_json, TechnicModpackMetadata,
+};
+use shared::{
+    DiscoverModpackSearchResult, DownloadKind, DownloadPlan, InstallDiscoveredModpackRequest,
+    LauncherOperation,
+};
 
 #[test]
 fn modrinth_search_results_keep_modpack_hits_and_loader_summary() {

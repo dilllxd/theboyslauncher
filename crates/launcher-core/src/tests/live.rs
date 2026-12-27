@@ -1,4 +1,12 @@
 use super::*;
+use crate::java::required_java_major_for_profile_version;
+use crate::launch::load_cached_minecraft_version_details;
+use crate::loaders::{
+    build_modloader_download_plan_for_profile, load_cached_modloader_launch_metadata,
+};
+use shared::{
+    DownloadItem, DownloadKind, DownloadPlan, LaunchPlan, ManagedProcessState, ServerLaunchTarget,
+};
 
 #[tokio::test]
 #[ignore = "hits live modpacks.dylan.lol and packwiz metadata endpoints"]

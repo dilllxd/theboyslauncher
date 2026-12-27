@@ -1,4 +1,12 @@
 use super::*;
+use crate::loaders::{
+    build_modloader_download_plan_for_profile,
+    build_modloader_download_plan_for_profile_and_version,
+};
+use crate::operations::append_modloader_items_for_pack_info;
+use crate::packwiz::{pack_file_download_item, CuratedPackFile};
+use shared::{DownloadItem, DownloadKind, DownloadPlan, LauncherOperation, MinecraftVersionType};
+use std::collections::HashMap;
 
 #[test]
 fn minecraft_manifest_resolves_latest_release_by_default() {

@@ -1,4 +1,6 @@
 use super::*;
+use crate::packwiz::build_curated_pack_file_download_plan_from_entry;
+use shared::{LauncherOperation, ServerLaunchTarget};
 
 #[test]
 fn snapshot_contains_local_launcher_data_without_demo_friends() {

@@ -1,4 +1,12 @@
 use super::*;
+use crate::curseforge::curseforge_download_url;
+use crate::modrinth::{modrinth_version_api_url, modrinth_version_download_item_from_json};
+use crate::packwiz::{
+    build_packwiz_pack_file_download_plan_from_index, fetch_packwiz_index,
+    packwiz_metafile_download_item, packwiz_metafile_local_resolution, parse_packwiz_index_toml,
+    parse_packwiz_metafile_toml, parse_packwiz_pack_toml,
+};
+use shared::{DownloadItem, DownloadKind, DownloadPlan};
 
 #[test]
 fn packwiz_pack_toml_parses_standard_manifest_versions() {

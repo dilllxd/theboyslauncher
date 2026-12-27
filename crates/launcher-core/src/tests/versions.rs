@@ -1,4 +1,9 @@
 use super::*;
+use crate::java::required_java_major_for_profile_version;
+use crate::launch::build_launch_plan_for_profile_with_version_details;
+use crate::loaders::build_modloader_download_plan_for_profile_and_version;
+use crate::modrinth::{modrinth_minecraft_version, ModrinthModpackIndex};
+use shared::DownloadKind;
 
 #[test]
 fn year_versions_accept_official_families_and_reject_unsafe_or_nonsense_ids() {

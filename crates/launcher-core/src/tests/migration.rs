@@ -1,4 +1,8 @@
 use super::*;
+use shared::ImportPlanItemKind;
+use shared::{
+    ImportConflictResolution, ImportPlan, ImportPlanItem, ImportPlanRequest, LauncherOperation,
+};
 
 #[test]
 fn import_plan_reports_copy_candidates_without_mutating() {

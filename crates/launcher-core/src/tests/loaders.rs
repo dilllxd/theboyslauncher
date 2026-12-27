@@ -1,4 +1,20 @@
 use super::*;
+use crate::downloads::sha1_hex;
+use crate::launch::{
+    build_launch_plan_for_profile, cached_minecraft_version_details_path,
+    deduplicate_classpath_entries, minecraft_classpath,
+};
+use crate::loaders::{
+    build_modloader_dependency_download_plan_from_metadata, load_cached_modloader_launch_metadata,
+    modloader_metadata_path, parse_modloader_launch_metadata, ModloaderLaunchMetadata,
+};
+use crate::processors::{
+    execute_modloader_installer_processor_plans_with_runner,
+    execute_modloader_installer_processor_plans_with_runner_and_events,
+    GeneratedModloaderVersionJson, ProcessCompletion,
+};
+use shared::{DownloadItem, DownloadKind, DownloadPlan, LauncherOperation};
+use std::collections::HashMap;
 
 #[test]
 fn modloader_classpath_deduplicates_vanilla_library_entries() {
