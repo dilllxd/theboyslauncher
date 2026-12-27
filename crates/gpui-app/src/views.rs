@@ -1,86 +1,20 @@
 use super::*;
 
-// Draw navigation marks at the window scale, independent of the system font.
 fn nav_icon(page: Page, color: u32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            let mut path = PathBuilder::stroke(px(1.55));
-            let mut stroke = |points: &[(f32, f32)]| {
-                if let Some((&(x, y), rest)) = points.split_first() {
-                    path.move_to(at(x, y));
-                    for &(x, y) in rest {
-                        path.line_to(at(x, y));
-                    }
-                }
-            };
-            match page {
-                Page::Home => stroke(&[
-                    (2., 8.),
-                    (10., 2.),
-                    (18., 8.),
-                    (18., 18.),
-                    (12., 18.),
-                    (12., 12.),
-                    (8., 12.),
-                    (8., 18.),
-                    (2., 18.),
-                    (2., 8.),
-                ]),
-                Page::Library => {
-                    for x in [3., 7., 11.] {
-                        stroke(&[(x, 3.), (x, 17.)]);
-                    }
-                    stroke(&[(14., 4.), (18., 17.)]);
-                }
-                Page::Discover => {
-                    stroke(&[(13.5, 13.5), (18., 18.)]);
-                    let radius = point(px(6.5), px(6.5));
-                    path.move_to(at(2., 8.5));
-                    path.arc_to(radius, px(0.), false, true, at(15., 8.5));
-                    path.arc_to(radius, px(0.), false, true, at(2., 8.5));
-                }
-                Page::Settings => {
-                    for (x, y) in [(7., 5.), (13., 10.), (7., 15.)] {
-                        stroke(&[(2., y), (x - 2., y)]);
-                        stroke(&[(x + 2., y), (18., y)]);
-                        stroke(&[
-                            (x - 2., y),
-                            (x - 2., y - 1.5),
-                            (x + 2., y - 1.5),
-                            (x + 2., y + 1.5),
-                            (x - 2., y + 1.5),
-                            (x - 2., y),
-                        ]);
-                    }
-                }
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(color));
-            }
-        },
-    )
-    .size(px(20.))
-    .flex_shrink_0()
+    svg()
+        .path(match page {
+            Page::Home => "home",
+            Page::Library => "library",
+            Page::Discover => "discover",
+            Page::Settings => "settings",
+        })
+        .text_color(rgb(color))
+        .size(px(20.))
+        .flex_shrink_0()
 }
 
 pub(super) fn play_mark() -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        |bounds, _, window, _| {
-            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            let mut path = PathBuilder::fill();
-            path.move_to(at(2., 1.));
-            path.line_to(at(12., 7.));
-            path.line_to(at(2., 13.));
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(BG));
-            }
-        },
-    )
-    .size(px(14.))
+    svg().path("play").text_color(rgb(BG)).size(px(14.))
 }
 
 // Keep the first frame legible and settle without a repeating animation.

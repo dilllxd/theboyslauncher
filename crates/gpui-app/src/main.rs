@@ -7,6 +7,7 @@ mod console;
 mod create_pack;
 mod editor;
 mod effects;
+mod icons;
 mod import_ui;
 mod import_view;
 mod input;
@@ -2030,7 +2031,8 @@ fn main() {
             .build()
             .expect("background runtime"),
     );
-    Application::new().run(move |cx: &mut App| {
+    let application = Application::new().with_assets(icons::Icons);
+    application.run(move |cx: &mut App| {
         input::bind(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {

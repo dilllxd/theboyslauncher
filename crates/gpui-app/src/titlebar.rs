@@ -214,48 +214,17 @@ impl Desktop {
     }
 }
 
-// Tiny app-drawn line icons, no platform font glyphs or OS-colored buttons.
 fn control_icon(control: WindowControlArea, maximized: bool) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let x = bounds.origin.x;
-            let y = bounds.origin.y;
-            let mut p = PathBuilder::stroke(px(1.2));
-            let mut line = |points: &[(f32, f32)]| {
-                if let Some(&(a, b)) = points.first() {
-                    p.move_to(point(x + px(a), y + px(b)));
-                    for &(a, b) in &points[1..] {
-                        p.line_to(point(x + px(a), y + px(b)));
-                    }
-                }
-            };
-            match control {
-                WindowControlArea::Min => line(&[(4., 8.), (12., 8.)]),
-                WindowControlArea::Max if maximized => {
-                    line(&[(3., 7.), (7., 7.), (7., 3.)]);
-                    line(&[(13., 9.), (9., 9.), (9., 13.)]);
-                    line(&[(3., 13.), (7., 9.)]);
-                    line(&[(13., 3.), (9., 7.)]);
-                }
-                WindowControlArea::Max => {
-                    line(&[(9., 3.), (13., 3.), (13., 7.)]);
-                    line(&[(7., 13.), (3., 13.), (3., 9.)]);
-                    line(&[(9., 7.), (13., 3.)]);
-                    line(&[(7., 9.), (3., 13.)]);
-                }
-                WindowControlArea::Close => {
-                    line(&[(4., 4.), (12., 12.)]);
-                    line(&[(12., 4.), (4., 12.)]);
-                }
-                WindowControlArea::Drag => {}
-            }
-            if let Ok(path) = p.build() {
-                window.paint_path(path, rgb(TEXT));
-            }
-        },
-    )
-    .size(px(16.))
+    svg()
+        .path(match control {
+            WindowControlArea::Min => "minimize",
+            WindowControlArea::Max if maximized => "restore",
+            WindowControlArea::Max => "maximize",
+            WindowControlArea::Close => "close",
+            WindowControlArea::Drag => unreachable!(),
+        })
+        .text_color(rgb(TEXT))
+        .size(px(16.))
 }
 
 #[cfg(target_os = "macos")]
