@@ -39,18 +39,29 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      # Keep the sparse index intact. Cargo can unpack sources from .crate files.
+      NATIVE_CACHE_PATHS: |
+        ~/.cargo/registry/index
+        ~/.cargo/registry/cache
+        target/debug
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
         with:
-          components: rustfmt
-      - run: cargo fmt --all --check
-      - uses: Swatinem/rust-cache@v2
+          components: ${{ runner.os == 'Linux' && 'rustfmt' || '' }}
+      - name: Check workspace formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Restore native dependencies
+        id: deps
+        uses: actions/cache/restore@v4
         with:
-          shared-key: native-${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/integrate' }}
+          path: ${{ env.NATIVE_CACHE_PATHS }}
+          key: native-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          restore-keys: native-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
@@ -62,3 +73,12 @@ jobs:
         run: >-
           cargo test --locked -p theboyslauncher-gpui -p launcher-core
           -p launcher-update -p tbl-log-redact -p shared -- --test-threads=1
+      - name: Remove workspace artifacts before caching
+        if: github.event_name == 'push' && steps.deps.outputs.cache-hit != 'true'
+        run: cargo clean --locked --workspace
+      - name: Save native dependencies for pull requests
+        if: github.event_name == 'push' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.NATIVE_CACHE_PATHS }}
+          key: ${{ steps.deps.outputs.cache-primary-key }}
