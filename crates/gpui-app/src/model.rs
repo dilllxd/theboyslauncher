@@ -187,9 +187,37 @@ pub fn register_profile(
         .unwrap_or(selected.min(profiles.len() - 1))
 }
 
+fn played_at(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let value = value.trim();
+    if let Some(seconds) = value.strip_prefix("unix:") {
+        return chrono::DateTime::from_timestamp(seconds.parse().ok()?, 0);
+    }
+    // Imported launchers use either raw epoch seconds, milliseconds or RFC 3339.
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        return match value.len() {
+            10 => chrono::DateTime::from_timestamp(value.parse().ok()?, 0),
+            13 => chrono::DateTime::from_timestamp_millis(value.parse().ok()?),
+            _ => None,
+        };
+    }
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|d| d.to_utc())
+}
+
+pub fn sort_recent(profiles: &mut [ProfileSummary]) {
+    profiles.sort_by_cached_key(|p| {
+        // Keep unrecognized legacy labels behind dated runs and ahead of unplayed packs.
+        std::cmp::Reverse(p.last_played.as_deref().map(played_at))
+    });
+}
+
 pub fn last_played(value: Option<&str>) -> String {
-    match value.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
-        Some(date) => format!("Last played {}", date.format("%b %-d")),
+    match value.and_then(played_at) {
+        Some(date) => format!(
+            "Last played {}",
+            date.with_timezone(&chrono::Local).format("%b %-d")
+        ),
         None if value.is_some() => "Played before".into(),
         None => "Not played yet".into(),
     }
@@ -209,6 +237,45 @@ mod tests {
         assert_eq!(packs[selected].id, editing);
         let selected = register_profile(&mut other, 0, &old, registered.clone());
         assert_eq!(other[selected].id, registered.id);
+    }
+
+    #[test]
+    fn recent_packs_compare_instants_across_launcher_and_import_formats() {
+        let midnight = "2024-01-01T00:00:00Z";
+        for value in [
+            "unix:1704067200",
+            "1704067200",
+            "1704067200000",
+            "2023-12-31T19:00:00-05:00",
+        ] {
+            assert_eq!(played_at(value), played_at(midnight));
+            assert_eq!(last_played(Some(value)), last_played(Some(midnight)));
+        }
+        let mut packs = sample_profiles();
+        let dates = [
+            Some("Yesterday"),
+            None,
+            Some("unix:1704067199"),
+            Some(midnight),
+        ];
+        for (p, date) in packs.iter_mut().zip(dates) {
+            p.last_played = date.map(str::to_owned);
+        }
+        sort_recent(&mut packs);
+        assert_eq!(
+            packs
+                .iter()
+                .map(|p| p.last_played.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                Some(midnight),
+                Some("unix:1704067199"),
+                Some("Yesterday"),
+                None
+            ]
+        );
+        assert_eq!(last_played(Some("unix:broken")), "Played before");
+        assert_eq!(last_played(None), "Not played yet");
     }
 
     #[test]

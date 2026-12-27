@@ -645,8 +645,7 @@ impl Desktop {
                         self.profiles.push(p.clone());
                     }
                 }
-                self.profiles
-                    .sort_by(|a, b| b.last_played.cmp(&a.last_played));
+                model::sort_recent(&mut self.profiles);
                 self.selected = selected_id
                     .and_then(|id| self.profiles.iter().position(|p| p.id == id))
                     .unwrap_or(self.selected.min(self.profiles.len().saturating_sub(1)));
