@@ -4716,6 +4716,18 @@ pub async fn fetch_install_auxiliary_download_plan_for_pack_profile(
     Ok(plan)
 }
 
+/// Resolve the profile, file plan and loader pin from one manifest revision.
+pub async fn resolve_packwiz_install(
+    entry: &ModpackCatalogEntry,
+    directories: &LauncherDirectories,
+) -> Result<(ProfileSummary, DownloadPlan, Option<String>)> {
+    let (mut plan, info) =
+        fetch_packwiz_pack_file_download_plan_for_entry(entry, directories).await?;
+    let profile = pack_profile_from_catalog_entry_and_pack_info(entry, &info)?;
+    append_modloader_items_for_pack_info(&mut plan, &profile, &info, directories)?;
+    Ok((profile, plan, info.loader_version))
+}
+
 pub async fn fetch_install_auxiliary_download_plan_for_catalog_entry_profile(
     entry: &ModpackCatalogEntry,
     profile: &ProfileSummary,

@@ -26,17 +26,7 @@ pub struct Resolved {
 }
 pub async fn resolve(pack: &Pack, dirs: &LauncherDirectories) -> Result<Resolved> {
     ensure!(crate::store::safe_id(&pack.entry.id), "Unsafe pack id");
-    let info = core::fetch_packwiz_pack_info(&pack.entry.pack_url).await?;
-    let mut profile = core::fetch_pack_install_profile_from_catalog_entry(&pack.entry).await?;
-    // The source metadata, not a guessed latest version, selects the loader.
-    profile.loader = info.loader.clone();
-    profile.game_version = info.minecraft_version.clone();
-    let plan = core::fetch_install_auxiliary_download_plan_for_catalog_entry_profile(
-        &pack.entry,
-        &profile,
-        dirs,
-    )
-    .await?;
+    let (profile, plan, loader_version) = core::resolve_packwiz_install(&pack.entry, dirs).await?;
     let mut files = core::direct_pack_file_download_plan(&plan)?.unwrap_or(DownloadPlan {
         version_id: pack.entry.id.clone(),
         items: vec![],
@@ -69,7 +59,7 @@ pub async fn resolve(pack: &Pack, dirs: &LauncherDirectories) -> Result<Resolved
     };
     Ok(Resolved {
         profile,
-        loader_version: info.loader_version,
+        loader_version,
         files,
         policy,
         mods,
@@ -674,6 +664,58 @@ mod tests {
     #[tokio::test]
     async fn concurrent_unmanaged_arrival_is_preserved() {
         concurrent_change("arrival").await;
+    }
+
+    #[tokio::test]
+    async fn resolve_reads_one_manifest_and_one_index() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let root = tempfile::tempdir()?;
+        let r = root.path().to_string_lossy().into_owned();
+        let dirs = LauncherDirectories {
+            data_dir: format!("{r}/data"),
+            cache_dir: format!("{r}/cache"),
+            config_dir: format!("{r}/config"),
+            log_dir: format!("{r}/logs"),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut pack = crate::store::parse(crate::store::BUNDLED.as_bytes())?.remove(0);
+        pack.entry.pack_url = format!("http://{}/pack.toml", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let index = "hash-format = 'sha256'\nfiles = []\n";
+            let manifest = format!(
+                r#"version = "2.3.7"
+[index]
+file = "index.toml"
+hash-format = "sha256"
+hash = "{:x}"
+[versions]
+forge = "47.4.0"
+minecraft = "1.20.1"
+"#,
+                Sha256::digest(index)
+            );
+            for (path, body) in [("pack.toml", manifest.as_str()), ("index.toml", index)] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(&format!("GET /{path} ")), "{line}");
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                }
+                reader.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let resolved = resolve(&pack, &dirs).await?;
+        server.await?;
+        assert_eq!(
+            resolved.profile.installed_pack_version.as_deref(),
+            Some("2.3.7")
+        );
+        assert_eq!(resolved.profile.loader, ModLoader::Forge);
+        assert_eq!(resolved.loader_version.as_deref(), Some("47.4.0"));
+        Ok(())
     }
 
     #[tokio::test]
