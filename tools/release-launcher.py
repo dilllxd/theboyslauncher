@@ -69,7 +69,14 @@ def main():
     # Compilation and retrieval of the previous package are independent.
     with ThreadPoolExecutor(max_workers=1) as worker:
         previous = worker.submit(prepare_packages, channel, url, out, args.install_vpk)
-        run("cargo", "build", "--locked", "--profile", "gpui-release", "-p", "theboyslauncher-gpui")
+        # Parallelize only our slowest crates on Dev. Preserve dependency
+        # fingerprints, ThinLTO, panic behavior and the stable build command.
+        overrides = []
+        if args.channel == "dev":
+            for crate in ("theboyslauncher-gpui", "launcher-update", "launcher-core"):
+                overrides.extend(["--config", f"profile.gpui-release.package.{crate}.codegen-units=8"])
+        run("cargo", "build", "--locked", "--profile", "gpui-release", "-p", "theboyslauncher-gpui",
+            *overrides)
         previous.result()
     exe = "tbl-desktop.exe" if os_name == "win" else "tbl-desktop"
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
