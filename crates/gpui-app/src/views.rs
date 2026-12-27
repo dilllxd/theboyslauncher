@@ -800,17 +800,8 @@ impl Desktop {
                 div()
                     .id(SharedString::from(format!("library-row-{i}")))
                     .tab_index(0)
-                    .px_2()
-                    .py_2()
                     .h(px(height))
                     .flex_shrink_0()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(if i == self.selected { EDGE } else { PANEL }))
-                    .bg(rgb(if i == self.selected { SELECT } else { PANEL }))
-                    .hover(|d| d.bg(rgb(SELECT)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |app, _, w, cx| app.act(Act::Select(i), w, cx)))
                     .on_key_down(cx.listener(move |app, e: &KeyDownEvent, w, cx| {
                         if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                             app.act(Act::Select(i), w, cx);
@@ -819,7 +810,22 @@ impl Desktop {
                     }))
                     .focus(|d| d.border_color(rgb(LIME)))
                     .when(visible, |row| {
-                        row.flex()
+                        row.px_2()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(if i == self.selected {
+                                theme::DIVIDER
+                            } else {
+                                PANEL
+                            }))
+                            .bg(rgb(if i == self.selected { SELECT } else { PANEL }))
+                            .hover(|d| d.bg(rgb(SELECT)))
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(move |app, _, w, cx| app.act(Act::Select(i), w, cx)),
+                            )
+                            .flex()
                             .items_center()
                             .gap_3()
                             .child(
