@@ -817,7 +817,7 @@ impl Desktop {
             top += height + 4.;
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("library-row-{i}")))
+                    .id(("library-row", i))
                     .tab_index(0)
                     .h(px(height))
                     .flex_shrink_0()
@@ -931,10 +931,31 @@ impl Desktop {
                         )),
                 ),
         );
-        let pack_list = panel()
+        // A div border draws four masked copies of the whole list. A single
+        // quad paints the fill and border together, including on long lists.
+        let pack_list = div()
+            .relative()
+            .overflow_hidden()
             .w(px(280.))
             .flex_shrink_0()
-            .p_4()
+            .p(px(17.))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    |bounds, _, window, _| {
+                        window.paint_quad(quad(
+                            bounds,
+                            px(12.),
+                            rgb(PANEL),
+                            px(1.),
+                            rgb(theme::DIVIDER),
+                            Default::default(),
+                        ));
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .flex()
             .flex_col()
             .gap_4()
@@ -2364,10 +2385,18 @@ impl Desktop {
             .flex_shrink_0()
             .h_full()
             .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(theme::DIVIDER))
+            .pr(px(1.))
+            .relative()
             .flex()
             .flex_col()
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .w(px(1.))
+                    .h_full()
+                    .bg(rgb(theme::DIVIDER)),
+            )
             .child(div().px_3().pt_4().child(nav))
             .child(div().flex_1())
             .when_some(
