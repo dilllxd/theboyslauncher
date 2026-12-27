@@ -6,6 +6,8 @@ TheBoysLauncher is a Minecraft launcher for friends. Sign in with Microsoft, ins
 
 The [development release](https://github.com/dilllxd/theboyslauncher/releases/tag/launcher-dev) has builds for Windows x64, Linux x64 and Apple silicon. These builds are unsigned. See [installation and updates](docs/UPDATES.md) for platform instructions and recovery.
 
+The launcher looks for a compatible Java installation first. If needed, it downloads Java 8, 17, 21 or 25 on Windows and Linux x64, and Java 17, 21 or 25 on Apple silicon. For packs that need Java 8 on Apple silicon, choose an existing compatible Java executable under Edit pack → Advanced → Java location.
+
 ## Develop
 
 The native desktop app lives on `integrate`. The older Tauri frontend remains on `main`. Use stable Rust and the platform dependencies listed in the [desktop workflow](.github/workflows/launcher-velopack.yml).

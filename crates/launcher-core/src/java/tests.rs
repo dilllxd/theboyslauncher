@@ -231,7 +231,14 @@ fn managed_java_candidate_paths_scan_launcher_runtime_layouts() {
     )
     .expect("write nested JDK java fixture");
 
+    let mac_bin = root
+        .path()
+        .join("runtimes/temurin-mac/jdk-21-jre/Contents/Home/bin");
+    fs::create_dir_all(&mac_bin).unwrap();
     let candidates = managed_java_candidate_paths_from_root(root.path().join("runtimes"));
+    assert!(candidates
+        .iter()
+        .any(|(path, _)| *path == mac_bin.join(java_executable_name())));
 
     assert!(candidates
         .iter()
@@ -255,6 +262,20 @@ fn managed_java_candidate_paths_scan_launcher_runtime_layouts() {
 #[test]
 fn recommended_java_manifest_entries_build_download_requests() {
     let manifest = recommended_java_runtime_manifest();
+    for platform in ["linux-x64", "macos-arm64"] {
+        for major in [17, 21, 25] {
+            let runtime = manifest
+                .iter()
+                .find(|e| e.platform == platform && e.major_version == major)
+                .unwrap();
+            assert!(runtime
+                .archive_file_name
+                .as_deref()
+                .unwrap()
+                .ends_with(".tar.gz"));
+            assert!(runtime.url.contains("/jre/"));
+        }
+    }
     let java_21 = manifest
         .iter()
         .find(|entry| entry.major_version == 21)
