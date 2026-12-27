@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::net::TcpListener;
 mod callback;
+pub(crate) mod space;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct PreparationRecipe {
@@ -689,6 +690,10 @@ impl Service {
     }
     async fn import_one(&self, plan: &core::imports::FullImportPlan) -> Result<()> {
         let dirs = core::prepare_launcher_directories()?;
+        space::copying(
+            std::path::Path::new(&plan.destination_path),
+            plan.total_bytes,
+        )?;
         self.phase(0, 20, "Copying pack files");
         let mut reported: Option<(String, u8, std::time::Instant)> = None;
         let report = core::imports::execute_import_with_progress(plan, &dirs, |step, percent| {
@@ -1124,6 +1129,7 @@ impl Service {
         Ok(())
     }
     async fn downloads(&self, plan: &DownloadPlan) -> Result<()> {
+        space::downloads(&plan.items)?;
         let log = core::LauncherEventLog::new();
         core::execute_download_plan_with_event_callback(plan, |event| {
             ensure!(
@@ -1370,6 +1376,7 @@ impl Service {
             let plan =
                 core::build_modrinth_modpack_archive_install_plan(archive, Some(title), &dirs)?;
             reservation = self.reserve_profile(&plan.profile, &dirs)?;
+            space::downloads(&plan.file_download_plan.items)?;
             core::extract_modrinth_modpack_archive(archive, &plan, &dirs)?;
             (plan.profile, plan.loader_version, plan.file_download_plan)
         } else {
@@ -1378,6 +1385,7 @@ impl Service {
             reservation = self.reserve_profile(&plan.profile, &dirs)?;
             let files =
                 core::resolve_curseforge_modpack_mod_download_plan(archive, &plan, &dirs).await?;
+            space::downloads(&files.items)?;
             core::extract_curseforge_modpack_archive(archive, &plan, &dirs)?;
             (plan.profile, plan.loader_version, files)
         };

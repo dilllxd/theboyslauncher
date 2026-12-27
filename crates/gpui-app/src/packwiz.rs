@@ -231,6 +231,7 @@ pub async fn apply(
         staged.destination = child(&stage, relative)?.to_string_lossy().into_owned();
         download.items.push(staged);
     }
+    crate::service::space::downloads(&download.items)?;
     core::execute_download_plan_with_event_callback(&download, |e| {
         note(e.message, e.progress_percent)
     })
