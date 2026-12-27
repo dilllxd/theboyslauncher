@@ -152,7 +152,7 @@ pub enum Command {
     Search(String, String),
     Install(DiscoverModpackSearchResult),
     Prepare(ProfileSummary),
-    Play(ProfileSummary),
+    Play(ProfileSummary, Option<ServerLaunchTarget>),
     Login(tokio::sync::oneshot::Receiver<()>),
     AccountSwitch(String),
     AccountRemove(String),
@@ -161,6 +161,7 @@ pub enum Command {
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
+    ServerChecked(crate::multiplayer::Destination, String),
     WelcomeSources(Vec<core::imports::ImportSource>),
     PackDetails(std::collections::HashMap<String, crate::library::PackDetails>),
     Artwork(String, crate::library::PackDetails),
@@ -594,8 +595,8 @@ impl Service {
                     .map_err(anyhow::Error::msg)?;
                 Ok(format!("{} is ready", p.name))
             }
-            Command::Play(p) => {
-                self.play(&p).await?;
+            Command::Play(p, server) => {
+                self.play(&p, server.as_ref()).await?;
                 self.snapshot()?;
                 Ok(format!("{} is running", p.name))
             }
@@ -1319,7 +1320,11 @@ impl Service {
         }
         Ok(())
     }
-    async fn play(&self, original: &ProfileSummary) -> Result<()> {
+    async fn play(
+        &self,
+        original: &ProfileSummary,
+        server: Option<&ServerLaunchTarget>,
+    ) -> Result<()> {
         let _launch = self.launch_lock.lock().await;
         self.ensure_stopped(&original.id)?;
         ensure!(
@@ -1357,9 +1362,7 @@ impl Service {
         let saved = self.current_minecraft_session().await?;
         let plan = || -> Result<LaunchPlan> {
             match &saved {
-                Some(s) => {
-                    core::build_stored_authenticated_launch_plan(&p.id, &settings, &dirs, s, None)
-                }
+                Some(s) => core::desktop_launch_plan(p, &settings, &dirs, s, server),
                 None => bail!("Sign in with Microsoft at the bottom left to play"),
             }
         };
@@ -2097,7 +2100,7 @@ mod tests {
         p.memory_mb = 1536;
         core::persist_installed_pack_profile(p.clone())?;
         let result = async {
-            service.play(&p).await?;
+            service.play(&p, None).await?;
             tokio::time::sleep(Duration::from_secs(15)).await;
             ensure!(
                 service.ensure_stopped(&p.id).is_err(),

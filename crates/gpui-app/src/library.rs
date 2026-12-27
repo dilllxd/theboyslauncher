@@ -335,7 +335,20 @@ fn save_artwork(root: &Path, bytes: &[u8], ext: &str) -> Result<()> {
     result
 }
 pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdateProfileRequest> {
-    let [name, _, _, ram, java, args, _] = values;
+    let [name, _, _, ram, java, args, server] = values;
+    let saved = p
+        .default_server
+        .as_ref()
+        .map(launcher_core::multiplayer::address)
+        .unwrap_or_default();
+    let changed = saved != server.trim();
+    let target = if changed && !server.trim().is_empty() {
+        Some(launcher_core::multiplayer::parse(&server).map_err(|_| {
+            anyhow::anyhow!("Enter a server address like play.example.com or leave it blank.")
+        })?)
+    } else {
+        None
+    };
     let version = p.game_version.clone();
     let loader = crate::model::loader(&p.loader).to_owned();
     ensure!(
@@ -385,8 +398,8 @@ pub fn edit_request(p: &ProfileSummary, values: [String; 7]) -> Result<UpdatePro
         jvm_args: Some(jvm_args),
         resolution: None,
         clear_resolution: false,
-        default_server: None,
-        clear_default_server: false,
+        default_server: target,
+        clear_default_server: changed && server.trim().is_empty(),
         java_runtime_override_path: (!java.trim().is_empty()).then(|| java.trim().into()),
         clear_java_runtime_override: java.trim().is_empty(),
     })
@@ -644,6 +657,19 @@ modId="shared"
             std::os::unix::fs::symlink("/tmp", root.path().join("linked")).unwrap();
             assert!(child(root.path(), Path::new("linked/file")).is_err());
         }
+    }
+    #[test]
+    fn quick_join_edits_are_explicit_and_reversible() {
+        let mut p = crate::model::sample_profiles().remove(0);
+        let fields = |server: &str| ["Test", "", "", "4096", "", "", server].map(str::to_owned);
+        assert!(edit_request(&p, fields("https://example.com")).is_err());
+        let r = edit_request(&p, fields("play.example:25570")).unwrap();
+        assert_eq!(r.default_server.as_ref().unwrap().port, Some(25570));
+        assert!(!r.clear_default_server);
+        p.default_server = r.default_server;
+        let unchanged = edit_request(&p, fields("play.example:25570")).unwrap();
+        assert!(!unchanged.clear_default_server && unchanged.default_server.is_none());
+        assert!(edit_request(&p, fields("")).unwrap().clear_default_server);
     }
     #[test]
     fn editor_locks_versions_and_keeps_unrelated_fields() {

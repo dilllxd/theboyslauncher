@@ -72,6 +72,28 @@ pub fn build_stored_authenticated_launch_plan(
     )
 }
 
+/// Desktop Play opens the menu. Only an explicit Quick Join may select a server.
+pub fn desktop_launch_plan(
+    profile: &ProfileSummary,
+    settings: &LauncherSettings,
+    directories: &LauncherDirectories,
+    stored_session: &StoredMinecraftSession,
+    target: Option<&ServerLaunchTarget>,
+) -> Result<LaunchPlan> {
+    validate_usable_stored_minecraft_session(stored_session, current_unix_seconds())?;
+    validate_minecraft_session(&stored_session.session)?;
+    validate_settings(settings)?;
+    let mut menu = profile.clone();
+    menu.default_server = None;
+    build_launch_plan_for_profile(
+        &menu,
+        settings,
+        directories,
+        Some(&stored_session.session),
+        target,
+    )
+}
+
 fn build_launch_plan(
     profile_id: &str,
     settings: &LauncherSettings,
@@ -179,7 +201,7 @@ pub(super) fn build_launch_plan_for_profile_with_version_details(
         }
     }
     if let Some(server) = server.or(profile.default_server.as_ref()) {
-        arguments.extend(server_launch_arguments(server)?);
+        arguments.extend(join_arguments(server, version_details)?);
     }
 
     Ok(LaunchPlan {
@@ -802,4 +824,43 @@ pub(super) fn offline_uuid_seed(username: &str) -> String {
     digest[6] = (digest[6] & 0x0f) | 0x30;
     digest[8] = (digest[8] & 0x3f) | 0x80;
     Uuid::from_bytes(digest).simple().to_string()
+}
+
+fn join_arguments(
+    server: &ServerLaunchTarget,
+    details: Option<&MinecraftVersionDetails>,
+) -> Result<Vec<String>> {
+    let legacy = server_launch_arguments(server)?;
+    // Use the game's declared capability so snapshots and year-based versions work.
+    let modern=details.and_then(|d|d.arguments.as_ref()).is_some_and(|a| a.game.iter().any(|arg|
+        matches!(arg,MinecraftArgument::Object(obj) if obj.rules.iter().any(|rule|
+            rule.action==MinecraftRuleAction::Allow && rule.features.as_ref().and_then(|f|f.is_quick_play_multiplayer)==Some(true)
+        ))));
+    if modern {
+        Ok(vec![
+            "--quickPlayMultiplayer".into(),
+            crate::multiplayer::address(server),
+        ])
+    } else {
+        Ok(legacy)
+    }
+}
+
+#[cfg(test)]
+mod multiplayer_tests {
+    use super::*;
+    #[test]
+    fn quick_join_respects_version_capabilities() {
+        let details: MinecraftVersionDetails =
+            serde_json::from_str(include_str!("tests/mojang-year-version.json")).unwrap();
+        let server = crate::multiplayer::parse("play.example:25566").unwrap();
+        assert_eq!(
+            join_arguments(&server, Some(&details)).unwrap(),
+            ["--quickPlayMultiplayer", "play.example:25566"]
+        );
+        assert_eq!(
+            join_arguments(&server, None).unwrap(),
+            ["--server", "play.example", "--port", "25566"]
+        );
+    }
 }

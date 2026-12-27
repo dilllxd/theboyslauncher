@@ -17,6 +17,7 @@ mod library;
 mod mod_metadata;
 mod mod_options;
 mod model;
+mod multiplayer;
 mod onboarding;
 mod packwiz;
 mod path_display;
@@ -111,6 +112,8 @@ enum Act {
     Login,
     CancelLogin,
     CopySignInLink,
+    Join(multiplayer::Destination),
+    CheckServer(multiplayer::Destination),
     Play,
     Prepare,
     Stop,
@@ -223,6 +226,7 @@ struct Desktop {
     running_ids: Vec<String>,
     game_wake: Option<Task<()>>,
     status_process: Option<uuid::Uuid>,
+    server_check: Option<multiplayer::Check>,
     console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
@@ -415,6 +419,7 @@ impl Desktop {
             running_ids: vec![],
             game_wake: None,
             status_process: None,
+            server_check: None,
             console,
             burst_play: None,
             effect_nonce: 0,
@@ -454,6 +459,14 @@ impl Desktop {
                 }
             }
             app.profiles = model::sample_profiles();
+            if requested == "multiplayer" {
+                app.page = Page::Home;
+                app.profiles[0].default_server =
+                    launcher_core::multiplayer::parse("play.example.com").ok();
+                if let Some(target) = multiplayer::Destination::saved(&app.profiles[0]) {
+                    app.check_server(target);
+                }
+            }
             if !args.iter().any(|a| a == "--preview-signed-out") {
                 app.account = Some("Preview".into());
             }
@@ -822,6 +835,7 @@ impl Desktop {
                 self.status = model::clean(&text);
                 self.progress = percent;
             }
+            Message::ServerChecked(target, text) => self.server_checked(target, text),
             Message::WelcomeSources(found) => {
                 if let onboarding::Flow::Welcome(sources) = &mut self.onboarding {
                     *sources = Some(found);
@@ -934,7 +948,8 @@ impl Desktop {
     fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.preview {
             self.status = match &command {
-                Command::Play(p) => format!("Preview: Play {}", p.name),
+                Command::Play(_, Some(_)) => "Preview only. No server contacted.".into(),
+                Command::Play(p, None) => format!("Preview: Play {}", p.name),
                 _ => "Preview only. Open without --preview to use your real library.".into(),
             };
         } else if self.busy {
@@ -1213,11 +1228,13 @@ impl Desktop {
                 }
             }
             Act::Refresh => self.refresh_catalog(false),
+            Act::Join(target) => self.quick_join(target, cx),
+            Act::CheckServer(target) => self.check_server(target),
             Act::Play | Act::Prepare => {
                 if let Some(p) = self.profiles.get(self.selected).cloned() {
                     self.dispatch(
                         if matches!(action, Act::Play) {
-                            Command::Play(p)
+                            Command::Play(p, None)
                         } else {
                             Command::Prepare(p)
                         },
@@ -1752,7 +1769,10 @@ impl Desktop {
                 self.memory_choice().heap.to_string(),
                 p.java_runtime_override_path.clone().unwrap_or_default(),
                 p.jvm_args.join(" "),
-                String::new(),
+                p.default_server
+                    .as_ref()
+                    .map(launcher_core::multiplayer::address)
+                    .unwrap_or_default(),
             ];
             for (f, v) in self.edit_fields.iter().zip(values) {
                 f.update(cx, |f, cx| {

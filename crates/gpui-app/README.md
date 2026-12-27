@@ -54,3 +54,11 @@ DISPLAY=:88 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 ## Validation
 
 Use the [native checks](../../CONTRIBUTING.md#verify-the-combined-change). The ignored real Minecraft acceptance test downloads and runs game code. Only run it with a disposable root and a display when the task requires live verification. [Earlier visual checks](../../docs/history/GPUI_VERIFICATION.md) record one historical environment.
+
+## Playing on a server
+
+Open **Library → Edit pack** and enter the Quick Join server, for example `play.example.com` or `play.example.com:25570`. Clear the field to remove it. **Play** opens the usual Minecraft menu. **Quick Join** launches the pack and asks Minecraft to connect. Home keeps the last pack first and favors another recently played server pack for the second shortcut.
+
+**Check server** asks the saved address for its current player count. The launcher only checks when you select it. The server sees your network address. Private counts, older servers and custom DNS routing can make a count unavailable. Checks use port 25565 unless you supply one. If your server uses a DNS SRV record, enter the actual host and port for status checks.
+
+Use `--preview --page multiplayer` for a simulated server and count. This view makes no server connection.

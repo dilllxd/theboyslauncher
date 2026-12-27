@@ -916,6 +916,28 @@ fn stored_authenticated_launch_plan_uses_persisted_session_identity() {
     )
     .expect("stored session launch should build");
 
+    // A saved Quick Join shortcut must never make normal desktop Play auto-connect.
+    let mut profile = winterpack_profile_fixture();
+    profile.default_server = Some(crate::multiplayer::parse("example.org:25570").unwrap());
+    let desktop = |server| {
+        crate::desktop_launch_plan(&profile, &settings, &directories, &stored_session, server)
+            .unwrap()
+    };
+    let menu = desktop(None);
+    assert!(!menu
+        .arguments
+        .iter()
+        .any(|a| a == "--server" || a == "--quickPlayMultiplayer"));
+    let joined = desktop(profile.default_server.as_ref());
+    assert!(joined
+        .arguments
+        .windows(2)
+        .any(|args| args == ["--server", "example.org"]));
+    assert!(joined
+        .arguments
+        .windows(2)
+        .any(|args| args == ["--port", "25570"]));
+
     assert!(plan
         .arguments
         .windows(2)

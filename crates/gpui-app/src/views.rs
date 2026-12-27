@@ -520,13 +520,7 @@ impl Desktop {
             return self.library_placeholder("Home", cx);
         }
 
-        let played: Vec<_> = self
-            .profiles
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.last_played.is_some())
-            .take(2)
-            .collect();
+        let played = multiplayer::shortcuts(&self.profiles);
         let unplayed: Vec<_> = self
             .profiles
             .iter()
@@ -600,7 +594,10 @@ impl Desktop {
                                     cx,
                                 )),
                         ),
-                    ),
+                    )
+                    .when(p.default_server.is_some(), |d| {
+                        d.child(self.server_controls(p, cx))
+                    }),
             );
         }
         page = page.child(
@@ -1125,6 +1122,9 @@ impl Desktop {
                             .child(self.library_more(pending, cx)),
                     ),
             );
+        if p.default_server.is_some() && !pending {
+            detail = detail.child(self.server_controls(p, cx));
+        }
         if store_pack {
             detail = detail.child(
                 div()
@@ -1394,6 +1394,7 @@ impl Desktop {
                         cx,
                     )),
             )
+            .child(field("Quick Join server (optional)", &self.edit_fields[6]))
             .child(
                 div()
                     .flex()
