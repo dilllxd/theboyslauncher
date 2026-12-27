@@ -1,16 +1,16 @@
 # Native desktop launcher
 
-Local GPUI desktop sibling of the lean TUI. No webview, Tauri runtime, social backend, friends page or bundled browser. GPUI is pinned to crates.io 0.2.2. The original TUI is untouched.
+The native desktop runs on GPUI. Start with [the project map](../../docs/README.md) for module boundaries.
 
 ## Run
 
 ```sh
-cargo run -p theboyslauncher-gpui --profile gpui-release
+cargo run --locked -p theboyslauncher-gpui --bin tbl-desktop -- --preview --page library
 ```
 
-`--preview` uses visibly labelled fictional library/search data and blocks every core operation. It never creates profiles, signs in, installs or launches anything. Screenshots use this flag. Motion capture helpers also accept `--preview-effect snow|boo|none`, `--preview-no-season` and `--preview-reduced-motion`. `--page home|library|library-edit|discover|pack-detail|settings` selects the initial page. `--startup-report` prints milliseconds from main entry until GPUI's first subsequent frame callback.
+`--preview` uses visibly labelled fictional library/search data and blocks every core operation. It never creates profiles, signs in, installs or launches anything. Screenshots use this flag. Motion capture helpers also accept `--preview-effect snow|boo|none`, `--preview-no-season` and `--preview-reduced-motion`. `--page home|library|library-edit|discover|pack-detail|install-progress|settings` selects the initial page. `--startup-report` prints milliseconds from main entry until GPUI's first subsequent frame callback.
 
-The launcher uses the same data root, Microsoft app configuration and launcher-core as the TUI. To test without touching an existing installation, set `THEBOYS_LAUNCHER_ROOT_DIR` to a disposable directory. `THEBOYS_MICROSOFT_CLIENT_ID` can override the shared public OAuth client ID. No credentials or API keys are embedded here.
+The launcher uses the same data root, Microsoft app configuration and launcher-core as the TUI. To test without touching an existing installation, set `THEBOYS_LAUNCHER_ROOT_DIR` to a disposable directory. `THEBOYS_MICROSOFT_CLIENT_ID` can override the shared public OAuth client ID. Release builds embed the CurseForge key at compile time. Use an unkeyed local build for routine testing.
 
 ## Linux startup benchmark
 
@@ -22,11 +22,9 @@ Run `python3 crates/gpui-app/measure.py --library-profiles 128 --idle-seconds 0`
 
 `process_to_library_ms` ends at the next GPUI frame callback after a successful snapshot is rendered on the Library page with the foreground worker idle and no modal open. The script checks the loaded profile count and fails if a marker is missing. This measures when Library actions become available. It excludes the time to process a click and does not wait for every image or network request. `library_ready_ms` uses the same endpoint with the internal start time.
 
-## Real functionality
+## Desktop behavior
 
-Microsoft browser sign-in with loopback callback, sign-in link retry/copy, saved account loading, local library, Modrinth and CurseForge search, pack install confirmation, profile creation, settings validation/save, file preparation, Java discovery/download, game launching and stopping are wired to the same service and launcher-core used by the TUI. Pack downloads and game code execute outside a sandbox; only install trusted packs. CurseForge availability depends on the existing launcher's provider configuration and upstream distribution permissions.
-
-New worlds are regular vanilla Minecraft. Search installs preserve pack loaders via core. The library includes debounced autosave editing, local pack art, named packwiz optional-mod toggles, bounded archive icon parsing off the UI thread, smart memory, and native packwiz updates. Pack versions and loaders are read-only; Java overrides and destructive actions are collapsed. See [the catalog documentation](../../docs/STORE_CATALOG.md). Account removal, remote catalog art and launcher auto-updates are not implemented. Errors and download progress appear in the persistent footer. The close dialog explicitly warns before cancelling work or stopping an active game.
+The [store guide](../../docs/STORE_CATALOG.md) covers pack updates, optional mods, editing and local Recovery. See [installation](../../docs/PACK_INSTALLATION.md) for preparation and cancellation. Microsoft authentication is required to play. The account switcher, game console and [launcher updater](../../docs/UPDATES.md) have separate state from the selected pack.
 
 ## Implementation
 
@@ -49,11 +47,4 @@ DISPLAY=:88 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 
 ## Validation
 
-```sh
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_INCREMENTAL=false cargo check -p theboyslauncher-gpui
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_INCREMENTAL=false cargo clippy -p theboyslauncher-gpui --all-targets --no-deps -- -D warnings
-cargo test -p theboyslauncher-gpui --profile gpui-release -- --test-threads=1
-cargo build -p theboyslauncher-gpui --profile gpui-release
-```
-
-The shared service includes an opt-in real Minecraft acceptance test, ignored by default because it downloads and executes Minecraft and requires a disposable root/display. It is not run automatically. See `VERIFICATION.md` for measured results and actual visual checks.
+Use the [native checks](../../CONTRIBUTING.md#verify-the-combined-change). The ignored real Minecraft acceptance test downloads and runs game code. Only run it with a disposable root and a display when the task requires live verification. [Earlier visual checks](../../docs/history/GPUI_VERIFICATION.md) record one historical environment.

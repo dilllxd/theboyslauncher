@@ -50,7 +50,7 @@ Edit pack highlights duplicate active mods, explicit conflicts, simple Minecraft
 
 After installation or a pack update, optional mods from client packwiz metadata appear as named toggles, including initially disabled optional mods. Initially disabled mods are fetched and hash-verified only when enabled. Disabling retains the JAR for re-enabling. Required pack mods are visible but locked. Existing installations without the metadata sidecar receive that inventory on their next pack update. Unmanaged local JARs can still be toggled. Where available, names and icons are read from Fabric, Quilt, Forge or NeoForge archive metadata off the UI thread, with bounded icon decoding. Missing metadata falls back to a readable name.
 
-Pack settings autosave valid changes after a short debounce. Done waits for saving; invalid drafts remain visible with an error. Minecraft and loader are locked to pack metadata. Advanced contains Java overrides and launch arguments. Danger zone contains base-game repair and confirmed pack removal.
+Pack settings autosave valid changes after a short debounce. Done waits for saving. Invalid drafts stay visible with an error. Minecraft and the loader follow pack metadata. **Advanced options** contains Java location and Extra Java options. **Repair or remove pack** lets you repair game files or confirm removal.
 
 ## Recovery
 
