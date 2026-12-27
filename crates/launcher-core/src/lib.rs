@@ -10742,7 +10742,40 @@ pub fn download_item_matches(path: &Path, item: &DownloadItem) -> Result<bool> {
     }
 
     let bytes = fs::read(path)?;
-    Ok(validate_download_bytes(item, &bytes).is_ok())
+    if validate_download_bytes(item, &bytes).is_err() {
+        return Ok(false);
+    }
+    // Stock Java downloads have no manifest digest. On retry, read through
+    // the archive checksums so a truncated cache cannot block every install.
+    // Fresh downloads are already decompressed by the installer.
+    if item.kind == DownloadKind::JavaRuntimeArchive {
+        return Ok(check_cached_java_archive(path, &bytes).is_ok());
+    }
+    Ok(true)
+}
+
+fn check_cached_java_archive(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut sink = std::io::sink();
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+        ensure!(!archive.is_empty(), "Empty Java archive");
+        for i in 0..archive.len() {
+            std::io::copy(&mut archive.by_index(i)?, &mut sink)?;
+        }
+    } else {
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+        let mut entries = archive.entries()?;
+        ensure!(entries.next().transpose()?.is_some(), "Empty Java archive");
+        for entry in entries {
+            entry?;
+        }
+        // Tar can end before the gzip footer. Check that footer too.
+        std::io::copy(&mut archive.into_inner(), &mut sink)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23756,6 +23789,18 @@ version = "safeVersion"
         assert!(plan_managed_java_runtime_install(&plan).is_err());
     }
 
+    fn check_java_cache_repair(item: &DownloadItem) {
+        let path = Path::new(&item.destination);
+        let valid = fs::read(path).unwrap();
+        fs::write(path, &valid[..valid.len() - 8]).unwrap();
+        assert!(!download_item_matches(path, item).unwrap());
+        assert_eq!(
+            write_download_item_bytes(item, &valid).unwrap(),
+            DownloadOutcome::Downloaded
+        );
+        assert!(download_item_matches(path, item).unwrap());
+    }
+
     #[test]
     fn managed_java_runtime_install_extracts_zip_archive() {
         let root = tempfile::tempdir().expect("tempdir should be available");
@@ -23783,6 +23828,7 @@ version = "safeVersion"
             }],
         };
 
+        check_java_cache_repair(&plan.items[0]);
         let operation =
             execute_managed_java_runtime_install(&plan).expect("runtime archive should install");
 
@@ -23941,6 +23987,7 @@ version = "safeVersion"
             }],
         };
 
+        check_java_cache_repair(&plan.items[0]);
         let operation =
             execute_managed_java_runtime_install(&plan).expect("runtime archive should install");
 
