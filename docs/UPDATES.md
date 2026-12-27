@@ -42,7 +42,7 @@ Tests and builds run in parallel on each platform. Publication waits for all six
 
 The installer workflow compiles the launcher while it installs the pinned Velopack CLI and retrieves the previous package. The same optimized test suite runs during rehearsal and publication. It includes the Windows game process tests and updater recovery tests.
 
-The installer checks workflow prepares separate build and test dependencies on `integrate` when Cargo inputs change. These background jobs only compile, skip compilation on exact hits and never publish. A verification run can refresh the caches on its own branch after eviction or a Rust upgrade. Release jobs only read caches. Only a publishing build receives the CurseForge key. A cold run still builds from source and can take longer.
+The installer checks workflow prepares separate build and test dependencies on `integrate` when Cargo inputs change. These background jobs only compile, skip compilation on exact hits and never publish. Run verification on `integrate` to refresh test caches after eviction or a Rust upgrade. Include a rehearsal base to refresh the shipping caches as well. Other branches cannot save installer caches. Release jobs only read caches. Only a publishing build receives the CurseForge key. A cold run still builds from source and can take longer.
 
 **Leaving both options off publishes a release.** Before uploading, the publisher checks package filenames and sizes in the merged feeds against staged files and existing release assets.
 
