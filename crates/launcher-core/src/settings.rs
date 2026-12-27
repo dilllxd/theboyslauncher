@@ -5,20 +5,16 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
-// Serialize initialization and recovery with explicit saves in this process.
-static SETTINGS: Mutex<()> = Mutex::new(());
-
 pub fn load_settings() -> Result<LauncherSettings> {
-    let _guard = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     load_settings_from_path(&settings_path()?)
 }
 
 pub fn save_settings(settings: &LauncherSettings) -> Result<LauncherSettings> {
-    let _guard = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    save_settings_to_path(&settings_path()?, settings)
+    let path = settings_path()?;
+    let _lock = crate::storage::lock_for_write(&path)?;
+    save_settings_to_path(&path, settings)
 }
 
 fn settings_path() -> Result<PathBuf> {
@@ -27,30 +23,51 @@ fn settings_path() -> Result<PathBuf> {
     Ok(config_dir.join("settings.json"))
 }
 
-fn load_settings_from_path(path: &Path) -> Result<LauncherSettings> {
+enum SettingsFile {
+    Ready(LauncherSettings),
+    Missing,
+    Damaged(Vec<u8>),
+}
+
+fn read_settings(path: &Path) -> Result<SettingsFile> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => {
-            return save_settings_to_path(path, &default_settings());
+            return Ok(SettingsFile::Missing);
         }
         Err(e) => return Err(e).context("Couldn't read launcher settings."),
     };
     match serde_json::from_slice::<LauncherSettings>(&bytes) {
         Ok(settings) => {
             validate_settings(&settings)?;
-            Ok(settings)
+            Ok(SettingsFile::Ready(settings))
         }
-        // Leave valid JSON from an incompatible launcher version alone.
-        Err(e) if e.is_syntax() || e.is_eof() => {
+        // Leave incompatible settings and links to external files alone.
+        Err(e) if (e.is_syntax() || e.is_eof()) && !path.is_symlink() => {
+            Ok(SettingsFile::Damaged(bytes))
+        }
+        Err(e) => Err(e).context("These settings don't match this version of the launcher."),
+    }
+}
+
+fn load_settings_from_path(path: &Path) -> Result<LauncherSettings> {
+    if let SettingsFile::Ready(settings) = read_settings(path)? {
+        return Ok(settings);
+    }
+    // A concurrent save may have repaired or initialized the file while we waited.
+    let _lock = crate::storage::lock_for_write(path)?;
+    match read_settings(path)? {
+        SettingsFile::Ready(settings) => return Ok(settings),
+        SettingsFile::Missing => (),
+        SettingsFile::Damaged(bytes) => {
             let backup =
                 path.with_file_name(format!("settings-damaged-{}.json", uuid::Uuid::new_v4()));
             write_private_file_atomic(&backup, &bytes).context(
                 "Couldn't save a copy of the damaged settings. Check your free disk space.",
             )?;
-            save_settings_to_path(path, &default_settings())
         }
-        Err(e) => Err(e).context("These settings don't match this version of the launcher."),
     }
+    save_settings_to_path(path, &default_settings())
 }
 
 fn save_settings_to_path(path: &Path, settings: &LauncherSettings) -> Result<LauncherSettings> {
@@ -142,7 +159,7 @@ mod tests {
         assert_eq!(load_settings_from_path(&path)?, default_settings());
         let backups: Vec<_> = fs::read_dir(dir.path())?
             .map(|e| e.unwrap().path())
-            .filter(|p| p != &path)
+            .filter(|p| p != &path && p.extension().is_some_and(|e| e == "json"))
             .collect();
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::read(&backups[0])?, truncated);

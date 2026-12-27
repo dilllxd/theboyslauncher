@@ -6,6 +6,21 @@ use anyhow::{anyhow, ensure};
 use anyhow::{Context, Result};
 use std::{fs, io::Write, path::Path};
 
+// Atomic saves replace the file itself. Lock a stable sibling for the full
+// read-modify-write cycle, including the first launch when the file is absent.
+pub(super) fn lock_for_write(path: &Path) -> Result<fs::File> {
+    fs::create_dir_all(path.parent().context("Missing destination folder")?)?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()
+        .context("Could not lock launcher data for saving")?;
+    Ok(lock)
+}
+
 pub(super) fn stage(path: &Path) -> Result<tempfile::NamedTempFile> {
     let parent = path.parent().context("Missing destination folder")?;
     fs::create_dir_all(parent)?;

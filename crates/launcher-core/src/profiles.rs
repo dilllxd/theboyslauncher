@@ -117,22 +117,8 @@ fn read_profiles(path: &Path) -> Result<Option<Vec<ProfileSummary>>> {
     Ok(Some(profiles))
 }
 
-// Atomic saves replace the catalog itself. Lock a stable sibling for the full
-// read-modify-write cycle, including the first launch when the catalog is absent.
-fn lock_catalog(path: &Path) -> Result<fs::File> {
-    fs::create_dir_all(path.parent().context("Missing profile catalog directory")?)?;
-    let lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_extension("lock"))?;
-    lock.lock().context("Could not lock the pack library")?;
-    Ok(lock)
-}
-
 fn begin_profile_edit(path: &Path) -> Result<(fs::File, Vec<ProfileSummary>)> {
-    let lock = lock_catalog(path)?;
+    let lock = crate::storage::lock_for_write(path)?;
     let profiles = read_profiles(path)?.unwrap_or_else(demo_profiles);
     Ok((lock, profiles))
 }
@@ -141,7 +127,7 @@ pub(super) fn load_profiles_from_path(path: &Path) -> Result<Vec<ProfileSummary>
     if let Some(profiles) = read_profiles(path)? {
         return Ok(profiles);
     }
-    let _lock = lock_catalog(path)?;
+    let _lock = crate::storage::lock_for_write(path)?;
     if let Some(profiles) = read_profiles(path)? {
         return Ok(profiles);
     }
