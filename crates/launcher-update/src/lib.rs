@@ -105,6 +105,7 @@ pub struct State {
     pub channel: Channel,
     pub ready: bool,
     pub working: bool,
+    pub can_retry: bool,
     pub text: String,
 }
 impl Default for State {
@@ -116,6 +117,7 @@ impl Default for State {
             channel,
             ready: false,
             working: false,
+            can_retry: false,
             text: "Updates check quietly in the background.".into(),
         }
     }
@@ -237,12 +239,27 @@ impl Updater {
             .map_err(|_| anyhow::anyhow!("An update is busy. Try again in a moment."))?;
         self.select_channel(channel)?;
         drop(_op);
+        self.spawn_check();
+        Ok(())
+    }
+
+    /// Retry on the current channel without changing preferences or clearing a recovery pause.
+    pub fn retry(&self) {
+        let mut state = self.state.lock().unwrap();
+        if !state.can_retry || state.working || state.ready {
+            return;
+        }
+        state.can_retry = false;
+        drop(state);
+        self.spawn_check();
+    }
+
+    fn spawn_check(&self) {
         let this = self.clone();
         std::thread::spawn(move || {
             background_priority();
             this.check()
         });
-        Ok(())
     }
     fn select_channel(&self, channel: Channel) -> Result<()> {
         if !self.config.join("previous-channel.json").exists() {
@@ -255,46 +272,39 @@ impl Updater {
         let _ = fs::remove_file(self.config.join("update-paused"));
         let mut state = self.state.lock().unwrap();
         state.channel = channel;
+        state.can_retry = false;
         state.ready = false;
         state.download_percent = None;
         state.text = "Checking your chosen update channel…".into();
         Ok(())
     }
     pub fn check(&self) {
-        if self.config.join("update-paused").exists() {
-            self.state.lock().unwrap().text =
-                "Automatic updates paused after recovery. Choose a channel to retry.".into();
-            return;
-        }
         let Ok(_op) = self.operation.try_lock() else {
             return;
         };
-        let lock = match fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.recovery.join("download.lock"))
-        {
-            Ok(f) => f,
-            Err(_) => {
-                self.state.lock().unwrap().text =
-                    "Can't write to the launcher update folder. Check its permissions.".into();
+        let channel = {
+            let paused = self.config.join("update-paused").exists();
+            let mut s = self.state.lock().unwrap();
+            s.can_retry = false;
+            if paused {
+                s.text =
+                    "Automatic updates paused after recovery. Choose a channel to retry.".into();
                 return;
             }
-        };
-        if lock.try_lock_exclusive().is_err() {
-            self.state.lock().unwrap().text =
-                "Another launcher may be updating. We'll check again later.".into();
-            return;
-        }
-        let channel = self.snapshot().channel;
-        {
-            let mut s = self.state.lock().unwrap();
             s.working = true;
             s.download_percent = None;
             s.text = "Checking for launcher updates…".into();
-        }
+            s.channel
+        };
         let result = (|| -> Result<bool, &'static str> {
+            let lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.recovery.join("download.lock"))
+                .map_err(|_| "Can't write to the launcher update folder. Check its permissions.")?;
+            lock.try_lock_exclusive()
+                .map_err(|_| "Another launcher may be updating. We'll check again later.")?;
             let check = channel.manager(FEED_TIMEOUT_MS)?.check_for_updates();
             if let Some(info) = available_release(channel, check)? {
                 let manager = channel.manager(PACKAGE_TIMEOUT_MS)?;
@@ -336,7 +346,10 @@ impl Updater {
                 }
                 .into();
             }
-            Err(message) => s.text = message.into(),
+            Err(message) => {
+                s.can_retry = !s.ready;
+                s.text = message.into();
+            }
         }
     }
     /// Called only while idle, either at startup or from the restart pill.
@@ -385,6 +398,7 @@ impl Updater {
                 if let Ok(channel) = serde_json::from_slice(&bytes) {
                     let mut state = self.state.lock().unwrap();
                     state.channel = channel;
+                    state.can_retry = false;
                     state.ready = false;
                 }
             }
@@ -495,6 +509,15 @@ mod tests {
         let state = u.snapshot();
         assert!(!state.working);
         assert!(state.text.contains("folder"));
+        assert!(state.can_retry);
+
+        // A recovery pause that arrives after the error still wins over retry.
+        fs::write(u.config.join("update-paused"), []).unwrap();
+        u.check();
+        assert!(!u.snapshot().can_retry);
+        u.retry();
+        assert!(u.config.join("update-paused").exists());
+        assert_eq!(u.snapshot().channel, Channel::Dev);
     }
 
     #[test]

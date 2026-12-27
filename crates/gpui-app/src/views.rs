@@ -1917,6 +1917,9 @@ impl Desktop {
 
                         .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Version {} · {}", self.update_state.version, if self.update_state.channel == launcher_update::Channel::Dev { "Early updates" } else { "Stable" })))
                         .child(muted(self.update_state.text.clone()))
+                        .when(self.update_state.can_retry && !self.confirm_stable, |d| {
+                            d.child(self.button("retry-update", "Check again", Act::RetryUpdateCheck, false, true, cx))
+                        })
                         .when_some(self.update_state.download_percent, |d, pct| d.child(
                             div().flex().flex_col().gap_2()
                                 .child(div().flex().justify_between().text_xs().child(div().child("Downloading update")).child(div().text_color(rgb(MUTED)).child(format!("{}%", pct.min(100)))))

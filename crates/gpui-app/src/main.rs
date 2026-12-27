@@ -71,6 +71,7 @@ enum Act {
     Danger,
     ShowRequired,
     UpdateChannel,
+    RetryUpdateCheck,
     ConfirmStable,
     CancelStable,
     Uninstall,
@@ -1020,6 +1021,12 @@ impl Desktop {
                             self.status = e.to_string();
                         }
                     }
+                }
+            }
+            Act::RetryUpdateCheck => {
+                if let Some(updater) = &self.updater {
+                    updater.retry();
+                    self.update_state = updater.snapshot();
                 }
             }
             Act::CancelStable => self.confirm_stable = false,
