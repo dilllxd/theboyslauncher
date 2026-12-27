@@ -2967,11 +2967,12 @@ pub fn extract_modloader_installer_metadata_for_profile(
         "modloader installer '{}' has not been downloaded",
         installer.destination
     );
-    let bytes = fs::read(&installer_path)?;
-    let mut extracted = extract_modloader_installer_metadata(&bytes)?;
+    let mut archive =
+        zip::ZipArchive::new(std::io::BufReader::new(fs::File::open(&installer_path)?))?;
+    let mut extracted = extract_modloader_installer_metadata(&mut archive)?;
     extracted.version.installer_path = Some(installer.destination.clone());
     extract_modloader_installer_data_files_for_profile(
-        &bytes,
+        &mut archive,
         profile,
         &extracted.version.installer_data,
         directories,
@@ -3817,11 +3818,9 @@ struct ExtractedModloaderInstallerMetadata {
     processors: Vec<ModloaderInstallerProcessor>,
 }
 
-fn extract_modloader_installer_metadata(
-    bytes: &[u8],
+fn extract_modloader_installer_metadata<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
 ) -> Result<ExtractedModloaderInstallerMetadata> {
-    let reader = Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(reader)?;
     let mut version = None;
     if let Ok(mut version_file) = archive.by_name("version.json") {
         let mut json = String::new();
@@ -3881,8 +3880,8 @@ fn merge_generated_modloader_libraries(
     }
 }
 
-fn extract_modloader_installer_data_files_for_profile(
-    bytes: &[u8],
+fn extract_modloader_installer_data_files_for_profile<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
     profile: &ProfileSummary,
     installer_data: &BTreeMap<String, ModloaderInstallerDataValue>,
     directories: &LauncherDirectories,
@@ -3904,8 +3903,6 @@ fn extract_modloader_installer_data_files_for_profile(
         return Ok(0);
     }
 
-    let reader = Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(reader)?;
     let data_root = PathBuf::from(&directories.cache_dir)
         .join("modloaders")
         .join(modloader_slug(&profile.loader))
@@ -3943,9 +3940,7 @@ fn extract_modloader_installer_data_files_for_profile(
 
 fn read_jar_main_class(path: impl AsRef<Path>) -> Result<String> {
     let path = path.as_ref();
-    let bytes = fs::read(path)?;
-    let reader = Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(reader)?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(fs::File::open(path)?))?;
     let mut manifest = archive.by_name("META-INF/MANIFEST.MF").with_context(|| {
         format!(
             "jar '{}' does not include META-INF/MANIFEST.MF",

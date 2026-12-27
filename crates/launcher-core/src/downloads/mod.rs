@@ -213,7 +213,7 @@ pub(super) fn validate_download_bytes(item: &DownloadItem, bytes: &[u8]) -> Resu
     // Forge and NeoForge installer URLs have no expected size or digest.
     // Check the same metadata that launch preparation needs before caching.
     if item.kind == DownloadKind::ModLoaderInstaller {
-        extract_modloader_installer_metadata(bytes)
+        extract_modloader_installer_metadata(&mut zip::ZipArchive::new(Cursor::new(bytes))?)
             .with_context(|| format!("Invalid installer for '{}'", item.id))?;
     }
     Ok(())
