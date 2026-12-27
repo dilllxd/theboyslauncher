@@ -775,6 +775,28 @@ pub fn scan_sources_in_roots(
     roots: impl IntoIterator<Item = PathBuf>,
 ) -> Result<Vec<ImportSource>> {
     let mut out = BTreeMap::new();
+    let mut visited = BTreeSet::new();
+    let mut visit = |path: &Path, multimc: bool| {
+        if !visited.insert(path.to_owned()) {
+            return;
+        }
+        let Ok(sources) = inspect_source(path) else {
+            return;
+        };
+        let database =
+            path.is_file() || path.join("app.db").is_file() || path.join("theseus.db").is_file();
+        for mut source in sources {
+            if multimc && source.format == ImportFormat::Prism {
+                source.format = ImportFormat::MultiMc;
+            }
+            // Modrinth upgrades can leave a stale profile.json alongside a live database record.
+            if source.format == ImportFormat::Modrinth && !database {
+                out.entry(source.id.clone()).or_insert(source);
+            } else {
+                out.insert(source.id.clone(), source);
+            }
+        }
+    };
     for root in roots {
         let mut locations = vec![root.clone()];
         for p in [
@@ -825,40 +847,15 @@ pub fn scan_sources_in_roots(
             }
         }
         for location in locations {
-            if let Ok(sources) = inspect_source(&location) {
-                for mut s in sources {
-                    if location
-                        .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .contains("multimc")
-                        && s.format == ImportFormat::Prism
-                    {
-                        s.format = ImportFormat::MultiMc;
-                    }
-                    out.insert(s.id.clone(), s);
-                }
-            }
+            let multimc = location
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("multimc");
+            visit(&location, multimc);
             if let Ok(entries) = fs::read_dir(&location) {
                 for entry in entries.flatten() {
-                    if !entry
-                        .file_type()
-                        .map(|t| t.is_dir() && !t.is_symlink())
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    if let Ok(sources) = inspect_source(&entry.path()) {
-                        for mut s in sources {
-                            if location
-                                .to_string_lossy()
-                                .to_ascii_lowercase()
-                                .contains("multimc")
-                                && s.format == ImportFormat::Prism
-                            {
-                                s.format = ImportFormat::MultiMc;
-                            }
-                            out.insert(s.id.clone(), s);
-                        }
+                    if entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+                        visit(&entry.path(), multimc);
                     }
                 }
             }
@@ -960,7 +957,9 @@ fn collect_files(
     dir: &Path,
     files: &mut Vec<ImportFile>,
     warnings: &mut Vec<String>,
+    check: &mut impl FnMut() -> Result<()>,
 ) -> Result<()> {
+    check()?;
     let relative = dir.strip_prefix(root)?;
     ensure!(
         relative.components().count() < 128,
@@ -996,7 +995,7 @@ fn collect_files(
             continue;
         }
         if ty.is_dir() {
-            collect_files(root, &p, files, warnings)?;
+            collect_files(root, &p, files, warnings, check)?;
         } else if ty.is_file() {
             ensure!(
                 files.len() < 1_000_000,
@@ -1011,7 +1010,7 @@ fn collect_files(
                 source: display_path(&p),
                 relative_path: rel,
                 bytes: entry.metadata()?.len(),
-                sha256: hash_file(&p)?,
+                sha256: hash_file_checked(&p, check)?,
             });
         } else {
             bail!("special files cannot be imported {}", p.display());
@@ -1075,7 +1074,13 @@ pub fn plan_import(
         });
         warnings.push("Archive preview lists the container hash/size, not expanded file/download totals. Archive imports may need network downloads. CurseForge may require an API key or manually downloaded files. Network/auth failures abort without publishing a partial instance.".into());
     } else {
-        collect_files(&source_root, &source_root, &mut files, &mut warnings)?;
+        collect_files(
+            &source_root,
+            &source_root,
+            &mut files,
+            &mut warnings,
+            &mut || Ok(()),
+        )?;
     }
     files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     let mut names = BTreeSet::new();
@@ -1299,9 +1304,9 @@ where
         .tempdir_in(&root)?;
     let staged = temp.path().join("instance");
     fs::create_dir(&staged)?;
-    let mut copied_count = 0usize;
-    let mut copied_bytes = 0u64;
-    if is_archive(&plan.source.format) {
+    let mut extracted = Vec::new();
+    let archive_output;
+    let (files, source_root, step, start) = if is_archive(&plan.source.format) {
         ensure!(
             plan.files.len() == 1 && plan.files[0].source == plan.source.path,
             "invalid archive plan"
@@ -1335,37 +1340,38 @@ where
             &mut progress,
         )
         .await?;
-        let archive_output = temp
+        archive_output = temp
             .path()
             .join("archive-data/profiles")
             .join(&plan.profile.id);
-        let mut files = vec![];
-        let mut ignored = vec![];
-        collect_files(&archive_output, &archive_output, &mut files, &mut ignored)?;
-        for file in files {
-            let percent =
-                ((copied_count as u128 * 70 / (plan.files.len().max(1) as u128)).min(70)) as u8;
-            copy_verified(&file, &archive_output, &staged, &mut |_| {
-                progress("Copying extracted files", percent)
-            })?;
-            copied_count += 1;
-            copied_bytes = copied_bytes
-                .checked_add(file.bytes)
-                .context("copied size overflow")?;
-        }
+        collect_files(
+            &archive_output,
+            &archive_output,
+            &mut extracted,
+            &mut Vec::new(),
+            &mut || progress("Checking extracted files", 65),
+        )?;
+        (&extracted, &archive_output, "Copying extracted files", 65u8)
     } else {
-        for file in &plan.files {
-            copy_verified(file, &src, &staged, &mut |bytes| {
-                let percent = ((u128::from(copied_bytes.saturating_add(bytes)) * 85
-                    / u128::from(plan.total_bytes.max(1)))
-                .min(85)) as u8;
-                progress("Copying pack files", percent)
-            })?;
-            copied_count += 1;
-            copied_bytes = copied_bytes
-                .checked_add(file.bytes)
-                .context("copied size overflow")?;
-        }
+        (&plan.files, &src, "Copying pack files", 0u8)
+    };
+
+    // Archive previews describe the container. Measure the actual expanded files.
+    let total = files
+        .iter()
+        .map(|file| u128::from(file.bytes))
+        .sum::<u128>()
+        .max(1);
+    let mut copied_bytes = 0u64;
+    for file in files {
+        copy_verified(file, source_root, &staged, &mut |bytes| {
+            let done = u128::from(copied_bytes) + u128::from(bytes);
+            let percent = start + (done.min(total) * u128::from(85 - start) / total) as u8;
+            progress(step, percent)
+        })?;
+        copied_bytes = copied_bytes
+            .checked_add(file.bytes)
+            .context("copied size overflow")?;
     }
     progress("Identifying copied mods", 90)?;
     let mut warnings = plan.warnings.clone();
@@ -1413,7 +1419,7 @@ where
     Ok(ImportReport {
         profile: plan.profile.clone(),
         destination_path: display_path(&dest),
-        files_copied: copied_count,
+        files_copied: files.len(),
         bytes_copied: copied_bytes,
         warnings,
     })
@@ -1490,6 +1496,15 @@ where
         cache_dir: display_path(&temp.join("cache")),
         log_dir: directories.log_dir.clone(),
     };
+    // Reserve the rest for checking, copying and publishing the extracted data.
+    let mut download_percent = 20u8;
+    let mut on_download = |event: LauncherEvent| {
+        if let Some(percent) = event.progress_percent {
+            download_percent =
+                download_percent.max(20 + (u16::from(percent.min(100)) * 45 / 100) as u8);
+        }
+        progress("Downloading pack files", download_percent)
+    };
     match format {
         ImportFormat::Mrpack => {
             let mut p =
@@ -1503,13 +1518,8 @@ where
                 &profile_data_dir(&dirs, &profile.id)?,
             )?;
             extract_modrinth_modpack_archive(path, &p, &dirs)?;
-            execute_download_plan_with_event_callback(&p.file_download_plan, |event| {
-                progress(
-                    "Downloading pack files",
-                    event.progress_percent.unwrap_or(20),
-                )
-            })
-            .await?;
+            execute_download_plan_with_event_callback(&p.file_download_plan, &mut on_download)
+                .await?;
         }
         ImportFormat::CurseForgeZip => {
             let mut p =
@@ -1517,13 +1527,7 @@ where
             p.profile.id = profile.id.clone();
             extract_curseforge_modpack_archive(path, &p, &dirs)?;
             let download = resolve_curseforge_modpack_mod_download_plan(path, &p, &dirs).await?;
-            execute_download_plan_with_event_callback(&download, |event| {
-                progress(
-                    "Downloading pack files",
-                    event.progress_percent.unwrap_or(20),
-                )
-            })
-            .await?;
+            execute_download_plan_with_event_callback(&download, &mut on_download).await?;
         }
         ImportFormat::PrismZip => {
             let output = profile_data_dir(&dirs, &profile.id)?;
@@ -1540,7 +1544,8 @@ where
                 .map(|s| format!("{prefix}{s}"))
                 .find(|p| zip.file_names().any(|n| n.starts_with(p)))
                 .context("Prism archive is missing its minecraft directory")?;
-            for i in 0..zip.len() {
+            let entries = zip.len();
+            for i in 0..entries {
                 let mut f = zip.by_index(i)?;
                 let Some(rel) = f.name().strip_prefix(&game_prefix) else {
                     continue;
@@ -1562,7 +1567,7 @@ where
                     .create_new(true)
                     .open(dest)?;
                 copy_checked(&mut f, &mut out, &mut |_| {
-                    progress("Extracting archive", 20)
+                    progress("Extracting archive", 15 + (i * 50 / entries) as u8)
                 })?;
             }
         }
