@@ -144,10 +144,9 @@ fn validate_packs(packs: &[Pack]) -> Result<()> {
 fn path(name: &str) -> Result<PathBuf> {
     Ok(Path::new(&launcher_core::prepare_launcher_directories()?.config_dir).join(name))
 }
-pub fn load_preferences() -> Preferences {
-    path("desktop.json")
+pub fn load_preferences(config: &Path) -> Preferences {
+    std::fs::read(config.join("desktop.json"))
         .ok()
-        .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }

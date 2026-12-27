@@ -550,3 +550,43 @@ async fn play_requires_sign_in_and_stop_terminates_a_fixture_process() {
         .iter()
         .all(|p| p.state != ManagedProcessState::Running));
 }
+
+#[tokio::test]
+async fn account_picker_and_refresh_follow_the_same_active_account() {
+    let app = Fixture::new().await;
+    let dirs = core::prepare_launcher_directories().unwrap();
+    let heads = crate::account_switcher::head_dir(Path::new(&dirs.cache_dir));
+    std::fs::create_dir_all(&heads).unwrap();
+    for (id, username, expiry) in [(1, "Ready", 3600), (2, "Expiring", 30)] {
+        let uuid = uuid::Uuid::from_u128(id);
+        // Fresh cache entries keep this test offline.
+        std::fs::write(heads.join(format!("{}.png", uuid.simple())), []).unwrap();
+        let stored = now();
+        core::save_minecraft_session(StoredMinecraftSession {
+            session: MinecraftSession {
+                username: username.into(),
+                uuid,
+                access_token: "fixture".into(),
+            },
+            account_id: Some(username.into()),
+            expires_at_unix_seconds: Some(stored + expiry),
+            microsoft_refresh_token: None,
+            microsoft_client_id: None,
+            microsoft_user_id: None,
+            microsoft_scopes: None,
+            stored_at_unix_seconds: stored,
+        })
+        .unwrap();
+    }
+    for (username, refresh) in [("Expiring", true), ("Ready", false)] {
+        core::select_minecraft_account(username).unwrap();
+        assert_eq!(app.service.snapshot().unwrap(), refresh);
+        let mut messages = app.rx.try_iter();
+        assert!(messages
+            .any(|msg| matches!(msg, Message::Snapshot(_, _, Some(ref user)) if user == username)));
+        assert!(
+            messages.any(|msg| matches!(msg, Message::Accounts(ref accounts)
+            if accounts.iter().find(|a| a.active).unwrap().name == username))
+        );
+    }
+}
