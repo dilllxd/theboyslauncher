@@ -53,7 +53,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(build[build.index("--profile") + 1], "gpui-release")
         self.assertEqual({build[i+1] for i, arg in enumerate(build) if arg == "--config"},
                          {f"profile.gpui-release.package.{name}.codegen-units=8"
-                          for name in ("launcher-core", "launcher-update", "theboyslauncher-gpui")})
+                          for name in ("launcher-core", "launcher-update", "theboyslauncher-gpui")}
+                         | {'profile.gpui-release.package.theboyslauncher-gpui.strip="symbols"'})
     def test_mac_uses_prebuilt_app_bundle(self):
         commands = self.simulate("Darwin", "arm64", "stable", "0.2.0")
         pack = next(c for c in commands if c[:2] == ["vpk", "pack"])

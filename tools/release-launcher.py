@@ -75,6 +75,8 @@ def main():
         if args.channel == "dev":
             for crate in ("theboyslauncher-gpui", "launcher-update", "launcher-core"):
                 overrides.extend(["--config", f"profile.gpui-release.package.{crate}.codegen-units=8"])
+            # Cargo package overrides otherwise reset the binary to strip=debuginfo.
+            overrides.extend(["--config", 'profile.gpui-release.package.theboyslauncher-gpui.strip="symbols"'])
         run("cargo", "build", "--locked", "--profile", "gpui-release", "-p", "theboyslauncher-gpui",
             *overrides)
         previous.result()
