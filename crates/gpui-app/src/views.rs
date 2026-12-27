@@ -2210,16 +2210,9 @@ impl Desktop {
                         app.act(Act::Back, w, cx);
                     }
                 } else if e.keystroke.key == "enter" {
-                    match app.modal {
-                        Some(Modal::Store) => app.act(Act::ConfirmStore, w, cx),
-                        Some(Modal::Delete) => app.act(Act::ConfirmDelete, w, cx),
-                        Some(Modal::Install) => app.act(Act::ConfirmInstall, w, cx),
-                        Some(Modal::New) => app.act(Act::Create, w, cx),
-                        Some(Modal::Quit) => app.act(Act::ConfirmQuit, w, cx),
-                        Some(Modal::StopGame) => app.act(Act::ConfirmStop, w, cx),
-                        Some(Modal::CloseForUpdate) => app.act(Act::StopForUpdate, w, cx),
-                        Some(Modal::Uninstall) => {}
-                        None => {}
+                    // Uninstall requires an explicit button press.
+                    if let Some(modal) = app.modal.filter(|m| *m != Modal::Uninstall) {
+                        app.act(modal.confirmation(), w, cx);
                     }
                 }
             }))

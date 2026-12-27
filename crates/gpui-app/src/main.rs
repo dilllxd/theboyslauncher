@@ -36,7 +36,7 @@ const LIME: u32 = theme::ACCENT;
 const RED: u32 = 0xffa3a3;
 const SELECT: u32 = 0x333333;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Act {
     Page(Page),
     OpenProfile(usize),
@@ -119,6 +119,28 @@ enum Modal {
     Delete,
     Store,
     Uninstall,
+}
+
+impl Modal {
+    fn confirmation(self) -> Act {
+        match self {
+            Self::New => Act::Create,
+            Self::Install => Act::ConfirmInstall,
+            Self::Quit => Act::ConfirmQuit,
+            Self::StopGame => Act::ConfirmStop,
+            Self::CloseForUpdate => Act::StopForUpdate,
+            Self::Delete => Act::ConfirmDelete,
+            Self::Store => Act::ConfirmStore,
+            Self::Uninstall => Act::ConfirmUninstall,
+        }
+    }
+    fn can_confirm(self, busy: bool, pack_ready: bool) -> bool {
+        matches!(self, Self::Quit | Self::StopGame) || (!busy && (self != Self::New || pack_ready))
+    }
+    fn allows(self, action: &Act, busy: bool, pack_ready: bool) -> bool {
+        matches!(action, Act::Close | Act::Quit)
+            || (*action == self.confirmation() && self.can_confirm(busy, pack_ready))
+    }
 }
 
 struct Desktop {
@@ -875,18 +897,9 @@ impl Desktop {
     }
 
     fn act(&mut self, action: Act, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal.is_some()
-            && !matches!(
-                action,
-                Act::Close
-                    | Act::Create
-                    | Act::ConfirmInstall
-                    | Act::Quit
-                    | Act::ConfirmQuit
-                    | Act::ConfirmDelete
-                    | Act::ConfirmStore
-                    | Act::ConfirmUninstall
-            )
+        if self
+            .modal
+            .is_some_and(|modal| !modal.allows(&action, self.busy, self.pack.ready()))
         {
             return;
         }
@@ -1090,6 +1103,7 @@ impl Desktop {
                     if !ids.is_empty() {
                         self.stop_target = Some((id, ids));
                         self.modal = Some(Modal::StopGame);
+                        window.focus(&self.root_focus);
                     } else {
                         self.modal = None;
                         self.status =
@@ -1658,21 +1672,52 @@ impl Desktop {
     }
     fn modal_view(&self, cx: &mut Context<Self>) -> Div {
         let modal = self.modal.unwrap();
-        let (title, description, label, action) = match modal {
-            Modal::New => ("Create a pack".to_owned(), "", "Create pack", Act::Create),
-            Modal::Install => (format!("Install {}?", self.install_pending.as_ref().map(|h|model::clean(&h.title)).unwrap_or_default()), "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.", "Install pack", Act::ConfirmInstall),
-            Modal::Store => (format!("{} {}?",if self.store_pending.as_ref().is_some_and(|(_,u)|*u) {"Update"}else{"Install"},self.store_pending.as_ref().map(|(p,_)|p.name()).unwrap_or_default()),"Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.","Continue",Act::ConfirmStore),
+        let (title, description, label) = match modal {
+            Modal::New => ("Create a pack".to_owned(), "", "Create pack"),
+            Modal::Install => (
+                format!("Install {}?", self.install_pending.as_ref()
+                    .map(|h| model::clean(&h.title))
+                    .unwrap_or_default()),
+                "We'll download the pack and everything it needs. Your existing worlds will not be changed. Packs contain code from other people. Only install packs you trust.",
+                "Install pack",
+            ),
+            Modal::Store => (
+                format!("{} {}?", if self.store_pending.as_ref().is_some_and(|(_, update)| *update) {
+                    "Update"
+                } else {
+                    "Install"
+                }, self.store_pending.as_ref().map(|(p, _)| p.name()).unwrap_or_default()),
+                "Pack files contain executable mods. Only install packs you trust. Updates keep personal files and remove only unchanged files previously installed by this pack.",
+                "Continue",
+            ),
             Modal::CloseForUpdate => (
                 store_update::close_to_update(&self.store_pending.as_ref()
                     .map(|(p, _)| self.profiles.iter().find(|v| v.id == p.entry.id)
                         .map(|v| v.name.clone()).unwrap_or_else(|| p.name()))
                     .unwrap_or_else(|| "this pack".into())),
                 "Close this pack's Minecraft window, or stop it here. Your other packs will keep running.",
-                "Stop Minecraft", Act::StopForUpdate),
-            Modal::StopGame => ("Stop Minecraft?".into(), "Unsaved progress may be lost.", "Stop Minecraft", Act::ConfirmStop),
-            Modal::Delete => ("Delete this pack?".into(),"This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.","Delete pack",Act::ConfirmDelete),
-            Modal::Uninstall => ("Uninstall the launcher?".into(),"Your packs, worlds, settings and sign-in data will stay on this computer.","Uninstall",Act::ConfirmUninstall),
-            Modal::Quit => ("Close the launcher?".into(), "Downloads will be cancelled. Games started by this launcher will be stopped.", "Close launcher", Act::ConfirmQuit),
+                "Stop Minecraft",
+            ),
+            Modal::StopGame => (
+                "Stop Minecraft?".into(),
+                "Unsaved progress may be lost.",
+                "Stop Minecraft",
+            ),
+            Modal::Delete => (
+                "Delete this pack?".into(),
+                "This permanently removes this pack and its saves. This cannot be undone. Other packs will not be changed.",
+                "Delete pack",
+            ),
+            Modal::Uninstall => (
+                "Uninstall the launcher?".into(),
+                "Your packs, worlds, settings and sign-in data will stay on this computer.",
+                "Uninstall",
+            ),
+            Modal::Quit => (
+                "Close the launcher?".into(),
+                "Downloads will be cancelled. Games started by this launcher will be stopped.",
+                "Close launcher",
+            ),
         };
         let mut card = div()
             .w(px(560.))
@@ -1721,10 +1766,9 @@ impl Desktop {
                         .child(self.button(
                             "confirm",
                             label,
-                            action,
+                            modal.confirmation(),
                             true,
-                            (!self.busy && (modal != Modal::New || self.pack.ready()))
-                                || matches!(modal, Modal::Quit | Modal::StopGame),
+                            modal.can_confirm(self.busy, self.pack.ready()),
                             cx,
                         ))
                         .child(self.button(
@@ -1834,4 +1878,19 @@ fn main() {
 
 fn velopack_start() {
     launcher_update::initialize();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Act, Modal};
+
+    #[test]
+    fn stop_confirmation_works_during_launch_and_rejects_other_dialog_actions() {
+        assert!(Modal::CloseForUpdate.allows(&Act::StopForUpdate, false, false));
+        assert!(Modal::StopGame.allows(&Act::ConfirmStop, true, false));
+        assert!(!Modal::StopGame.allows(&Act::ConfirmDelete, false, false));
+        assert!(!Modal::Store.allows(&Act::ConfirmStore, true, true));
+        assert!(!Modal::New.allows(&Act::Create, false, false));
+        assert!(Modal::New.allows(&Act::Close, true, false));
+    }
 }
