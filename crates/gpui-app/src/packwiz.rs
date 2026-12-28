@@ -263,10 +263,7 @@ pub async fn apply(
         download.items.push(staged);
     }
     crate::service::space::downloads(&download.items)?;
-    core::execute_download_plan_with_event_callback(&download, |e| {
-        note(e.message, e.progress_percent)
-    })
-    .await?;
+    core::execute_install_downloads(&download, |e| note(e.message, e.progress_percent)).await?;
     // All network and hash validation succeeds before the first installed file changes.
     transaction.prepare(root, &old, &delta)?;
     let backup = stage.join(".rollback");
@@ -407,7 +404,7 @@ pub async fn apply_optional_download_with_progress(
     let _cleanup = Stage(Some(stage.clone()));
     let mut copy = item.clone();
     copy.destination = stage.join("mod.jar").to_string_lossy().into_owned();
-    core::execute_download_plan_with_event_callback(
+    core::execute_install_downloads(
         &DownloadPlan {
             version_id: "optional".into(),
             items: vec![copy.clone()],

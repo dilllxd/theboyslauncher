@@ -496,7 +496,7 @@ impl Desktop {
                     let id = p.id.clone();
                     let state = match requested {
                         "install-progress" => {
-                            ("Downloading Minecraft files".into(), Some(62), true)
+                            ("Downloading speech recognition model · 142.0 MB of 565.5 MB · 8.3 MB/s · ~51s left".into(), Some(93), true)
                         }
                         "install-retry" => ("The download was interrupted.".into(), None, false),
                         _ => ("Ready to play".into(), Some(100), false),

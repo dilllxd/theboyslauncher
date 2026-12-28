@@ -1,6 +1,8 @@
 //! Download, validate and cache individual files.
 mod integrity;
 mod plan;
+mod progress;
+use progress::Counter;
 #[cfg(test)]
 mod tests;
 
@@ -8,7 +10,7 @@ pub use integrity::download_item_matches;
 pub(super) use integrity::validate_download_bytes;
 pub use plan::{
     execute_download_plan, execute_download_plan_with_bytes,
-    execute_download_plan_with_event_callback, plan_download_artifacts,
+    execute_download_plan_with_event_callback, execute_install_downloads, plan_download_artifacts,
 };
 
 use crate::{display_path, storage::stage};
@@ -43,6 +45,9 @@ pub async fn download_item(item: &DownloadItem) -> Result<DownloadOutcome> {
 }
 
 async fn download_owned(item: DownloadItem) -> Result<DownloadOutcome> {
+    download_tracked(item, Counter::default()).await
+}
+async fn download_tracked(item: DownloadItem, counter: Counter) -> Result<DownloadOutcome> {
     validate_http_download_url(&item.url)?;
     // Hashing large cache entries and inspecting Java archives must not
     // block the async workers that drive other downloads.
@@ -57,7 +62,8 @@ async fn download_owned(item: DownloadItem) -> Result<DownloadOutcome> {
 
     let mut partial = None;
     for attempt in 1..=DOWNLOAD_MAX_ATTEMPTS {
-        let error = match download_attempt(&item, &mut partial).await {
+        counter.lock().unwrap().attempts = attempt as u8;
+        let error = match download_attempt(&item, &mut partial, &counter).await {
             Ok(outcome) => return Ok(outcome),
             Err(error) => error,
         };
@@ -70,12 +76,30 @@ async fn download_owned(item: DownloadItem) -> Result<DownloadOutcome> {
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull) =>
             {
+                counter.lock().unwrap().problem = Some("disk-full".into());
                 return Err(anyhow!(
                     "There isn’t enough space for this download. Free up space and try again."
-                ))
+                ));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                counter.lock().unwrap().problem = Some(
+                    if error.is::<std::io::Error>() {
+                        "io"
+                    } else {
+                        "validation"
+                    }
+                    .into(),
+                );
+                return Err(error);
+            }
         };
+        counter.lock().unwrap().problem = Some(if let Some(status) = error.status() {
+            format!("http-{}", status.as_u16())
+        } else if error.is_timeout() {
+            "timeout".into()
+        } else {
+            "connection".into()
+        });
         if attempt < DOWNLOAD_MAX_ATTEMPTS && should_retry_reqwest_error(&error) {
             tokio::time::sleep(DOWNLOAD_RETRY_DELAY).await;
             continue;
@@ -112,6 +136,7 @@ struct PartialDownload {
 async fn download_attempt(
     item: &DownloadItem,
     partial: &mut Option<PartialDownload>,
+    counter: &Counter,
 ) -> Result<DownloadOutcome> {
     use reqwest::{header, StatusCode};
     let mut request = download_http_client().get(&item.url);
@@ -183,9 +208,17 @@ async fn download_attempt(
         });
     }
     let state = partial.as_mut().context("missing download staging file")?;
+    {
+        let mut t = counter.lock().unwrap();
+        t.total = item
+            .size
+            .or_else(|| response.content_length()?.checked_add(offset));
+        t.received = offset;
+    }
     while let Some(chunk) = response.chunk().await? {
         state.checks.update(item, &chunk)?;
         state.writer.write_all(&chunk).await?;
+        counter.lock().unwrap().received = state.checks.size;
     }
     let PartialDownload {
         mut writer,

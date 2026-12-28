@@ -154,8 +154,8 @@ pub use auth::{
 };
 pub use downloads::{
     download_item, download_item_matches, execute_download_plan, execute_download_plan_with_bytes,
-    execute_download_plan_with_event_callback, plan_download_artifacts, write_download_item_bytes,
-    DownloadOutcome,
+    execute_download_plan_with_event_callback, execute_install_downloads, plan_download_artifacts,
+    write_download_item_bytes, DownloadOutcome,
 };
 pub use events::LauncherEventLog;
 pub use java::{

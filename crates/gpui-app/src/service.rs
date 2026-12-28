@@ -1226,7 +1226,7 @@ impl Service {
     async fn downloads(&self, plan: &DownloadPlan, subject: &str) -> Result<()> {
         space::downloads(&plan.items)?;
         let mut last_update: Option<std::time::Instant> = None;
-        core::execute_download_plan_with_event_callback(plan, |event| {
+        core::execute_install_downloads(plan, |event| {
             ensure!(
                 !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
                 "Launcher is closing"
