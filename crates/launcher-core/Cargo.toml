@@ -9,6 +9,7 @@ authors.workspace = true
 anyhow.workspace = true
 base64 = "0.22"
 directories.workspace = true
+hickory-resolver = "0.26.4"
 md-5.workspace = true
 quick-xml = "0.39"
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
