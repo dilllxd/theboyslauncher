@@ -14,6 +14,8 @@ The launcher uses the same data root, Microsoft app configuration and launcher-c
 
 ### First launch
 
+**Settings → Show welcome screen again** reopens setup for this session and scans for packs again. If you’re signed in, you go straight to pack choices. **Back to Settings** leaves setup without changing your account, packs or first-launch preferences.
+
 Use `--preview --page welcome` to try sign-in and copy sample packs into an in-memory Library. Sign-in is simulated. Use `welcome-found` or `welcome-empty` to start after sign-in with or without detected packs.
 
 `onboarding.rs` checks for a saved desktop or Library before the first read creates the default Latest Release profile. A successful first read with no saved account starts read-only discovery outside the sign-in worker. The pending flag survives restarting through pack selection. Opening the store, choosing Create a pack or queuing the first import completes setup. Existing users can always choose **Settings → Import packs**.
@@ -59,7 +61,7 @@ Use the [native checks](../../CONTRIBUTING.md#verify-the-combined-change). The i
 
 Open **Library → Edit pack** and enter the Quick Join server, for example `play.example.com` or `play.example.com:25570`. Clear the field to remove it. **Play** opens the usual Minecraft menu. **Quick Join** launches the pack and asks Minecraft to connect. Home keeps the last pack first and favors another recently played server pack for the second shortcut.
 
-**Check server** asks the saved address for its current player count. The launcher only checks when you select it. The server sees your network address. Private counts, older servers and custom DNS routing can make a count unavailable. Checks use port 25565 unless you supply one. If your server uses a DNS SRV record, enter the actual host and port for status checks.
+**Check server** asks the saved address for its current player count. The launcher only checks when you select it. The server sees your network address. Private counts and older servers can make a count unavailable. For a domain using the default Minecraft port, the launcher checks its Minecraft DNS SRV record first. A custom port or IP address connects directly. The lookup never changes your saved Quick Join address.
 
 Use `--preview --page multiplayer` for a simulated server and count. This view makes no server connection.
 

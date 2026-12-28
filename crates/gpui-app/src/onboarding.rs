@@ -72,8 +72,18 @@ impl Desktop {
             self.onboarding = Flow::Off;
             return;
         }
-        self.onboarding = Flow::Welcome(None);
         self.change_preferences(|p| p.onboarding_pending = true);
+        self.start_welcome();
+    }
+
+    pub(super) fn start_welcome(&mut self) {
+        if self.preview {
+            self.preview_sources("welcome-found");
+            return;
+        }
+        self.onboarding = Flow::Welcome(None);
+        self.welcome_scan += 1;
+        let scan = self.welcome_scan;
         // Discovery must never occupy the foreground command slot used by sign-in.
         let tx = self.result_tx.clone();
         self.runtime.spawn(async move {
@@ -84,12 +94,15 @@ impl Desktop {
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default();
-            let _ = tx.send(Message::WelcomeSources(found));
+            let _ = tx.send(Message::WelcomeSources(scan, found));
         });
     }
 
     pub(super) fn finish_welcome(&mut self) {
         self.onboarding = Flow::Off;
+        if std::mem::take(&mut self.replaying_welcome) {
+            return;
+        }
         self.change_preferences(|p| {
             p.onboarding_pending = false;
             p.importer_checked = true;
@@ -99,6 +112,10 @@ impl Desktop {
     pub(super) fn preview_welcome(&mut self, requested: &str) {
         self.profiles.clear();
         self.account = (requested != "welcome").then(|| "Alex".into());
+        self.preview_sources(requested);
+    }
+
+    fn preview_sources(&mut self, requested: &str) {
         self.import = Some(import_ui::State::new());
         self.import_fixture("library-import");
         let found = self
@@ -267,6 +284,16 @@ impl Desktop {
             }
         } else {
             column = column.child(note("Opening your library…"));
+        }
+        if self.replaying_welcome {
+            column = column.child(self.button(
+                "exit-welcome",
+                "Back to Settings",
+                Act::ExitWelcome,
+                false,
+                !self.busy,
+                cx,
+            ));
         }
         div().relative().flex_1().min_h_0().bg(rgb(BG)).child(
             div()

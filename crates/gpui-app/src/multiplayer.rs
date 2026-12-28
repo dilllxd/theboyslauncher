@@ -137,7 +137,7 @@ impl Desktop {
             let text = match online_players(&target.server).await {
                 Ok(Some(n)) => format!("Last check · {n} online"),
                 Ok(None) => "Last check · Online".to_owned(),
-                Err(_) => "Couldn’t check the server".to_owned(),
+                Err(error) => error.to_string(),
             };
             let _ = tx.send(Message::ServerChecked(target, text));
         });

@@ -96,6 +96,8 @@ enum Act {
     ConsoleCopyLink,
     ConsoleFolder,
     Select(usize),
+    ReplayWelcome,
+    ExitWelcome,
     OpenImport,
     ImportToggle(usize),
     ImportAll(bool),
@@ -169,6 +171,8 @@ impl Modal {
 
 struct Desktop {
     onboarding: onboarding::Flow,
+    replaying_welcome: bool,
+    welcome_scan: u64,
     cancel_login: Option<tokio::sync::oneshot::Sender<()>>,
     updater: Option<launcher_update::Updater>,
     update_state: launcher_update::State,
@@ -345,6 +349,8 @@ impl Desktop {
         let onboarding = onboarding::Flow::initial(config.as_deref(), &preferences);
         let mut app = Self {
             onboarding,
+            replaying_welcome: false,
+            welcome_scan: 0,
             cancel_login: None,
             updater,
             update_state,
@@ -853,7 +859,10 @@ impl Desktop {
                 self.progress = percent;
             }
             Message::ServerChecked(target, text) => self.server_checked(target, text),
-            Message::WelcomeSources(found) => {
+            Message::WelcomeSources(scan, found) => {
+                if scan != self.welcome_scan {
+                    return;
+                }
                 if let onboarding::Flow::Welcome(sources) = &mut self.onboarding {
                     *sources = Some(found);
                 }
@@ -1118,9 +1127,13 @@ impl Desktop {
                 if self.update_state.working {
                     self.error = true;
                     self.status = "Wait for the update to finish.".into();
-                } else if self.active_now() || java_running() {
+                } else if self.active_now() {
                     self.error = true;
-                    self.status = "Finish playing before uninstalling.".into();
+                    self.status =
+                        "Wait for the game or current task to finish before uninstalling.".into();
+                } else if let Some(reason) = external_blocker() {
+                    self.error = true;
+                    self.status = reason.into();
                 } else if self.preview {
                     self.modal = None;
                     self.status = "Preview only. Nothing removed.".into();
@@ -1175,7 +1188,10 @@ impl Desktop {
             }
             Act::RestartUpdate => {
                 if let Some(u) = &self.updater {
-                    if let Err(e) = u.apply(self.active_now() || java_running()) {
+                    if let Some(reason) = external_blocker() {
+                        self.status = reason.into();
+                        self.error = true;
+                    } else if let Err(e) = u.apply(self.active_now()) {
                         self.status = e.to_string();
                         self.error = true;
                     }
@@ -1232,7 +1248,11 @@ impl Desktop {
                 if self.auth_url.is_some() {
                     self.open_browser();
                 } else if self.preview && self.onboarding.welcoming() {
-                    self.preview_welcome("welcome-found");
+                    if self.replaying_welcome {
+                        self.account = Some("Alex".into());
+                    } else {
+                        self.preview_welcome("welcome-found");
+                    }
                 } else if !self.busy && !self.preview {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     self.cancel_login = Some(tx);
@@ -1319,6 +1339,18 @@ impl Desktop {
                             };
                         }
                     }
+                }
+            }
+            Act::ReplayWelcome => {
+                if !self.active_now() && self.library_loaded && self.import.is_none() {
+                    self.replaying_welcome = true;
+                    self.start_welcome();
+                }
+            }
+            Act::ExitWelcome => {
+                if self.replaying_welcome && !self.busy {
+                    self.finish_welcome();
+                    self.page = Page::Settings;
                 }
             }
             Act::OpenImport => {
@@ -2130,19 +2162,36 @@ impl Render for Desktop {
     }
 }
 
-fn java_running() -> bool {
-    // Restart and uninstall guards only need process names and IDs.
+fn external_blocker() -> Option<&'static str> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         sysinfo::ProcessRefreshKind::new(),
     );
-    system.processes().values().any(|p| {
-        let name = p.name().to_string_lossy().to_ascii_lowercase();
-        matches!(name.as_str(), "java" | "javaw" | "java.exe" | "javaw.exe")
-            || (p.pid().as_u32() != std::process::id()
-                && matches!(name.as_str(), "tbl-desktop" | "tbl-desktop.exe"))
-    })
+    system.processes().values().find_map(process_blocker)
+}
+
+fn process_blocker(process: &sysinfo::Process) -> Option<&'static str> {
+    // On Linux sysinfo lists worker threads under their own IDs. They can
+    // inherit the launcher name even though only one launcher is open.
+    if process.pid().as_u32() == std::process::id()
+        || process.thread_kind().is_some()
+        || process.status() == sysinfo::ProcessStatus::Zombie
+    {
+        return None;
+    }
+    match process
+        .name()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "java" | "javaw" | "java.exe" | "javaw.exe" => {
+            Some("Java is still running. Close Minecraft or other Java apps and try again.")
+        }
+        "tbl-desktop" | "tbl-desktop.exe" => Some("Close the other launcher window and try again."),
+        _ => None,
+    }
 }
 
 struct Startup {
@@ -2167,7 +2216,7 @@ impl Startup {
             .and_then(|path| launcher_update::Updater::new(path.clone()).ok());
         if let Some(updater) = &updater {
             if !args.iter().any(|arg| arg == "--launcher-update-health") {
-                if let Err(error) = updater.startup_apply(java_running) {
+                if let Err(error) = updater.startup_apply(|| external_blocker().is_some()) {
                     eprintln!("Update deferred: {error:#}");
                 }
             }
@@ -2249,6 +2298,108 @@ fn velopack_start() {
 #[cfg(test)]
 mod tests {
     use super::{Act, Modal};
+
+    // Exercise the actual OS process table, including executable suffixes and
+    // the self PID exclusion. The child only runs this test, never the desktop.
+    #[test]
+    fn restart_guard_distinguishes_self_other_launchers_and_java() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            process::{Command, Stdio},
+        };
+        const CHILD: &str = "TBL_RESTART_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let mut system = sysinfo::System::new();
+            let id = sysinfo::get_current_pid().unwrap();
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[id]),
+                sysinfo::ProcessRefreshKind::new(),
+            );
+            assert_eq!(super::process_blocker(system.process(id).unwrap()), None);
+            println!("guard-ready");
+            std::io::stdout().flush().unwrap();
+            let _ = std::io::stdin().read(&mut [0]);
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        for (name, expected) in [
+            ("tbl-desktop", Some("Close the other launcher")),
+            ("java", Some("Java is still running")),
+            ("javaw", Some("Java is still running")),
+            ("unrelated", None),
+        ] {
+            let path = root
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+            let mut child = Command::new(&path)
+                .args([
+                    "--exact",
+                    "tests::restart_guard_distinguishes_self_other_launchers_and_java",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let ready = output
+                .by_ref()
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line.contains("guard-ready"));
+            let id = sysinfo::Pid::from_u32(child.id());
+            let mut system = sysinfo::System::new();
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::All,
+                sysinfo::ProcessRefreshKind::new(),
+            );
+            drop(child.stdin.take());
+            let status = child.wait().unwrap();
+            assert!(ready && status.success(), "{name} helper failed: {status}");
+            let process = system.process(id).unwrap();
+            let blocked = super::process_blocker(process);
+            assert_eq!(
+                blocked.is_some(),
+                expected.is_some(),
+                "{name} reported as {:?}",
+                process.name()
+            );
+            if let Some(prefix) = expected {
+                assert!(blocked.unwrap().starts_with(prefix));
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launcher_named_worker_does_not_block_restart() {
+        std::thread::Builder::new()
+            .name("tbl-desktop".into())
+            .spawn(|| {
+                let mut system = sysinfo::System::new();
+                system.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::All,
+                    sysinfo::ProcessRefreshKind::new(),
+                );
+                let tid = std::fs::read_link("/proc/thread-self").unwrap();
+                let id = tid
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse::<sysinfo::Pid>()
+                    .unwrap();
+                let worker = system.process(id).unwrap();
+                assert_eq!(worker.name(), "tbl-desktop");
+                assert_eq!(super::process_blocker(worker), None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn hub_confirmation_is_for_one_account_and_never_ordinary_play() {

@@ -163,7 +163,7 @@ pub enum Command {
 }
 pub enum Message {
     ServerChecked(crate::multiplayer::Destination, String),
-    WelcomeSources(Vec<core::imports::ImportSource>),
+    WelcomeSources(u64, Vec<core::imports::ImportSource>),
     PackDetails(std::collections::HashMap<String, crate::library::PackDetails>),
     Artwork(String, crate::library::PackDetails),
     ProfileEdited(ProfileSummary, crate::ram::Policy),

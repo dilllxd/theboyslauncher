@@ -2439,6 +2439,10 @@ impl Desktop {
         div().flex().flex_col()
             .child(self.page_heading("Settings"))
             .child(self.import_settings(cx))
+            .child(div().mt_3().child(self.button(
+                "replay-welcome", "Show welcome screen again", Act::ReplayWelcome,
+                false, self.library_loaded && !self.active(), cx,
+            )))
             .child(panel().mt_6().p_6().flex().flex_col().gap_4()
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Appearance and motion"))
                 .child(div().flex().items_center().gap_6()

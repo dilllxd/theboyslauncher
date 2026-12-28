@@ -356,7 +356,7 @@ impl Updater {
     pub fn apply(&self, game_running_or_busy: bool) -> Result<()> {
         ensure!(
             !game_running_or_busy,
-            "Finish playing before restarting the launcher."
+            "Wait for the game or current task to finish before restarting."
         );
         let _op = self
             .operation

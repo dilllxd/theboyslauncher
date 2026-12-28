@@ -1,6 +1,10 @@
 //! Java Edition server status. Only contact the address the player selected.
 //! https://minecraft.wiki/w/Java_Edition_protocol/Server_List_Ping
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
+use hickory_resolver::{
+    proto::rr::{rdata::SRV, RData},
+    TokioResolver,
+};
 use serde::Deserialize;
 use shared::ServerLaunchTarget;
 use std::{net::Ipv6Addr, time::Duration};
@@ -66,8 +70,8 @@ fn varint(mut value: usize, bytes: &mut Vec<u8>) {
 }
 
 fn request(host: &str, port: u16) -> Vec<u8> {
-    // Handshake, protocol -1, next state Status. Send ping immediately for
-    // servers that wait for it before writing the response.
+    // Handshake, protocol -1, then only the status request. A pipelined
+    // latency ping can produce a pong before a proxy finishes its status reply.
     let mut body = vec![0, 255, 255, 255, 255, 15];
     varint(host.len(), &mut body);
     body.extend_from_slice(host.as_bytes());
@@ -76,7 +80,7 @@ fn request(host: &str, port: u16) -> Vec<u8> {
     let mut data = Vec::new();
     varint(body.len(), &mut data);
     data.extend(body);
-    data.extend([1, 0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    data.extend([1, 0]);
     data
 }
 
@@ -115,19 +119,79 @@ async fn response(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<Optio
         .and_then(|p| p.online))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum CheckError {
+    #[error("Check the server address")]
+    Address,
+    #[error("Couldn’t look up the server address")]
+    Lookup,
+    #[error("Couldn’t connect to the server")]
+    Connect,
+    #[error("The server didn’t return its status")]
+    Status,
+    #[error("The server check timed out")]
+    Timeout,
+}
+
+const DEFAULT_PORT: u16 = 25565;
+
+fn service_name(host: &str, port: u16) -> Option<String> {
+    let name = host.trim_end_matches('.');
+    (port == DEFAULT_PORT && name.contains('.') && name.parse::<std::net::IpAddr>().is_err())
+        .then(|| format!("_minecraft._tcp.{name}."))
+}
+
+fn service_target(records: impl Iterator<Item = SRV>) -> Result<Option<(String, u16)>, CheckError> {
+    let Some(record) = records.min_by_key(|r| r.priority) else {
+        return Ok(None);
+    };
+    if record.target.is_root() || record.port == 0 {
+        return Err(CheckError::Lookup);
+    }
+    Ok(Some((record.target.to_ascii(), record.port)))
+}
+
+async fn endpoint(host: &str, port: u16) -> Result<(String, u16), CheckError> {
+    let direct = (host.to_owned(), port);
+    let Some(name) = service_name(host, port) else {
+        return Ok(direct);
+    };
+    let resolver = TokioResolver::builder_tokio()
+        .and_then(|b| b.build())
+        .map_err(|_| CheckError::Lookup)?;
+    let lookup = match resolver.srv_lookup(name).await {
+        Ok(records) => records,
+        Err(e) if e.is_no_records_found() => return Ok(direct),
+        Err(_) => return Err(CheckError::Lookup),
+    };
+    let records = lookup.answers().iter().filter_map(|r| match &r.data {
+        RData::SRV(srv) => Some(srv.clone()),
+        _ => None,
+    });
+    Ok(service_target(records)?.unwrap_or(direct))
+}
+
 /// A successful response can omit the player count. Never retain the MOTD,
 /// sample player names or arbitrary server-supplied text.
-pub async fn online_players(server: &ServerLaunchTarget) -> Result<Option<u32>> {
-    let target = parse(&address(server))?;
+pub async fn online_players(server: &ServerLaunchTarget) -> Result<Option<u32>, CheckError> {
+    let target = parse(&address(server)).map_err(|_| CheckError::Address)?;
     let host = target.address.trim_matches(['[', ']']);
-    let port = target.port.unwrap_or(25565);
+    let port = target.port.unwrap_or(DEFAULT_PORT);
     tokio::time::timeout(Duration::from_secs(4), async {
-        let mut stream = TcpStream::connect((host, port)).await?;
-        stream.write_all(&request(host, port)).await?;
-        response(stream).await
+        // SRV selects the TCP destination only. Keep the original virtual
+        // host in the handshake and never rewrite the saved Quick Join address.
+        let destination = endpoint(host, port).await?;
+        let mut stream = TcpStream::connect(destination)
+            .await
+            .map_err(|_| CheckError::Connect)?;
+        stream
+            .write_all(&request(host, port))
+            .await
+            .map_err(|_| CheckError::Connect)?;
+        response(stream).await.map_err(|_| CheckError::Status)
     })
     .await
-    .context("Server check timed out")?
+    .map_err(|_| CheckError::Timeout)?
 }
 
 #[cfg(test)]
@@ -162,6 +226,31 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
+    #[test]
+    fn minecraft_service_lookup_preserves_explicit_ports_and_local_addresses() {
+        assert_eq!(
+            service_name("play.example.org.", DEFAULT_PORT).as_deref(),
+            Some("_minecraft._tcp.play.example.org.")
+        );
+        assert_eq!(service_name("play.example.org", 25566), None);
+        for host in ["localhost", "127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(service_name(host, DEFAULT_PORT), None);
+        }
+    }
+
+    #[test]
+    fn choose_preferred_service_and_respect_unavailable_records() {
+        let backup = SRV::new(10, 0, 1234, "backup.example.org.".parse().unwrap());
+        let primary = SRV::new(0, 0, 3210, "primary.example.org.".parse().unwrap());
+        assert_eq!(
+            service_target([backup, primary].into_iter()).unwrap(),
+            Some(("primary.example.org.".into(), 3210))
+        );
+        assert_eq!(service_target(std::iter::empty()).unwrap(), None);
+        let disabled = SRV::new(0, 0, 0, ".".parse().unwrap());
+        assert!(service_target(std::iter::once(disabled)).is_err());
+    }
+
     fn frame(raw: &[u8]) -> Vec<u8> {
         let mut json = vec![0];
         varint(raw.len(), &mut json);
@@ -178,12 +267,13 @@ mod tests {
         let port = target.port.unwrap();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut bytes = [0; 32];
+            let mut bytes = [0; 22];
             stream.read_exact(&mut bytes).await.unwrap();
             assert_eq!(&bytes[..8], &[19, 0, 255, 255, 255, 255, 15, 9]);
             assert_eq!(&bytes[8..17], b"127.0.0.1");
             assert_eq!(&bytes[17..19], &port.to_be_bytes());
-            assert_eq!(&bytes[19..24], &[1, 1, 0, 9, 1]);
+            assert_eq!(&bytes[19..], &[1, 1, 0]);
+            assert_eq!(request("127.0.0.1", port), bytes);
             stream
                 .write_all(&frame(
                     br#"{"players":{"online":7},"description":"ignored"}"#,
