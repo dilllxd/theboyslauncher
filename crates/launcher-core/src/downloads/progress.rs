@@ -219,7 +219,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let previous = root.path().join("installation.previous.log");
         std::fs::write(&previous, b"old").unwrap();
-        open_log(root.path())
+        std::fs::File::create(root.path().join("installation.log"))
             .unwrap()
             .set_len(2 * 1024 * 1024)
             .unwrap();

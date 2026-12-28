@@ -904,7 +904,12 @@ mod transfer_tests {
         let task = tokio::spawn(async move {
             let mut buf = [0; 1024];
             let (mut socket, _) = server.accept().await.unwrap();
-            socket.read_exact(&mut buf[..1]).await.unwrap();
+            let mut used = 0;
+            while !buf[..used].ends_with(b"\r\n\r\n") {
+                let n = socket.read(&mut buf[used..]).await.unwrap();
+                assert!(n > 0, "incomplete HTTP request");
+                used += n;
+            }
             socket
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello",
