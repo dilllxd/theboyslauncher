@@ -1118,9 +1118,13 @@ impl Desktop {
                 if self.update_state.working {
                     self.error = true;
                     self.status = "Wait for the update to finish.".into();
-                } else if self.active_now() || java_running() {
+                } else if self.active_now() {
                     self.error = true;
-                    self.status = "Finish playing before uninstalling.".into();
+                    self.status =
+                        "Wait for the game or current task to finish before uninstalling.".into();
+                } else if let Some(reason) = external_blocker() {
+                    self.error = true;
+                    self.status = reason.into();
                 } else if self.preview {
                     self.modal = None;
                     self.status = "Preview only. Nothing removed.".into();
@@ -1175,7 +1179,10 @@ impl Desktop {
             }
             Act::RestartUpdate => {
                 if let Some(u) = &self.updater {
-                    if let Err(e) = u.apply(self.active_now() || java_running()) {
+                    if let Some(reason) = external_blocker() {
+                        self.status = reason.into();
+                        self.error = true;
+                    } else if let Err(e) = u.apply(self.active_now()) {
                         self.status = e.to_string();
                         self.error = true;
                     }
@@ -2130,19 +2137,36 @@ impl Render for Desktop {
     }
 }
 
-fn java_running() -> bool {
-    // Restart and uninstall guards only need process names and IDs.
+fn external_blocker() -> Option<&'static str> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         sysinfo::ProcessRefreshKind::new(),
     );
-    system.processes().values().any(|p| {
-        let name = p.name().to_string_lossy().to_ascii_lowercase();
-        matches!(name.as_str(), "java" | "javaw" | "java.exe" | "javaw.exe")
-            || (p.pid().as_u32() != std::process::id()
-                && matches!(name.as_str(), "tbl-desktop" | "tbl-desktop.exe"))
-    })
+    system.processes().values().find_map(process_blocker)
+}
+
+fn process_blocker(process: &sysinfo::Process) -> Option<&'static str> {
+    // On Linux sysinfo lists worker threads under their own IDs. They can
+    // inherit the launcher name even though only one launcher is open.
+    if process.pid().as_u32() == std::process::id()
+        || process.thread_kind().is_some()
+        || process.status() == sysinfo::ProcessStatus::Zombie
+    {
+        return None;
+    }
+    match process
+        .name()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "java" | "javaw" | "java.exe" | "javaw.exe" => {
+            Some("Java is still running. Close Minecraft or other Java apps and try again.")
+        }
+        "tbl-desktop" | "tbl-desktop.exe" => Some("Close the other launcher window and try again."),
+        _ => None,
+    }
 }
 
 struct Startup {
@@ -2167,7 +2191,7 @@ impl Startup {
             .and_then(|path| launcher_update::Updater::new(path.clone()).ok());
         if let Some(updater) = &updater {
             if !args.iter().any(|arg| arg == "--launcher-update-health") {
-                if let Err(error) = updater.startup_apply(java_running) {
+                if let Err(error) = updater.startup_apply(|| external_blocker().is_some()) {
                     eprintln!("Update deferred: {error:#}");
                 }
             }
@@ -2249,6 +2273,34 @@ fn velopack_start() {
 #[cfg(test)]
 mod tests {
     use super::{Act, Modal};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launcher_named_worker_does_not_block_restart() {
+        std::thread::Builder::new()
+            .name("tbl-desktop".into())
+            .spawn(|| {
+                let mut system = sysinfo::System::new();
+                system.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::All,
+                    sysinfo::ProcessRefreshKind::new(),
+                );
+                let tid = std::fs::read_link("/proc/thread-self").unwrap();
+                let id = tid
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse::<sysinfo::Pid>()
+                    .unwrap();
+                let worker = system.process(id).unwrap();
+                assert_eq!(worker.name(), "tbl-desktop");
+                assert_eq!(super::process_blocker(worker), None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn hub_confirmation_is_for_one_account_and_never_ordinary_play() {
