@@ -50,3 +50,7 @@ x11rb = { version = "0.13", default-features = false }
 
 [build-dependencies]
 winresource = "0.1"
+
+[features]
+# Deliberately absent from normal builds and release automation.
+hub-staging = []

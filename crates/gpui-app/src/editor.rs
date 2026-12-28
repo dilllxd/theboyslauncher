@@ -68,6 +68,9 @@ impl Desktop {
                 self.editor_save_error = None;
                 let fingerprint = self.editor_fingerprint(cx);
                 if self.preview {
+                    if request.clear_default_server || request.default_server.is_some() {
+                        self.profiles[self.selected].default_server = request.default_server;
+                    }
                     if let Some(name) = request.name {
                         self.profiles[self.selected].name = name;
                     }

@@ -54,6 +54,8 @@ impl Desktop {
                 "install-background",
                 if active {
                     "Hide progress"
+                } else if self.page == Page::Settings {
+                    "Back to settings"
                 } else {
                     "Back to library"
                 },
@@ -123,6 +125,11 @@ impl Desktop {
             };
             let mut content = div().p_6().flex().flex_col().gap_4();
             if !ready {
+                let text = if active && text.starts_with("Downloading ") {
+                    text.replacen(" · ", "\n", 1)
+                } else {
+                    text
+                };
                 content = content.child(
                     div()
                         .flex()

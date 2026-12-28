@@ -9,3 +9,11 @@ Failed or cancelled installations keep the pack and verified downloads. **Retry 
 [Preparation jobs](../crates/gpui-app/src/preparation.rs) belong to one profile. Requests for the same work share the job. Closing a view does not cancel the job. Explicit cancellation stops that profile's asynchronous downloads. A synchronous loader processor may finish its current operation before cancellation takes effect. Shared Java and cache writes remain serialized.
 
 The [desktop service](../crates/gpui-app/src/service.rs) rejects edits, updates and removal during preparation. Preparing a pack works before sign-in. Play requires Microsoft authentication. Stop remains available for a running game.
+
+## Diagnosing slow downloads
+
+The percentage covers the whole installation. Within each download step the launcher weights files by size once it knows the total. It uses the manifest size first and the HTTP response length when available. The panel shows the largest active file's category, transferred bytes and recent speed. The time estimate applies to that file and disappears if its size or rate is unknown.
+
+Desktop download plans append to `installation.log` in the launcher log directory. The default Linux path is `~/.local/share/theboyslauncher/logs/installation.log`. Each finished transfer records Unix time in seconds, position in the plan, category, outcome, bytes, elapsed milliseconds including retries, retry count and last issue. Elapsed times overlap for parallel downloads. Cache hits and cancelled in-flight files have no entry.
+
+The log omits file paths, URLs, account data and raw error messages. It stays local. At the start of a plan, a log of at least 2 MiB moves to `installation.previous.log`, replacing the previous copy. Logging failures do not stop an installation.

@@ -6,8 +6,8 @@ The [first launch flow](../crates/gpui-app/README.md#first-launch) remembers unf
 
 ## Bringing over several packs
 
-Review the selected packs and any warnings before starting. The launcher copies files and leaves the originals in place. When the previous launcher reports playtime, you can see it in the picker and on the imported pack. The value describes play before the switch.
+Review the selected packs and any warnings before starting. The launcher copies files and leaves the originals in place. When the previous launcher reports playtime, you can see it in the picker and under **Settings → Show previous playtime**. The value describes play before the switch.
 
-Select **Hide progress** to return to the Library. The latest group of imports has a summary there until you dismiss it, start another import or close the launcher. **Review** opens the first pack that needs attention. Use **Retry installation** for that pack. You can also select another unfinished pack directly. Dismissing the summary leaves installations running.
+Select **Hide progress** to return to the Library. Open **Settings** to see a summary of the latest group of imports. It stays there until you dismiss it, start another import or close the launcher. **Review** opens the first pack that needs attention. Use **Retry installation** for that pack. You can also select another unfinished pack directly. Dismissing the summary leaves installations running.
 
 See [importer coverage](../verification/README.md) for supported settings and [pack installation](PACK_INSTALLATION.md) for recovery after a restart.

@@ -7,6 +7,7 @@ mod console;
 mod create_pack;
 mod editor;
 mod effects;
+mod hub;
 mod icons;
 mod import_batch;
 mod import_ui;
@@ -17,6 +18,7 @@ mod library;
 mod mod_metadata;
 mod mod_options;
 mod model;
+mod multiplayer;
 mod onboarding;
 mod packwiz;
 mod path_display;
@@ -104,6 +106,7 @@ enum Act {
     ImportRun,
     ReviewImport(String),
     DismissImports,
+    ToggleHistory,
     ImportBack,
     ImportClose,
     Provider(usize),
@@ -111,6 +114,10 @@ enum Act {
     Login,
     CancelLogin,
     CopySignInLink,
+    Join(multiplayer::Destination),
+    Hub,
+    ConfirmHub(uuid::Uuid),
+    CheckServer(multiplayer::Destination),
     Play,
     Prepare,
     Stop,
@@ -126,6 +133,7 @@ enum Act {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Modal {
+    Hub(uuid::Uuid),
     New,
     Install,
     Quit,
@@ -139,6 +147,7 @@ enum Modal {
 impl Modal {
     fn confirmation(self) -> Act {
         match self {
+            Self::Hub(account) => Act::ConfirmHub(account),
             Self::New => Act::Create,
             Self::Install => Act::ConfirmInstall,
             Self::Quit => Act::ConfirmQuit,
@@ -184,6 +193,7 @@ struct Desktop {
     provider: usize,
     busy: bool,
     import_batch: import_batch::Batch,
+    show_playtime: bool,
     install_foreground: Option<String>,
     pending_installs: std::collections::HashMap<String, ProfileSummary>,
     install_aliases: std::collections::HashMap<String, String>,
@@ -223,6 +233,7 @@ struct Desktop {
     running_ids: Vec<String>,
     game_wake: Option<Task<()>>,
     status_process: Option<uuid::Uuid>,
+    server_check: Option<multiplayer::Check>,
     console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
@@ -358,6 +369,7 @@ impl Desktop {
             provider: 0,
             busy: false,
             import_batch: Default::default(),
+            show_playtime: false,
             install_foreground: None,
             pending_installs: Default::default(),
             install_aliases: Default::default(),
@@ -415,6 +427,7 @@ impl Desktop {
             running_ids: vec![],
             game_wake: None,
             status_process: None,
+            server_check: None,
             console,
             burst_play: None,
             effect_nonce: 0,
@@ -454,6 +467,23 @@ impl Desktop {
                 }
             }
             app.profiles = model::sample_profiles();
+            if requested == "hub" {
+                app.page = Page::Library;
+                let p = &mut app.profiles[0];
+                p.id = hub::ID.into();
+                p.name = "VoiceVanish".into();
+                p.game_version = "26.3".into();
+                p.installed_pack_version = Some("0.2.0".into());
+                p.loader = ModLoader::Fabric;
+            }
+            if requested == "multiplayer" {
+                app.page = Page::Home;
+                app.profiles[0].default_server =
+                    launcher_core::multiplayer::parse("play.example.com").ok();
+                if let Some(target) = multiplayer::Destination::saved(&app.profiles[0]) {
+                    app.check_server(target);
+                }
+            }
             if !args.iter().any(|a| a == "--preview-signed-out") {
                 app.account = Some("Preview".into());
             }
@@ -466,7 +496,7 @@ impl Desktop {
                     let id = p.id.clone();
                     let state = match requested {
                         "install-progress" => {
-                            ("Downloading Minecraft files".into(), Some(62), true)
+                            ("Downloading speech recognition model · 142.0 MB of 565.5 MB · 8.3 MB/s · ~51s left".into(), Some(93), true)
                         }
                         "install-retry" => ("The download was interrupted.".into(), None, false),
                         _ => ("Ready to play".into(), Some(100), false),
@@ -476,7 +506,7 @@ impl Desktop {
                 }
             }
             if requested == "import-results" {
-                app.page = Page::Library;
+                app.page = Page::Settings;
                 app.import_batch
                     .start(app.profiles.iter().take(3).map(|p| p.id.clone()));
                 for (p, state) in app.profiles.iter().zip([
@@ -556,8 +586,8 @@ impl Desktop {
         if !preview {
             app.dispatch(Command::Refresh, cx);
         }
-        if requested.starts_with("library-import") {
-            app.page = Page::Library;
+        if preview && requested.starts_with("library-import") {
+            app.page = Page::Settings;
             app.import = Some(import_ui::State::new());
             app.import_fixture(requested);
         }
@@ -822,6 +852,7 @@ impl Desktop {
                 self.status = model::clean(&text);
                 self.progress = percent;
             }
+            Message::ServerChecked(target, text) => self.server_checked(target, text),
             Message::WelcomeSources(found) => {
                 if let onboarding::Flow::Welcome(sources) = &mut self.onboarding {
                     *sources = Some(found);
@@ -934,7 +965,8 @@ impl Desktop {
     fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.preview {
             self.status = match &command {
-                Command::Play(p) => format!("Preview: Play {}", p.name),
+                Command::Play(_, Some(_)) => "Preview only. No server contacted.".into(),
+                Command::Play(p, None) => format!("Preview: Play {}", p.name),
                 _ => "Preview only. Open without --preview to use your real library.".into(),
             };
         } else if self.busy {
@@ -1213,11 +1245,29 @@ impl Desktop {
                 }
             }
             Act::Refresh => self.refresh_catalog(false),
+            Act::Hub => {
+                if let Some(account) = self.hub_account() {
+                    self.modal = Some(Modal::Hub(account));
+                }
+            }
+            Act::ConfirmHub(account) => {
+                self.modal = None;
+                if self.hub_account() == Some(account) {
+                    self.dispatch(
+                        Command::JoinHub(self.profiles[self.selected].clone(), account),
+                        cx,
+                    );
+                } else {
+                    self.show_toast("The account or pack changed. Try again.".into(), true, cx);
+                }
+            }
+            Act::Join(target) => self.quick_join(target, cx),
+            Act::CheckServer(target) => self.check_server(target),
             Act::Play | Act::Prepare => {
                 if let Some(p) = self.profiles.get(self.selected).cloned() {
                     self.dispatch(
                         if matches!(action, Act::Play) {
-                            Command::Play(p)
+                            Command::Play(p, None)
                         } else {
                             Command::Prepare(p)
                         },
@@ -1273,7 +1323,8 @@ impl Desktop {
             }
             Act::OpenImport => {
                 if !self.busy {
-                    self.page = Page::Library;
+                    self.page = Page::Settings;
+                    self.page_scroll.set_offset(point(px(0.), px(0.)));
                     let state = self.import.insert(import_ui::State::new());
                     if let onboarding::Flow::Welcome(Some(found)) = &mut self.onboarding {
                         state.set_found(std::mem::take(found));
@@ -1327,6 +1378,7 @@ impl Desktop {
                     }
                 }
             }
+            Act::ToggleHistory => self.show_playtime = !self.show_playtime,
             Act::DismissImports => self.import_batch = Default::default(),
             Act::ReviewImport(id) => {
                 if let Some(i) = self.profiles.iter().position(|p| p.id == id) {
@@ -1347,6 +1399,7 @@ impl Desktop {
                             self.profiles
                                 .extend(s.take_plans().into_iter().map(|p| p.profile));
                             self.import = None;
+                            self.page = Page::Library;
                             self.finish_welcome();
                         } else {
                             s.stage = import_ui::Stage::Preview;
@@ -1752,7 +1805,10 @@ impl Desktop {
                 self.memory_choice().heap.to_string(),
                 p.java_runtime_override_path.clone().unwrap_or_default(),
                 p.jvm_args.join(" "),
-                String::new(),
+                p.default_server
+                    .as_ref()
+                    .map(launcher_core::multiplayer::address)
+                    .unwrap_or_default(),
             ];
             for (f, v) in self.edit_fields.iter().zip(values) {
                 f.update(cx, |f, cx| {
@@ -1895,9 +1951,32 @@ impl Desktop {
         })
         .detach();
     }
+    fn hub_account(&self) -> Option<uuid::Uuid> {
+        let p = self.profiles.get(self.selected)?;
+        if !hub::matches_release(p) || !self.join_enabled(p) {
+            return None;
+        }
+        if self.preview {
+            return Some(uuid::Uuid::nil());
+        }
+        if !cfg!(feature = "hub-staging") {
+            return None;
+        }
+        self.switcher
+            .accounts
+            .iter()
+            .find(|a| a.active)
+            .map(|a| a.uuid)
+    }
+
     fn modal_view(&self, cx: &mut Context<Self>) -> Div {
         let modal = self.modal.unwrap();
         let (title, description, label) = match modal {
+            Modal::Hub(_) => (
+                "Test VoiceVanish with your microphone?".into(),
+                "This opens the public Hub. Choose VoiceVanish there. During a game, listening can start automatically on this device. Recognized block IDs can go to the server. Use /vlocal stop to stop listening. Cancel to skip this test.",
+                "Allow mic test and join",
+            ),
             Modal::New => ("Create a pack".to_owned(), "", "Create pack"),
             Modal::Install => (
                 format!("Install {}?", self.install_pending.as_ref()
@@ -2171,6 +2250,16 @@ fn velopack_start() {
 mod tests {
     use super::{Act, Modal};
 
+    #[test]
+    fn hub_confirmation_is_for_one_account_and_never_ordinary_play() {
+        let user = uuid::Uuid::new_v4();
+        let dialog = Modal::Hub(user);
+        assert!(dialog.allows(&Act::ConfirmHub(user), false, false));
+        assert!(!dialog.allows(&Act::ConfirmHub(uuid::Uuid::new_v4()), false, false));
+        assert!(!dialog.allows(&Act::ConfirmHub(user), true, false));
+        assert!(!dialog.allows(&Act::Play, false, false));
+        assert!(dialog.allows(&Act::Close, false, false));
+    }
     #[test]
     fn stop_confirmation_works_during_launch_and_rejects_other_dialog_actions() {
         assert!(Modal::CloseForUpdate.allows(&Act::StopForUpdate, false, false));

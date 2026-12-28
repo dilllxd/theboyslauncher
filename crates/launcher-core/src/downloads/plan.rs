@@ -1,4 +1,8 @@
-use super::{download_owned, write_download_item_bytes, DownloadOutcome};
+use super::{
+    download_tracked,
+    progress::{Counter, Progress},
+    write_download_item_bytes, DownloadOutcome,
+};
 use crate::operation_event;
 use anyhow::{anyhow, Result};
 use shared::{
@@ -16,7 +20,8 @@ const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 8;
 const MAX_DOWNLOAD_CONCURRENCY: usize = 32;
 
 pub async fn execute_download_plan(plan: &DownloadPlan) -> Result<OperationPlan> {
-    execute_download_plan_with_writer_and_events(plan, download_owned, |_event| Ok(())).await
+    execute_download_plan_with_writer_and_events(plan, None, download_tracked, |_event| Ok(()))
+        .await
 }
 
 pub async fn execute_download_plan_with_event_callback<F>(
@@ -26,7 +31,22 @@ pub async fn execute_download_plan_with_event_callback<F>(
 where
     F: FnMut(LauncherEvent) -> Result<()>,
 {
-    execute_download_plan_with_writer_and_events(plan, download_owned, on_event).await
+    execute_download_plan_with_writer_and_events(plan, None, download_tracked, on_event).await
+}
+
+/// Desktop installations keep a local, best-effort record of network transfers.
+pub async fn execute_install_downloads(
+    plan: &DownloadPlan,
+    on_event: impl FnMut(LauncherEvent) -> Result<()>,
+) -> Result<OperationPlan> {
+    let dirs = crate::prepare_launcher_directories().ok();
+    execute_download_plan_with_writer_and_events(
+        plan,
+        dirs.as_ref().map(|d| std::path::Path::new(&d.log_dir)),
+        download_tracked,
+        on_event,
+    )
+    .await
 }
 
 pub fn execute_download_plan_with_bytes(
@@ -47,11 +67,12 @@ pub fn plan_download_artifacts(plan: &DownloadPlan) -> OperationPlan {
 
 async fn execute_download_plan_with_writer_and_events<F, Fut, E>(
     plan: &DownloadPlan,
+    log_dir: Option<&std::path::Path>,
     writer: F,
     mut on_event: E,
 ) -> Result<OperationPlan>
 where
-    F: Fn(DownloadItem) -> Fut + Clone + Send + Sync + 'static,
+    F: Fn(DownloadItem, Counter) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<DownloadOutcome>> + Send + 'static,
     E: FnMut(LauncherEvent) -> Result<()>,
 {
@@ -107,6 +128,10 @@ where
     } else {
         download_concurrency_limit()
     };
+    let mut progress = Progress::new(plan, log_dir);
+    let period = std::time::Duration::from_millis(250);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut join_set = tokio::task::JoinSet::new();
     let mut next_index = 0usize;
     let mut completed = 0usize;
@@ -130,19 +155,33 @@ where
             let index = next_index;
             let item = plan.items[index].clone();
             let writer = writer.clone();
-            join_set.spawn(async move { (index, writer(item).await) });
+            let counter = progress.start(index);
+            join_set.spawn(async move { (index, writer(item, counter).await) });
             next_index += 1;
         }
 
-        let joined = join_set
-            .join_next()
-            .await
-            .ok_or_else(|| anyhow!("download worker set ended unexpectedly"))?;
+        let joined = tokio::select! {
+            joined = join_set.join_next() => joined,
+            _ = tick.tick() => {
+                let (percent, message) = progress.snapshot();
+                // Transient samples never accumulate in the returned operation history.
+                on_event(download_operation_event(
+                    operation_id,
+                    plan,
+                    LauncherEventKind::Downloading,
+                    message.unwrap_or_else(|| format!("Checking files · {completed} of {total} ready")),
+                    Some(percent),
+                ))?;
+                continue;
+            }
+        }
+        .ok_or_else(|| anyhow!("download worker set ended unexpectedly"))?;
         let (index, outcome) =
             joined.map_err(|error| anyhow!("download worker failed: {error}"))?;
         let item = &plan.items[index];
         let category = download_item_category(item, &plan.version_id);
-        let progress = |ready: usize| 10 + ((ready * 75) / total) as u8;
+        let before = progress.percent();
+        progress.finish(index, outcome.as_ref().ok().copied());
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -159,7 +198,7 @@ where
                             plan.items.len(),
                             category
                         ),
-                        Some(progress(completed)),
+                        Some(before),
                     ),
                 )?;
                 return Err(download_artifact_error(item, error));
@@ -192,7 +231,11 @@ where
                 plan,
                 LauncherEventKind::Downloading,
                 message,
-                Some(progress(completed)),
+                Some(if completed == total {
+                    85
+                } else {
+                    progress.percent()
+                }),
             ),
         )?;
     }
@@ -413,7 +456,15 @@ fn download_item_label(item: &DownloadItem) -> String {
     }
 }
 
-fn download_item_category(item: &DownloadItem, subject_id: &str) -> &'static str {
+pub(super) fn download_item_category(item: &DownloadItem, subject_id: &str) -> &'static str {
+    let path = std::path::Path::new(&item.destination);
+    if path
+        .parent()
+        .is_some_and(|p| p.ends_with("voicevanish-model"))
+        && path.extension().is_some_and(|ext| ext == "onnx")
+    {
+        return "speech recognition model";
+    }
     let subject = subject_id.to_ascii_lowercase();
     let category = match item.kind {
         DownloadKind::VersionJson => "Minecraft version metadata",
@@ -454,7 +505,7 @@ fn download_kind_label(kind: &DownloadKind) -> &'static str {
     }
 }
 
-fn format_download_size(bytes: u64) -> String {
+pub(super) fn format_download_size(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;
     const GB: u64 = MB * 1024;
@@ -542,7 +593,8 @@ mod tests {
 
         let operation = execute_download_plan_with_writer_and_events(
             &plan,
-            |item| {
+            None,
+            |item, _| {
                 let outcome = if item.id == "client-1.21.8" {
                     DownloadOutcome::Downloaded
                 } else {
@@ -596,7 +648,8 @@ mod tests {
         let recorded = peak.clone();
         let operation = execute_download_plan_with_writer_and_events(
             plan,
-            move |_item| {
+            None,
+            move |_item, _| {
                 let active = active.clone();
                 let peak = recorded.clone();
                 async move {
@@ -679,7 +732,8 @@ mod tests {
 
         let operation = execute_download_plan_with_writer_and_events(
             &plan,
-            |_item| std::future::ready(Err(anyhow!("writer should not be called"))),
+            None,
+            |_item, _| std::future::ready(Err(anyhow!("writer should not be called"))),
             |event| {
                 streamed.push(event);
                 Ok(())
@@ -705,7 +759,8 @@ mod tests {
 
         let error = execute_download_plan_with_writer_and_events(
             &plan,
-            |_item| std::future::ready(Err(anyhow!("network unavailable"))),
+            None,
+            |_item, _| std::future::ready(Err(anyhow!("network unavailable"))),
             |event| {
                 streamed.push(event);
                 Ok(())
@@ -830,5 +885,104 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir should be available");
         let plan = client_plan(root.path());
         assert!(execute_download_plan_with_bytes(&plan, &HashMap::new()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    use crate::downloads::tests::fixture;
+    use std::{fs, time::Duration};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn model_progress_arrives_before_completion_and_logs_only_safe_fields() {
+        let root = tempfile::tempdir().unwrap();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/private-source", server.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut buf = [0; 1024];
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut used = 0;
+            while !buf[..used].ends_with(b"\r\n\r\n") {
+                let n = socket.read(&mut buf[used..]).await.unwrap();
+                assert!(n > 0, "incomplete HTTP request");
+                used += n;
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello",
+                )
+                .await
+                .unwrap();
+            rx.await.unwrap();
+            socket.write_all(b"world").await.unwrap();
+        });
+        let plan = DownloadPlan {
+            version_id: "private-pack".into(),
+            items: vec![DownloadItem {
+                url,
+                id: "private-id".into(),
+                kind: DownloadKind::PackFile,
+                ..fixture(&root.path().join("voicevanish-model/encoder.onnx"))
+            }],
+        };
+        let mut release = Some(tx);
+        let op = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute_download_plan_with_writer_and_events(
+                &plan,
+                Some(root.path()),
+                download_tracked,
+                |event| {
+                    if event
+                        .message
+                        .starts_with("Downloading speech recognition model · 5 B of 10 B")
+                    {
+                        assert_eq!(event.progress_percent, Some(47));
+                        if let Some(tx) = release.take() {
+                            tx.send(()).unwrap();
+                        }
+                    }
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        task.await.unwrap();
+        assert_eq!(op.events.len(), 6);
+        let log = fs::read_to_string(root.path().join("installation.log")).unwrap();
+        assert!(log.contains("speech recognition model ok bytes=10 ms="));
+        assert!(!log.contains("private") && !log.contains("encoder") && !log.contains("127.0.0.1"));
+    }
+
+    #[tokio::test]
+    async fn failed_transfer_logs_retry_count_and_status() {
+        use crate::tests::{http_response, serve_http_responses};
+        let root = tempfile::tempdir().unwrap();
+        let (url, _) = serve_http_responses(vec![
+            http_response("503 Service Unavailable", ""),
+            http_response("404 Not Found", ""),
+        ]);
+        let plan = DownloadPlan {
+            version_id: "pack".into(),
+            items: vec![DownloadItem {
+                url,
+                ..fixture(&root.path().join("client.jar"))
+            }],
+        };
+        execute_download_plan_with_writer_and_events(
+            &plan,
+            Some(root.path()),
+            download_tracked,
+            |_| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        let log = fs::read_to_string(root.path().join("installation.log")).unwrap();
+        assert!(log.contains("failed bytes=0") && log.contains("retries=1 issue=http-404"));
     }
 }

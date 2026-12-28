@@ -17,6 +17,7 @@ mod loaders;
 mod migration;
 mod minecraft;
 mod modrinth;
+pub mod multiplayer;
 mod operations;
 mod packwiz;
 mod paths;
@@ -51,6 +52,7 @@ use launch::server_launch_arguments;
 pub use launch::{
     build_authenticated_launch_plan, build_offline_launch_plan,
     build_offline_launch_plan_with_server, build_stored_authenticated_launch_plan,
+    desktop_launch_plan,
 };
 pub use loaders::{
     build_modloader_dependency_download_plan, build_modloader_dependency_download_plan_for_profile,
@@ -152,8 +154,8 @@ pub use auth::{
 };
 pub use downloads::{
     download_item, download_item_matches, execute_download_plan, execute_download_plan_with_bytes,
-    execute_download_plan_with_event_callback, plan_download_artifacts, write_download_item_bytes,
-    DownloadOutcome,
+    execute_download_plan_with_event_callback, execute_install_downloads, plan_download_artifacts,
+    write_download_item_bytes, DownloadOutcome,
 };
 pub use events::LauncherEventLog;
 pub use java::{

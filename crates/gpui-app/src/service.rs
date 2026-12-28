@@ -152,7 +152,8 @@ pub enum Command {
     Search(String, String),
     Install(DiscoverModpackSearchResult),
     Prepare(ProfileSummary),
-    Play(ProfileSummary),
+    Play(ProfileSummary, Option<ServerLaunchTarget>),
+    JoinHub(ProfileSummary, uuid::Uuid),
     Login(tokio::sync::oneshot::Receiver<()>),
     AccountSwitch(String),
     AccountRemove(String),
@@ -161,6 +162,7 @@ pub enum Command {
     ImportRun(Vec<launcher_core::imports::FullImportPlan>),
 }
 pub enum Message {
+    ServerChecked(crate::multiplayer::Destination, String),
     WelcomeSources(Vec<core::imports::ImportSource>),
     PackDetails(std::collections::HashMap<String, crate::library::PackDetails>),
     Artwork(String, crate::library::PackDetails),
@@ -594,8 +596,18 @@ impl Service {
                     .map_err(anyhow::Error::msg)?;
                 Ok(format!("{} is ready", p.name))
             }
-            Command::Play(p) => {
-                self.play(&p).await?;
+            Command::Play(p, server) => {
+                self.play(&p, server.as_ref(), None).await?;
+                self.snapshot()?;
+                Ok(format!("{} is running", p.name))
+            }
+            Command::JoinHub(p, account) => {
+                ensure!(
+                    cfg!(feature = "hub-staging") && crate::hub::matches_release(&p),
+                    "Hub testing is unavailable."
+                );
+                self.play(&p, Some(&crate::hub::target()), Some(account))
+                    .await?;
                 self.snapshot()?;
                 Ok(format!("{} is running", p.name))
             }
@@ -1214,7 +1226,7 @@ impl Service {
     async fn downloads(&self, plan: &DownloadPlan, subject: &str) -> Result<()> {
         space::downloads(&plan.items)?;
         let mut last_update: Option<std::time::Instant> = None;
-        core::execute_download_plan_with_event_callback(plan, |event| {
+        core::execute_install_downloads(plan, |event| {
             ensure!(
                 !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
                 "Launcher is closing"
@@ -1319,7 +1331,12 @@ impl Service {
         }
         Ok(())
     }
-    async fn play(&self, original: &ProfileSummary) -> Result<()> {
+    async fn play(
+        &self,
+        original: &ProfileSummary,
+        server: Option<&ServerLaunchTarget>,
+        hub_account: Option<uuid::Uuid>,
+    ) -> Result<()> {
         let _launch = self.launch_lock.lock().await;
         self.ensure_stopped(&original.id)?;
         ensure!(
@@ -1339,6 +1356,12 @@ impl Service {
             .into_iter()
             .find(|p| p.id == original.id)
             .context("Pack not found")?;
+        if hub_account.is_some() {
+            ensure!(
+                crate::hub::matches_release(&tuned),
+                "The pack changed. Check your installation."
+            );
+        }
         let choice = crate::ram::pick(
             crate::ram::Machine::detect(),
             crate::ram::load(&original.id),
@@ -1357,9 +1380,7 @@ impl Service {
         let saved = self.current_minecraft_session().await?;
         let plan = || -> Result<LaunchPlan> {
             match &saved {
-                Some(s) => {
-                    core::build_stored_authenticated_launch_plan(&p.id, &settings, &dirs, s, None)
-                }
+                Some(s) => core::desktop_launch_plan(p, &settings, &dirs, s, server),
                 None => bail!("Sign in with Microsoft at the bottom left to play"),
             }
         };
@@ -1374,6 +1395,26 @@ impl Service {
                 core::build_process_command_spec(&plan()?)?
             }
         };
+        if let Some(account) = hub_account {
+            ensure!(
+                saved.as_ref().is_some_and(|s| s.session.uuid == account),
+                "Your account changed. Try again."
+            );
+            let recipe = self
+                .load_recipe(&p.id)?
+                .context("Install VoiceVanish from TheBoysStore first.")?;
+            ensure!(
+                !recipe.pending
+                    && recipe.loader.as_deref() == Some("0.20.1")
+                    && recipe
+                        .store
+                        .is_some_and(|(pack, _, _)| pack.entry.id == crate::hub::ID
+                            && pack.entry.pack_url == crate::hub::URL),
+                "This installation does not match the Hub test."
+            );
+            self.note("Checking VoiceVanish files", None);
+            crate::hub::verify(spec.executable.clone(), &spec.args).await?;
+        }
         self.note("Starting game", None);
         ensure!(
             !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
@@ -2097,7 +2138,7 @@ mod tests {
         p.memory_mb = 1536;
         core::persist_installed_pack_profile(p.clone())?;
         let result = async {
-            service.play(&p).await?;
+            service.play(&p, None, None).await?;
             tokio::time::sleep(Duration::from_secs(15)).await;
             ensure!(
                 service.ensure_stopped(&p.id).is_err(),
