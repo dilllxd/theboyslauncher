@@ -96,6 +96,8 @@ enum Act {
     ConsoleCopyLink,
     ConsoleFolder,
     Select(usize),
+    ReplayWelcome,
+    ExitWelcome,
     OpenImport,
     ImportToggle(usize),
     ImportAll(bool),
@@ -169,6 +171,8 @@ impl Modal {
 
 struct Desktop {
     onboarding: onboarding::Flow,
+    replaying_welcome: bool,
+    welcome_scan: u64,
     cancel_login: Option<tokio::sync::oneshot::Sender<()>>,
     updater: Option<launcher_update::Updater>,
     update_state: launcher_update::State,
@@ -345,6 +349,8 @@ impl Desktop {
         let onboarding = onboarding::Flow::initial(config.as_deref(), &preferences);
         let mut app = Self {
             onboarding,
+            replaying_welcome: false,
+            welcome_scan: 0,
             cancel_login: None,
             updater,
             update_state,
@@ -853,7 +859,10 @@ impl Desktop {
                 self.progress = percent;
             }
             Message::ServerChecked(target, text) => self.server_checked(target, text),
-            Message::WelcomeSources(found) => {
+            Message::WelcomeSources(scan, found) => {
+                if scan != self.welcome_scan {
+                    return;
+                }
                 if let onboarding::Flow::Welcome(sources) = &mut self.onboarding {
                     *sources = Some(found);
                 }
@@ -1239,7 +1248,11 @@ impl Desktop {
                 if self.auth_url.is_some() {
                     self.open_browser();
                 } else if self.preview && self.onboarding.welcoming() {
-                    self.preview_welcome("welcome-found");
+                    if self.replaying_welcome {
+                        self.account = Some("Alex".into());
+                    } else {
+                        self.preview_welcome("welcome-found");
+                    }
                 } else if !self.busy && !self.preview {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     self.cancel_login = Some(tx);
@@ -1326,6 +1339,18 @@ impl Desktop {
                             };
                         }
                     }
+                }
+            }
+            Act::ReplayWelcome => {
+                if !self.active_now() && self.library_loaded && self.import.is_none() {
+                    self.replaying_welcome = true;
+                    self.start_welcome();
+                }
+            }
+            Act::ExitWelcome => {
+                if self.replaying_welcome && !self.busy {
+                    self.finish_welcome();
+                    self.page = Page::Settings;
                 }
             }
             Act::OpenImport => {
@@ -2273,6 +2298,80 @@ fn velopack_start() {
 #[cfg(test)]
 mod tests {
     use super::{Act, Modal};
+
+    // Exercise the actual OS process table, including executable suffixes and
+    // the self PID exclusion. The child only runs this test, never the desktop.
+    #[test]
+    fn restart_guard_distinguishes_self_other_launchers_and_java() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            process::{Command, Stdio},
+        };
+        const CHILD: &str = "TBL_RESTART_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let mut system = sysinfo::System::new();
+            let id = sysinfo::get_current_pid().unwrap();
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[id]),
+                sysinfo::ProcessRefreshKind::new(),
+            );
+            assert_eq!(super::process_blocker(system.process(id).unwrap()), None);
+            println!("guard-ready");
+            std::io::stdout().flush().unwrap();
+            let _ = std::io::stdin().read(&mut [0]);
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        for (name, expected) in [
+            ("tbl-desktop", Some("Close the other launcher")),
+            ("java", Some("Java is still running")),
+            ("javaw", Some("Java is still running")),
+            ("unrelated", None),
+        ] {
+            let path = root
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+            let mut child = Command::new(&path)
+                .args([
+                    "--exact",
+                    "tests::restart_guard_distinguishes_self_other_launchers_and_java",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let ready = output
+                .by_ref()
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line.contains("guard-ready"));
+            let id = sysinfo::Pid::from_u32(child.id());
+            let mut system = sysinfo::System::new();
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::All,
+                sysinfo::ProcessRefreshKind::new(),
+            );
+            drop(child.stdin.take());
+            let status = child.wait().unwrap();
+            assert!(ready && status.success(), "{name} helper failed: {status}");
+            let process = system.process(id).unwrap();
+            let blocked = super::process_blocker(process);
+            assert_eq!(
+                blocked.is_some(),
+                expected.is_some(),
+                "{name} reported as {:?}",
+                process.name()
+            );
+            if let Some(prefix) = expected {
+                assert!(blocked.unwrap().starts_with(prefix));
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
