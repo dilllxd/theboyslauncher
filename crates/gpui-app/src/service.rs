@@ -153,6 +153,7 @@ pub enum Command {
     Install(DiscoverModpackSearchResult),
     Prepare(ProfileSummary),
     Play(ProfileSummary, Option<ServerLaunchTarget>),
+    JoinHub(ProfileSummary, uuid::Uuid),
     Login(tokio::sync::oneshot::Receiver<()>),
     AccountSwitch(String),
     AccountRemove(String),
@@ -596,7 +597,17 @@ impl Service {
                 Ok(format!("{} is ready", p.name))
             }
             Command::Play(p, server) => {
-                self.play(&p, server.as_ref()).await?;
+                self.play(&p, server.as_ref(), None).await?;
+                self.snapshot()?;
+                Ok(format!("{} is running", p.name))
+            }
+            Command::JoinHub(p, account) => {
+                ensure!(
+                    cfg!(feature = "hub-staging") && crate::hub::matches_release(&p),
+                    "Hub testing is unavailable."
+                );
+                self.play(&p, Some(&crate::hub::target()), Some(account))
+                    .await?;
                 self.snapshot()?;
                 Ok(format!("{} is running", p.name))
             }
@@ -1324,6 +1335,7 @@ impl Service {
         &self,
         original: &ProfileSummary,
         server: Option<&ServerLaunchTarget>,
+        hub_account: Option<uuid::Uuid>,
     ) -> Result<()> {
         let _launch = self.launch_lock.lock().await;
         self.ensure_stopped(&original.id)?;
@@ -1344,6 +1356,12 @@ impl Service {
             .into_iter()
             .find(|p| p.id == original.id)
             .context("Pack not found")?;
+        if hub_account.is_some() {
+            ensure!(
+                crate::hub::matches_release(&tuned),
+                "The pack changed. Check your installation."
+            );
+        }
         let choice = crate::ram::pick(
             crate::ram::Machine::detect(),
             crate::ram::load(&original.id),
@@ -1377,6 +1395,26 @@ impl Service {
                 core::build_process_command_spec(&plan()?)?
             }
         };
+        if let Some(account) = hub_account {
+            ensure!(
+                saved.as_ref().is_some_and(|s| s.session.uuid == account),
+                "Your account changed. Try again."
+            );
+            let recipe = self
+                .load_recipe(&p.id)?
+                .context("Install VoiceVanish from TheBoysStore first.")?;
+            ensure!(
+                !recipe.pending
+                    && recipe.loader.as_deref() == Some("0.20.1")
+                    && recipe
+                        .store
+                        .is_some_and(|(pack, _, _)| pack.entry.id == crate::hub::ID
+                            && pack.entry.pack_url == crate::hub::URL),
+                "This installation does not match the Hub test."
+            );
+            self.note("Checking VoiceVanish files", None);
+            crate::hub::verify(spec.executable.clone(), &spec.args).await?;
+        }
         self.note("Starting game", None);
         ensure!(
             !self.stopping.load(Ordering::SeqCst) && !self.cancelled.load(Ordering::SeqCst),
@@ -2100,7 +2138,7 @@ mod tests {
         p.memory_mb = 1536;
         core::persist_installed_pack_profile(p.clone())?;
         let result = async {
-            service.play(&p, None).await?;
+            service.play(&p, None, None).await?;
             tokio::time::sleep(Duration::from_secs(15)).await;
             ensure!(
                 service.ensure_stopped(&p.id).is_err(),

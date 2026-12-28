@@ -1083,6 +1083,25 @@ impl Desktop {
                             .child(self.library_more(pending, cx)),
                     ),
             );
+        if (self.preview || cfg!(feature = "hub-staging")) && hub::matches_release(p) && !pending {
+            detail = detail.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_5()
+                    .py_3()
+                    .child(div().flex_1().child("VoiceVanish · Hub test"))
+                    .child(self.button(
+                        "join-hub",
+                        "Join Hub",
+                        Act::Hub,
+                        false,
+                        self.hub_account().is_some(),
+                        cx,
+                    )),
+            );
+        }
         if p.default_server.is_some() && !pending {
             detail = detail.child(self.server_controls(p, cx));
         }

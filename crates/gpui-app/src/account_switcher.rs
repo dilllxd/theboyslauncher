@@ -15,6 +15,7 @@ const HEAD_MAX_SIDE: u32 = 512;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountView {
+    pub uuid: Uuid,
     pub id: String,
     pub name: String,
     pub active: bool,
@@ -103,6 +104,7 @@ pub fn decode_head(bytes: &[u8]) -> Option<Vec<u32>> {
 pub fn views(cache_dir: &Path, list: &[StoredMinecraftAccountSummary]) -> Vec<AccountView> {
     list.iter()
         .map(|a| AccountView {
+            uuid: a.uuid,
             id: a.account_id.clone(),
             name: a.username.clone(),
             active: a.active,
@@ -269,6 +271,7 @@ impl Desktop {
             .or_else(|| self.account.clone())
             .unwrap_or_else(|| "Not signed in".into());
         let avatar = active.clone().unwrap_or(AccountView {
+            uuid: Uuid::nil(),
             id: String::new(),
             name: name.clone(),
             active: true,
@@ -530,6 +533,7 @@ mod tests {
     fn late_heads_only_update_accounts_still_in_the_switcher() {
         let mut state = State::default();
         state.accounts.push(AccountView {
+            uuid: Uuid::nil(),
             id: "kept".into(),
             name: "Renamed".into(),
             active: true,

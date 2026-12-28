@@ -7,6 +7,7 @@ mod console;
 mod create_pack;
 mod editor;
 mod effects;
+mod hub;
 mod icons;
 mod import_batch;
 mod import_ui;
@@ -114,6 +115,8 @@ enum Act {
     CancelLogin,
     CopySignInLink,
     Join(multiplayer::Destination),
+    Hub,
+    ConfirmHub(uuid::Uuid),
     CheckServer(multiplayer::Destination),
     Play,
     Prepare,
@@ -130,6 +133,7 @@ enum Act {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Modal {
+    Hub(uuid::Uuid),
     New,
     Install,
     Quit,
@@ -143,6 +147,7 @@ enum Modal {
 impl Modal {
     fn confirmation(self) -> Act {
         match self {
+            Self::Hub(account) => Act::ConfirmHub(account),
             Self::New => Act::Create,
             Self::Install => Act::ConfirmInstall,
             Self::Quit => Act::ConfirmQuit,
@@ -462,6 +467,15 @@ impl Desktop {
                 }
             }
             app.profiles = model::sample_profiles();
+            if requested == "hub" {
+                app.page = Page::Library;
+                let p = &mut app.profiles[0];
+                p.id = hub::ID.into();
+                p.name = "VoiceVanish".into();
+                p.game_version = "26.3".into();
+                p.installed_pack_version = Some("0.2.0".into());
+                p.loader = ModLoader::Fabric;
+            }
             if requested == "multiplayer" {
                 app.page = Page::Home;
                 app.profiles[0].default_server =
@@ -1231,6 +1245,22 @@ impl Desktop {
                 }
             }
             Act::Refresh => self.refresh_catalog(false),
+            Act::Hub => {
+                if let Some(account) = self.hub_account() {
+                    self.modal = Some(Modal::Hub(account));
+                }
+            }
+            Act::ConfirmHub(account) => {
+                self.modal = None;
+                if self.hub_account() == Some(account) {
+                    self.dispatch(
+                        Command::JoinHub(self.profiles[self.selected].clone(), account),
+                        cx,
+                    );
+                } else {
+                    self.show_toast("The account or pack changed. Try again.".into(), true, cx);
+                }
+            }
             Act::Join(target) => self.quick_join(target, cx),
             Act::CheckServer(target) => self.check_server(target),
             Act::Play | Act::Prepare => {
@@ -1921,9 +1951,32 @@ impl Desktop {
         })
         .detach();
     }
+    fn hub_account(&self) -> Option<uuid::Uuid> {
+        let p = self.profiles.get(self.selected)?;
+        if !hub::matches_release(p) || !self.join_enabled(p) {
+            return None;
+        }
+        if self.preview {
+            return Some(uuid::Uuid::nil());
+        }
+        if !cfg!(feature = "hub-staging") {
+            return None;
+        }
+        self.switcher
+            .accounts
+            .iter()
+            .find(|a| a.active)
+            .map(|a| a.uuid)
+    }
+
     fn modal_view(&self, cx: &mut Context<Self>) -> Div {
         let modal = self.modal.unwrap();
         let (title, description, label) = match modal {
+            Modal::Hub(_) => (
+                "Test VoiceVanish with your microphone?".into(),
+                "This opens the public Hub. Choose VoiceVanish there. During a game, listening can start automatically on this device. Recognized block IDs can go to the server. Use /vlocal stop to stop listening. Cancel to skip this test.",
+                "Allow mic test and join",
+            ),
             Modal::New => ("Create a pack".to_owned(), "", "Create pack"),
             Modal::Install => (
                 format!("Install {}?", self.install_pending.as_ref()
@@ -2197,6 +2250,16 @@ fn velopack_start() {
 mod tests {
     use super::{Act, Modal};
 
+    #[test]
+    fn hub_confirmation_is_for_one_account_and_never_ordinary_play() {
+        let user = uuid::Uuid::new_v4();
+        let dialog = Modal::Hub(user);
+        assert!(dialog.allows(&Act::ConfirmHub(user), false, false));
+        assert!(!dialog.allows(&Act::ConfirmHub(uuid::Uuid::new_v4()), false, false));
+        assert!(!dialog.allows(&Act::ConfirmHub(user), true, false));
+        assert!(!dialog.allows(&Act::Play, false, false));
+        assert!(dialog.allows(&Act::Close, false, false));
+    }
     #[test]
     fn stop_confirmation_works_during_launch_and_rejects_other_dialog_actions() {
         assert!(Modal::CloseForUpdate.allows(&Act::StopForUpdate, false, false));

@@ -555,7 +555,7 @@ async fn play_requires_sign_in_and_stop_terminates_a_fixture_process() {
     let spec = core::build_process_command_spec(&plan).unwrap();
     // Fixture intentionally has no account. Service must reject before spawn/network.
     assert!(s
-        .play(&profile, None)
+        .play(&profile, None, None)
         .await
         .unwrap_err()
         .to_string()

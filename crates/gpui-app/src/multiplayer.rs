@@ -40,7 +40,7 @@ pub(super) fn shortcuts(profiles: &[ProfileSummary]) -> Vec<(usize, &ProfileSumm
 }
 
 impl Desktop {
-    fn join_enabled(&self, p: &ProfileSummary) -> bool {
+    pub(super) fn join_enabled(&self, p: &ProfileSummary) -> bool {
         self.account.is_some()
             && !self.busy
             && !self.is_running(&p.id)
