@@ -10,6 +10,10 @@ impl Batch {
         self.ids = ids.collect();
     }
 
+    pub fn removed(&mut self, id: &str) {
+        self.ids.retain(|item| item != id);
+    }
+
     pub fn registered(&mut self, old: &str, new: &str) {
         if let Some(id) = self.ids.iter_mut().find(|id| *id == old) {
             new.clone_into(id);

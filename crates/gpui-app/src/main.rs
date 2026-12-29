@@ -108,7 +108,8 @@ enum Act {
     ImportCancelCheck,
     ImportCheck,
     ImportRun,
-    ReviewImport(String),
+    InstallationDetails(String),
+    RetryInstallation(String),
     DismissImports,
     ToggleHistory,
     ImportBack,
@@ -202,6 +203,8 @@ struct Desktop {
     import_batch: import_batch::Batch,
     show_playtime: bool,
     install_foreground: Option<String>,
+    install_error_details: Option<String>,
+    delete_target: Option<String>,
     pending_installs: std::collections::HashMap<String, ProfileSummary>,
     install_aliases: std::collections::HashMap<String, String>,
     toasts: toast::Toasts,
@@ -382,6 +385,8 @@ impl Desktop {
             import_batch: Default::default(),
             show_playtime: false,
             install_foreground: None,
+            install_error_details: None,
+            delete_target: None,
             pending_installs: Default::default(),
             install_aliases: Default::default(),
             toasts: Default::default(),
@@ -834,6 +839,9 @@ impl Desktop {
                 }
             }
             Message::PreparationStarted(id) => {
+                if self.install_error_details.as_ref() == Some(&id) {
+                    self.install_error_details = None;
+                }
                 self.preparations
                     .insert(id.clone(), ("Preparing pack".into(), Some(0), true));
                 if self.install_foreground.as_ref().is_none_or(|current| {
@@ -844,6 +852,16 @@ impl Desktop {
                 }) {
                     self.install_foreground = Some(id);
                     self.page = Page::Library;
+                }
+            }
+            Message::InstallRemoved(id) => {
+                self.pending_installs.remove(&id);
+                self.install_aliases
+                    .retain(|key, value| *key != id && *value != id);
+                self.preparations.remove(&id);
+                self.import_batch.removed(&id);
+                if self.install_foreground.as_ref() == Some(&id) {
+                    self.install_foreground = None;
                 }
             }
             Message::InstallQueued(profile) => {
@@ -917,8 +935,12 @@ impl Desktop {
                         .find(|p| p.id == id)
                         .map(|p| p.name.as_str())
                         .unwrap_or("Pack");
-                    let message = format!("{name}. {}", model::clean(&text));
-                    let error = model::clean(&text) != "Ready to play";
+                    let error = text != "Ready to play";
+                    let message = if error {
+                        format!("{name}. {}", install_view::failure_summary(&text))
+                    } else {
+                        format!("{name}. Ready to play")
+                    };
                     self.show_toast(message, error, cx);
                 }
                 let previous = self
@@ -1504,9 +1526,17 @@ impl Desktop {
             }
             Act::ToggleHistory => self.show_playtime = !self.show_playtime,
             Act::DismissImports => self.import_batch = Default::default(),
-            Act::ReviewImport(id) => {
+            Act::RetryInstallation(id) => {
+                if !self.busy && !self.is_running(&id) {
+                    if let Some(p) = self.profiles.iter().find(|p| p.id == id).cloned() {
+                        self.begin_install(&p, cx);
+                    }
+                }
+            }
+            Act::InstallationDetails(id) => {
                 if let Some(i) = self.profiles.iter().position(|p| p.id == id) {
                     self.selected = i;
+                    self.install_error_details = Some(id.clone());
                     self.install_foreground = Some(id);
                 }
             }
@@ -1654,6 +1684,7 @@ impl Desktop {
                     return;
                 }
                 if !self.busy {
+                    self.delete_target = self.profiles.get(self.selected).map(|p| p.id.clone());
                     self.modal = Some(Modal::Delete);
                 }
             }
@@ -1661,8 +1692,10 @@ impl Desktop {
                 self.editing = None;
                 self.editor_save_task = None;
                 self.modal = None;
-                if let Some(p) = self.profiles.get(self.selected) {
-                    self.dispatch(Command::Delete(p.clone()), cx);
+                if let Some(id) = self.delete_target.take() {
+                    if let Some(p) = self.profiles.iter().find(|p| p.id == id) {
+                        self.dispatch(Command::Delete(p.clone()), cx);
+                    }
                 }
             }
             Act::OpenFolder => {
@@ -1773,6 +1806,7 @@ impl Desktop {
             Act::Close => {
                 self.modal = None;
                 self.stop_target = None;
+                self.delete_target = None;
                 self.install_pending = None;
             }
             Act::Quit => {

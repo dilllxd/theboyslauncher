@@ -374,7 +374,24 @@ impl Desktop {
         let installing = installation.is_some_and(|(_, _, active)| *active);
         let unfinished =
             installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
-        let enabled = running || (!self.busy && !unfinished);
+        if unfinished && !running {
+            let label = if installing {
+                model::install_label(installation.and_then(|(_, p, _)| *p))
+            } else {
+                "Installation details".into()
+            };
+            return self
+                .button(
+                    id,
+                    label,
+                    Act::InstallationDetails(pack_id.into()),
+                    false,
+                    true,
+                    cx,
+                )
+                .into_any_element();
+        }
+        let enabled = running || !self.busy;
         let motion = !compact
             && !running
             && !self.preferences.reduce_motion
@@ -490,10 +507,6 @@ impl Desktop {
                 String::new()
             } else if running {
                 "Stop".to_owned()
-            } else if installing {
-                model::install_label(installation.and_then(|(_, p, _)| *p))
-            } else if unfinished {
-                "Installation incomplete".into()
             } else if signed_in {
                 "Play".into()
             } else {
@@ -526,44 +539,7 @@ impl Desktop {
                 .child(self.join_options(target, pack_id, accent, cx))
                 .into_any_element();
         }
-        let mut control = div().flex().flex_col().gap_2().child(button);
-        if let Some((text, percent, active)) = self
-            .preparations
-            .get(pack_id)
-            .filter(|(text, _, active)| *active || text != "Ready to play")
-        {
-            let label = match percent.filter(|_| *active) {
-                Some(percent) => format!("{text} ({percent}%)"),
-                None => text.clone(),
-            };
-            control = control.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .max_w(px(340.))
-                    .child(label),
-            );
-            if let Some(percent) = percent.filter(|_| *active) {
-                control = control.child(progress_bar(percent, accent).h(px(3.)));
-            }
-        }
-        if unfinished && !installing {
-            let retry_id = pack_id.to_owned();
-            control = control.child(
-                div()
-                    .id(SharedString::from(format!("retry-{pack_id}")))
-                    .text_sm()
-                    .text_color(rgb(TEXT))
-                    .cursor_pointer()
-                    .child("Retry installation")
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned() {
-                            app.begin_install(&p, cx);
-                        }
-                    })),
-            );
-        }
-        control.into_any_element()
+        button.into_any_element()
     }
     fn library_placeholder(&self, heading: &'static str, cx: &Context<Self>) -> Div {
         let card = panel().p_8().flex().items_center().gap_4();
@@ -1064,14 +1040,26 @@ impl Desktop {
                             .gap_2()
                             .relative()
                             .child(self.play_button("library-play", self.selected, cx))
-                            .child(self.button(
-                                "library-edit",
-                                "Edit pack",
-                                Act::EditProfile,
-                                false,
-                                !self.busy && !unfinished,
-                                cx,
-                            ))
+                            .when(!unfinished, |d| {
+                                d.child(self.button(
+                                    "library-edit",
+                                    "Edit pack",
+                                    Act::EditProfile,
+                                    false,
+                                    !self.busy,
+                                    cx,
+                                ))
+                            })
+                            .when(unfinished && !installing, |d| {
+                                d.child(self.button(
+                                    "library-retry-install",
+                                    "Retry",
+                                    Act::RetryInstallation(p.id.clone()),
+                                    true,
+                                    !self.busy && !self.is_running(&p.id),
+                                    cx,
+                                ))
+                            })
                             .child(self.button(
                                 "library-folder",
                                 "Open folder",
@@ -1080,7 +1068,7 @@ impl Desktop {
                                 !self.busy && !pending,
                                 cx,
                             ))
-                            .child(self.library_more(pending, cx)),
+                            .when(!unfinished, |d| d.child(self.library_more(pending, cx))),
                     ),
             );
         if (self.preview || cfg!(feature = "hub-staging")) && hub::matches_release(p) && !pending {
@@ -1173,6 +1161,21 @@ impl Desktop {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .child(
+                        self.button(
+                            "more-repair",
+                            "Repair game files",
+                            Act::Prepare,
+                            false,
+                            !self.busy
+                                && self
+                                    .profiles
+                                    .get(self.selected)
+                                    .is_some_and(|p| !self.is_running(&p.id)),
+                            cx,
+                        )
+                        .justify_start(),
+                    )
                     .child(
                         self.button(
                             "more-duplicate",
@@ -2381,7 +2384,7 @@ impl Desktop {
                 row = row.child(self.button(
                     "review-import",
                     "Review",
-                    Act::ReviewImport(id),
+                    Act::InstallationDetails(id),
                     true,
                     !self.busy,
                     cx,

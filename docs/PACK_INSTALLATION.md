@@ -2,7 +2,13 @@
 
 Creating, importing or installing a pack adds it to the Library and starts preparation. The progress panel opens automatically. **Hide progress** closes the panel while the launcher continues working. The Library shows progress and keeps Play unavailable until Minecraft, Java, the loader, libraries, assets and pack files are ready.
 
-Failed or cancelled installations keep the pack and verified downloads. **Retry installation** resumes setup. A preparation record outside the pack preserves loader pins and missing downloads across restarts. Imported files cannot supply that record. Removing a pack moves the record into [Recovery](STORE_CATALOG.md#recovery) with the pack.
+## When installation stops
+
+Open **Details** on an incomplete Library card or **Installation details** on Home. **Retry installation** keeps verified downloads. **Remove pack** moves an installed pack and its worlds into [Recovery](STORE_CATALOG.md#recovery) for 30 days. If a download failed before a pack was added, **Dismiss** clears just that attempt. Start the download again from its source if you already closed the launcher.
+
+Once the launcher saves a pack and its preparation record, it can resume interrupted setup automatically at the next start. It tries once. Failed, explicitly cancelled and older incomplete installations wait for you to retry. The record lives outside the pack, keeps the loader version and download plan, and moves into Recovery with the pack. Imported files cannot supply that record.
+
+For an installed pack, choose **Manage → More → Repair game files** to check Java, Minecraft and the mod loader. Repair keeps worlds, settings and mods in place. It does not reinstall the pack or reset changes to its mods.
 
 ## Worker behavior
 
