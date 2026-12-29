@@ -287,7 +287,7 @@ fn forge_install_profile_preserves_client_processors_in_cached_metadata() {
     assert!(extraction.events.iter().any(|event| event
         .message
         .contains("Discovered 2 client forge installer processors")));
-    let metadata_path = modloader_metadata_path("forge", "1.21.8", &directories)
+    let metadata_path = modloader_metadata_path("forge", "1.21.8", &profile.id, &directories)
         .expect("metadata path should build");
     let metadata = fs::read_to_string(metadata_path).expect("metadata should write");
     let cached =
@@ -407,7 +407,7 @@ fn installer_with_version_json_preserves_top_level_install_profile_libraries() {
     extract_modloader_installer_metadata_for_profile(&profile, &installer_plan, &directories)
         .expect("installer metadata should extract")
         .expect("neoforge installer should produce metadata operation");
-    let metadata_path = modloader_metadata_path("neoforge", "1.21.1", &directories)
+    let metadata_path = modloader_metadata_path("neoforge", "1.21.1", &profile.id, &directories)
         .expect("metadata path should build");
     let metadata = fs::read_to_string(metadata_path).expect("metadata should write");
     let cached =
@@ -1212,4 +1212,40 @@ fn direct_pack_file_plan_skips_packwiz_metafiles() {
         .items
         .iter()
         .any(|item| item.id == "modrinth-metafile"));
+}
+
+#[test]
+fn packs_on_the_same_minecraft_release_keep_separate_loader_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = LauncherDirectories {
+        cache_dir: display_path(root.path()),
+        data_dir: String::new(),
+        config_dir: String::new(),
+        log_dir: String::new(),
+    };
+    let first = ProfileSummary {
+        loader: ModLoader::Neoforge,
+        game_version: "1.21.1".into(),
+        ..winterpack_profile_fixture()
+    };
+    let second = ProfileSummary {
+        id: "second".into(),
+        ..first.clone()
+    };
+    for (p, v) in [(&first, "21.1.265"), (&second, "21.1.215")] {
+        let path = modloader_metadata_path("neoforge", "1.21.1", &p.id, &dirs).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let metadata = serde_json::json!({"mainClass":"test.Main","libraries":[{"name":"example:loader","downloads":{"artifact":{"path":format!("loader/{v}.jar"),"url":"https://example.invalid","sha1":"test","size":1}}}]});
+        fs::write(path, metadata.to_string()).unwrap();
+    }
+    for (p, v) in [(&first, "21.1.265"), (&second, "21.1.215")] {
+        let entry = load_cached_modloader_launch_metadata(p, &dirs)
+            .unwrap()
+            .unwrap();
+        let plan = build_modloader_dependency_download_plan_for_profile(p, &dirs)
+            .unwrap()
+            .unwrap();
+        assert!(entry.classpath_entries[0].ends_with(&format!("loader/{v}.jar")));
+        assert_eq!(entry.classpath_entries[0], plan.items[0].destination);
+    }
 }

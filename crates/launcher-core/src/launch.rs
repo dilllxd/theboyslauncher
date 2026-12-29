@@ -83,6 +83,20 @@ pub fn desktop_launch_plan(
     validate_usable_stored_minecraft_session(stored_session, current_unix_seconds())?;
     validate_minecraft_session(&stored_session.session)?;
     validate_settings(settings)?;
+    // Trigger desktop preparation for an existing pack upgrading from the
+    // shared cache. A missing loader must never silently start vanilla.
+    if let Some(loader) = crate::loaders::modloader_metadata_loader_id(&profile.loader) {
+        ensure!(
+            crate::loaders::modloader_metadata_path(
+                loader,
+                &profile.game_version,
+                &profile.id,
+                directories
+            )?
+            .is_file(),
+            "Prepare this pack before playing."
+        );
+    }
     let mut menu = profile.clone();
     menu.default_server = None;
     build_launch_plan_for_profile(

@@ -147,6 +147,14 @@ fn game_matches(game: &str, range: &str, loader: &ModLoader) -> Option<bool> {
         }
         return Some(matches);
     }
+    // NeoForge’s VersionSupportMatrix also accepts mods targeting 1.21
+    // when the game is 1.21.1. Only warn if both versions are excluded.
+    if *loader == ModLoader::Neoforge
+        && version == [1, 21, 1]
+        && game_matches("1.21", range, loader) == Some(true)
+    {
+        return Some(true);
+    }
     // Maven bare versions are recommendations. Only bracketed limits bind.
     let inner = range.strip_prefix(['[', '('])?.strip_suffix([']', ')'])?;
     if let Some((lo, hi)) = inner.split_once(',') {
@@ -256,7 +264,10 @@ mod tests {
         let game = "1.21.1";
         for (loader, range, expected) in [
             (ModLoader::Forge, "[1.21.1]", Some(true)),
-            (ModLoader::Neoforge, "[1.20,1.21.1)", Some(false)),
+            (ModLoader::Neoforge, "[1.20,1.21.1)", Some(true)),
+            (ModLoader::Neoforge, "[1.21, 1.21.1)", Some(true)),
+            (ModLoader::Neoforge, "[1.20,1.21)", Some(false)),
+            (ModLoader::Forge, "[1.21,1.21.1)", Some(false)),
             (ModLoader::Forge, "(,1.21.1]", Some(true)),
             (ModLoader::Forge, "[1.21.2,)", Some(false)),
             (ModLoader::Forge, "[1.18],[1.21.1]", None),

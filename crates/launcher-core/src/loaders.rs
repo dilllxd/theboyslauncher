@@ -37,7 +37,7 @@ pub(super) fn load_cached_modloader_launch_metadata(
     let Some(loader_id) = modloader_metadata_loader_id(&profile.loader) else {
         return Ok(None);
     };
-    let path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let path = modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if !path.is_file() {
         return Ok(None);
     }
@@ -59,17 +59,23 @@ pub(super) fn modloader_metadata_loader_id(loader: &ModLoader) -> Option<&'stati
     }
 }
 
+// Loader versions are pinned per pack. Never use the old shared metadata.json
+// here, even during migration: it may belong to a different pack.
 pub(super) fn modloader_metadata_path(
     loader_id: &str,
     game_version: &str,
+    profile_id: &str,
     directories: &LauncherDirectories,
 ) -> Result<PathBuf> {
     ensure_safe_path_segment(loader_id, "modloader id")?;
     ensure_safe_path_segment(game_version, "modloader Minecraft version")?;
+    ensure_safe_path_segment(profile_id, "modloader profile id")?;
     Ok(PathBuf::from(&directories.cache_dir)
         .join("modloaders")
         .join(loader_id)
         .join(game_version)
+        .join("profiles")
+        .join(profile_id)
         .join("metadata.json"))
 }
 
@@ -593,7 +599,7 @@ pub fn build_modloader_dependency_download_plan_for_profile(
     let Some(loader_id) = modloader_metadata_loader_id(&profile.loader) else {
         return Ok(None);
     };
-    let path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let path = modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if !path.is_file() {
         return Ok(None);
     }
@@ -815,10 +821,12 @@ fn modloader_metadata_item(
         md5: None,
         murmur2: None,
         size: None,
-        destination: format!(
-            "{}/modloaders/{}/{}/metadata.json",
-            directories.cache_dir, loader_id, profile.game_version
-        ),
+        destination: crate::display_path(&modloader_metadata_path(
+            loader_id,
+            &profile.game_version,
+            &profile.id,
+            directories,
+        )?),
     })
 }
 

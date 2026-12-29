@@ -67,7 +67,8 @@ pub fn extract_modloader_installer_metadata_for_profile(
 
     let loader_id = modloader_metadata_loader_id(&profile.loader)
         .ok_or_else(|| anyhow!("profile loader does not support installer metadata"))?;
-    let metadata_path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let metadata_path =
+        modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if let Some(parent) = metadata_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -142,7 +143,8 @@ pub fn build_modloader_installer_processor_plan_for_profile(
 
     let loader_id = modloader_metadata_loader_id(&profile.loader)
         .ok_or_else(|| anyhow!("profile loader does not support installer processors"))?;
-    let metadata_path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let metadata_path =
+        modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if !metadata_path.is_file() {
         return Ok(None);
     }
