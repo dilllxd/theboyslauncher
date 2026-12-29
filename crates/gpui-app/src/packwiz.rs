@@ -236,13 +236,26 @@ fn matches_fingerprint(path: &Path, item: &DownloadItem, hash: &str, size: u64) 
     Ok(item.sha256.as_deref() == Some(hash) && item.size.is_none_or(|expected| expected == size))
 }
 
+#[cfg(test)]
 pub async fn apply(
     root: &Path,
     records: &Path,
     files: &DownloadPlan,
     source: &str,
     version: &str,
+    note: impl FnMut(String, Option<u8>) -> Result<()>,
+) -> Result<usize> {
+    apply_with_metadata(root, records, files, source, version, note, || Ok(())).await
+}
+
+pub async fn apply_with_metadata(
+    root: &Path,
+    records: &Path,
+    files: &DownloadPlan,
+    source: &str,
+    version: &str,
     mut note: impl FnMut(String, Option<u8>) -> Result<()>,
+    save_metadata: impl FnOnce() -> Result<()>,
 ) -> Result<usize> {
     let (mut transaction, old) = recovery::Transaction::begin(root, records)?;
     let stage = transaction.stage.clone();
@@ -325,6 +338,7 @@ pub async fn apply(
                 delta.owned.remove(&relative_key(relative)?);
             }
         }
+        save_metadata()?;
         crate::store::atomic_json(
             &ledger_path(root)?,
             &Ledger {
@@ -644,6 +658,34 @@ mod tests {
         }
         assert!(load(r).unwrap().files.is_empty());
         assert!(!r.join("saves/My world/region/r.0.1.mca").exists());
+    }
+
+    #[tokio::test]
+    async fn metadata_failure_rolls_back_files_before_committing_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        owned(r, &["mods/old.jar"]);
+        let files = DownloadPlan {
+            version_id: "new".into(),
+            items: vec![],
+        };
+        let error = apply_with_metadata(
+            r,
+            r,
+            &files,
+            "fixture",
+            "new",
+            |_, _| Ok(()),
+            || {
+                assert!(!r.join("mods/old.jar").exists());
+                anyhow::bail!("metadata failure")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "metadata failure");
+        assert_eq!(std::fs::read(r.join("mods/old.jar")).unwrap(), b"old");
+        assert_eq!(load(r).unwrap().version, "old");
     }
 
     #[tokio::test]

@@ -57,6 +57,7 @@ pub use launch::{
 pub use loaders::{
     build_modloader_dependency_download_plan, build_modloader_dependency_download_plan_for_profile,
     build_modloader_download_plan, build_modloader_download_plan_for_profile_with_loader_version,
+    profile_loader_metadata_path,
 };
 use migration::default_import_roots;
 use migration::find_import_icon_path;

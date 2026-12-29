@@ -883,6 +883,21 @@ impl Desktop {
                     model::register_profile(&mut self.profiles, self.selected, &old, profile);
                 self.check_editor_target(cx);
             }
+            Message::UpdateRestored(id, reason) => {
+                self.pending_installs.remove(&id);
+                self.preparations.remove(&id);
+                if self.install_foreground.as_ref() == Some(&id) {
+                    self.install_foreground = None;
+                }
+                self.show_toast(
+                    format!(
+                        "Update stopped. You can still play the previous version. {}",
+                        model::clean(&reason)
+                    ),
+                    true,
+                    cx,
+                );
+            }
             Message::Preparation(id, text, percent, active) => {
                 let id = self.install_aliases.get(&id).cloned().unwrap_or(id);
                 let new = !self.preparations.contains_key(&id);

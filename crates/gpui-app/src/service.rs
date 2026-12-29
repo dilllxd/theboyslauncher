@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::net::TcpListener;
 mod callback;
+mod rollback;
 pub(crate) mod space;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -178,6 +179,7 @@ pub enum Message {
     PreparationStarted(String),
     Preparation(String, String, Option<u8>, bool),
     PendingPreparations(Vec<String>),
+    UpdateRestored(String, String),
     InstallQueued(ProfileSummary),
     InstallRegistered(String, ProfileSummary),
     CachedCatalog(Vec<crate::store::Pack>),
@@ -811,6 +813,10 @@ impl Service {
         self.prepare_recipe(&report.profile).await
     }
     async fn install_store(&self, pack: crate::store::Pack, update: bool) -> Result<String> {
+        ensure!(
+            !self.cancelled.load(Ordering::SeqCst),
+            "Installation cancelled"
+        );
         self.phase(0, 10, "Reading pack information");
         let dirs = core::prepare_launcher_directories()?;
         let mut resolved = crate::packwiz::resolve(&pack, &dirs).await?;
@@ -830,6 +836,7 @@ impl Service {
             }
         );
         let mut reservation = None;
+        let mut checkpoint = None;
         let target = StoreTarget::from_profile(&resolved.profile);
         if let Some(old) = existing {
             if let Some(message) =
@@ -860,6 +867,7 @@ impl Service {
                 .context("Couldn’t back up your worlds. The pack hasn’t been updated.")?;
             }
             // Keep personal options while updating source-controlled metadata.
+            checkpoint = Some(rollback::Checkpoint::capture(self, &old, &dirs)?);
             resolved.profile = target.apply(old);
             let saved = crate::ram::load(&pack.entry.id);
             resolved.policy.manual_mb = saved.manual_mb;
@@ -884,6 +892,22 @@ impl Service {
                 pending: true,
             },
         )?;
+        if let Some(checkpoint) = checkpoint {
+            // Keep the last working profile visible until Packwiz commits.
+            let mut committed = false;
+            if let Err(error) = self
+                .prepare_recipe_inner(&resolved.profile, &mut committed)
+                .await
+            {
+                if !committed {
+                    checkpoint
+                        .restore()
+                        .context("The update couldn't be restored. Retry to repair this pack.")?;
+                }
+                return Err(error);
+            }
+            return Ok(format!("{pack_name} is ready"));
+        }
         core::persist_installed_pack_profile(resolved.profile.clone())?;
         if let Some(r) = &mut reservation {
             r.commit();
@@ -943,7 +967,25 @@ impl Service {
                 Err(_) => Err("Preparation ended unexpectedly. Try Prepare again.".into()),
             };
             let _order = service.job_start.lock().unwrap_or_else(|e| e.into_inner());
-            if service.cancelled.load(Ordering::SeqCst) {
+            if service.updating(&id) {
+                service
+                    .install_sources
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                if let Err(error) = &result {
+                    if service.can_restore_update(&id) {
+                        let _ = service.send(Message::UpdateRestored(id, error.clone()));
+                        // The preparation job represents whether Play is safe.
+                        return Ok(());
+                    }
+                }
+                if let Ok(profiles) = core::load_profiles() {
+                    if let Some(profile) = profiles.into_iter().find(|p| p.id == id) {
+                        let _ = service.send(Message::InstallRegistered(id.clone(), profile));
+                    }
+                }
+            } else if service.cancelled.load(Ordering::SeqCst) {
                 return Err("Installation cancelled. Retry when ready.".into());
             }
             let text = match &result {
@@ -965,6 +1007,10 @@ impl Service {
                 .get(id)
             {
                 flag.store(true, Ordering::SeqCst);
+            }
+            // Let an update unwind its metadata checkpoint before exposing Play.
+            if self.updating(id) {
+                return;
             }
             job.cancel();
             let _ = self.send(Message::Preparation(
@@ -1024,6 +1070,9 @@ impl Service {
         }
     }
     async fn prepare_recipe(&self, p: &ProfileSummary) -> Result<()> {
+        self.prepare_recipe_inner(p, &mut false).await
+    }
+    async fn prepare_recipe_inner(&self, p: &ProfileSummary, committed: &mut bool) -> Result<()> {
         let mut recipe = self.mark_pending(&p.id)?;
         let recovered;
         let p = if let Some(target) = recipe.store_target.take() {
@@ -1046,7 +1095,7 @@ impl Service {
         if let Some((pack, policy, mods)) = &mut recipe.store {
             let root = crate::library::profile_root(&p.id)?;
             self.phase(90, 99, "Updating pack files");
-            let kept = crate::packwiz::apply(
+            let kept = crate::packwiz::apply_with_metadata(
                 &root,
                 &Self::recipe_root()?,
                 recipe
@@ -1064,26 +1113,35 @@ impl Service {
                     self.note(text, percent);
                     Ok(())
                 },
+                || {
+                    ensure!(
+                        !self.cancelled.load(Ordering::SeqCst)
+                            && !self.stopping.load(Ordering::SeqCst),
+                        "Installation cancelled"
+                    );
+                    *policy = crate::ram::with_manifest(&root, *policy);
+                    let choice = crate::ram::pick(crate::ram::Machine::detect(), *policy);
+                    let mut tuned = p.clone();
+                    crate::ram::apply(&mut tuned, &choice);
+                    core::persist_installed_pack_profile(tuned)?;
+                    crate::ram::save(&p.id, *policy)?;
+                    crate::store::atomic_json(
+                        &crate::library::child(&root, std::path::Path::new(".store-pack.json"))?,
+                        pack,
+                    )?;
+                    crate::mod_options::save(&root, mods)?;
+                    Ok(())
+                },
             )
             .await?;
-            *policy = crate::ram::with_manifest(&root, *policy);
-            let choice = crate::ram::pick(crate::ram::Machine::detect(), *policy);
-            let mut tuned = p.clone();
-            crate::ram::apply(&mut tuned, &choice);
-            core::persist_installed_pack_profile(tuned)?;
-            crate::ram::save(&p.id, *policy)?;
-            crate::store::atomic_json(
-                &crate::library::child(&root, std::path::Path::new(".store-pack.json"))?,
-                pack,
-            )?;
-            crate::mod_options::save(&root, mods)?;
+            *committed = true;
             self.note(
                 format!("Pack files ready. {kept} personal files kept."),
                 Some(100),
             );
         }
         ensure!(
-            !self.cancelled.load(Ordering::SeqCst),
+            *committed || !self.cancelled.load(Ordering::SeqCst),
             "Installation cancelled"
         );
         recipe.pending = false;
@@ -1275,7 +1333,7 @@ impl Service {
                 j.major_version == required || (required != 8 && j.major_version >= required)
             })
             .min_by_key(|j| j.major_version)
-            .with_context(||format!("Install Java {required} and try again."))?;
+            .with_context(|| format!("Install Java {required} and try again."))?;
         let request = core::java_runtime_request_from_manifest_entry(&entry);
         let plan = core::build_managed_java_runtime_download_plan(request, dirs)?;
         self.downloads(&plan, "Java").await?;
