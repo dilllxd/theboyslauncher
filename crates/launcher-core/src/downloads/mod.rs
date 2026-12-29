@@ -40,6 +40,61 @@ pub(super) fn download_http_client() -> &'static reqwest::Client {
     })
 }
 
+// Version lists, version details and asset indexes are needed before there
+// is a file plan. Give these small requests the same retry budget as files.
+pub(super) async fn minecraft_json<T: serde::de::DeserializeOwned>(
+    url: &str,
+    stage: &'static str,
+    log_dir: Option<&Path>,
+) -> Result<T> {
+    validate_http_download_url(url)?;
+    let started = std::time::Instant::now();
+    for attempt in 1..=DOWNLOAD_MAX_ATTEMPTS {
+        let result = async {
+            download_http_client()
+                .get(url.trim())
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<T>()
+                .await
+        }
+        .await;
+        let error = match result {
+            Ok(value) => return Ok(value),
+            Err(e) => e.without_url(),
+        };
+        let retry = attempt < DOWNLOAD_MAX_ATTEMPTS && should_retry_reqwest_error(&error);
+        if let Some(mut log) = log_dir.and_then(|dir| progress::open_log(dir).ok()) {
+            let issue = if let Some(status) = error.status() {
+                format!("http-{}", status.as_u16())
+            } else if error.is_timeout() {
+                "timeout".into()
+            } else if error.is_decode() {
+                "response".into()
+            } else {
+                "connection".into()
+            };
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let _ = writeln!(
+                log,
+                "{time} {stage} {} attempt={attempt} ms={} issue={issue}",
+                if retry { "retry" } else { "failed" },
+                started.elapsed().as_millis()
+            );
+        }
+        if !retry {
+            return Err(error.into());
+        }
+        tokio::time::sleep(DOWNLOAD_RETRY_DELAY).await;
+    }
+    unreachable!("last attempt returns its error")
+}
+
 pub async fn download_item(item: &DownloadItem) -> Result<DownloadOutcome> {
     download_owned(item.clone()).await
 }

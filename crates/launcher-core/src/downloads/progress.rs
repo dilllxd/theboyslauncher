@@ -190,7 +190,7 @@ fn describe(label: &str, bytes: u64, total: Option<u64>, rate: f64) -> String {
     text
 }
 
-fn open_log(dir: &Path) -> std::io::Result<std::fs::File> {
+pub(super) fn open_log(dir: &Path) -> std::io::Result<std::fs::File> {
     let path = dir.join("installation.log");
     if let Ok(meta) = path.symlink_metadata() {
         if !meta.is_file() {

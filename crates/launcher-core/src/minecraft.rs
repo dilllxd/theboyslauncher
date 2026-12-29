@@ -1,4 +1,4 @@
-use crate::downloads::validate_http_download_url;
+use crate::downloads::{minecraft_json, validate_http_download_url};
 use crate::launch::{
     cached_minecraft_version_details_path, minecraft_version_needs_modern_jna_override,
 };
@@ -18,17 +18,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub async fn fetch_minecraft_version_manifest() -> Result<MinecraftVersionManifest> {
-    Ok(reqwest::get(VERSION_MANIFEST_URL).await?.json().await?)
+    minecraft_json(VERSION_MANIFEST_URL, "Minecraft version list", None).await
 }
 
 pub async fn fetch_minecraft_version_details(url: &str) -> Result<MinecraftVersionDetails> {
-    validate_http_download_url(url)?;
-    Ok(reqwest::get(url.trim()).await?.json().await?)
+    minecraft_json(url, "Minecraft version details", None).await
 }
 
 pub async fn fetch_minecraft_asset_index(url: &str) -> Result<MinecraftAssetIndexObjects> {
-    validate_http_download_url(url)?;
-    Ok(reqwest::get(url.trim()).await?.json().await?)
+    minecraft_json(url, "Minecraft asset index", None).await
 }
 
 pub fn resolve_minecraft_version(
@@ -419,12 +417,14 @@ pub async fn build_vanilla_download_plan(
     version_id: Option<&str>,
     directories: &LauncherDirectories,
 ) -> Result<DownloadPlan> {
-    let manifest = fetch_minecraft_version_manifest().await?;
+    let log = Some(Path::new(&directories.log_dir));
+    let manifest = minecraft_json(VERSION_MANIFEST_URL, "Minecraft version list", log).await?;
     let version = resolve_minecraft_version(&manifest, version_id)?;
-    let details = fetch_minecraft_version_details(&version.url).await?;
+    let details = minecraft_json(&version.url, "Minecraft version details", log).await?;
     let mut plan = build_download_plan(&details, directories)?;
     prepend_version_json_download_item(&mut plan, &version, directories)?;
-    let asset_index = fetch_minecraft_asset_index(&details.asset_index.url).await?;
+    let asset_index =
+        minecraft_json(&details.asset_index.url, "Minecraft asset index", log).await?;
     extend_download_plan_with_assets(&mut plan, &asset_index, directories)?;
     Ok(plan)
 }

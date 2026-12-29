@@ -464,3 +464,35 @@ async fn whole_file_ranges_require_exact_bounds_and_a_verified_digest() {
         assert_eq!(Path::new(&item.destination).exists(), accepted);
     }
 }
+
+#[tokio::test]
+async fn metadata_retries_temporary_failures_and_logs_only_safe_fields() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, calls) = serve_http_responses(vec![
+        http_response("503 Service Unavailable", ""),
+        http_response("200 OK", "42"),
+    ]);
+    let n: u32 = minecraft_json(
+        &format!("{url}?private"),
+        "Minecraft asset index",
+        Some(root.path()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, 42);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let (url, calls) = serve_http_responses(vec![http_response("404 Not Found", "")]);
+    let e = minecraft_json::<u32>(
+        &format!("{url}?private"),
+        "Minecraft version details",
+        Some(root.path()),
+    )
+    .await
+    .unwrap_err();
+    assert!(!e.to_string().contains("private"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let log = fs::read_to_string(root.path().join("installation.log")).unwrap();
+    assert!(log.contains("Minecraft asset index retry") && log.contains("issue=http-503"));
+    assert!(log.contains("Minecraft version details failed") && log.contains("issue=http-404"));
+    assert!(!log.contains("private") && !log.contains("127.0.0.1"));
+}
