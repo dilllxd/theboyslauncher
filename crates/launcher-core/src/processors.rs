@@ -51,6 +51,7 @@ pub fn extract_modloader_installer_metadata_for_profile(
     let mut archive =
         zip::ZipArchive::new(std::io::BufReader::new(fs::File::open(&installer_path)?))?;
     let mut extracted = extract_modloader_installer_metadata(&mut archive)?;
+    extract_bundled_forge_libraries(&mut archive, &extracted.version, directories)?;
     extracted.version.installer_path = Some(installer.destination.clone());
     extract_modloader_installer_data_files_for_profile(
         &mut archive,
@@ -67,7 +68,8 @@ pub fn extract_modloader_installer_metadata_for_profile(
 
     let loader_id = modloader_metadata_loader_id(&profile.loader)
         .ok_or_else(|| anyhow!("profile loader does not support installer metadata"))?;
-    let metadata_path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let metadata_path =
+        modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if let Some(parent) = metadata_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -142,7 +144,8 @@ pub fn build_modloader_installer_processor_plan_for_profile(
 
     let loader_id = modloader_metadata_loader_id(&profile.loader)
         .ok_or_else(|| anyhow!("profile loader does not support installer processors"))?;
-    let metadata_path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let metadata_path =
+        modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if !metadata_path.is_file() {
         return Ok(None);
     }
@@ -914,7 +917,11 @@ pub(super) fn extract_modloader_installer_metadata<R: Read + std::io::Seek>(
         let mut json = String::new();
         profile_file.read_to_string(&mut json)?;
         let profile = serde_json::from_str::<ModloaderInstallerProfileJson>(&json)?;
-        let mut version = match (version, profile.version_info) {
+        let info = profile
+            .version_info
+            .map(parse_installer_version)
+            .transpose()?;
+        let mut version = match (version, info) {
             (Some(mut version), Some(profile_version)) => {
                 merge_generated_modloader_libraries(&mut version, profile_version.libraries);
                 version
@@ -943,6 +950,82 @@ pub(super) fn extract_modloader_installer_metadata<R: Read + std::io::Seek>(
     Err(anyhow!(
         "modloader installer did not include version.json or install_profile.json versionInfo"
     ))
+}
+
+// LaunchWrapper installers predate Mojang's downloads.artifact format.
+// Retain their coordinates separately so normal Minecraft manifests still
+// require full download metadata.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct LegacyLibrary {
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    checksums: Vec<String>,
+    #[serde(default)]
+    clientreq: Option<bool>,
+}
+
+impl LegacyLibrary {
+    pub fn sha1(&self) -> Option<String> {
+        self.checksums.first().cloned()
+    }
+}
+
+fn parse_installer_version(mut info: Value) -> Result<GeneratedModloaderVersionJson> {
+    if info["mainClass"] == "net.minecraft.launchwrapper.Launch"
+        && info["libraries"]
+            .as_array()
+            .is_some_and(|libs| libs.iter().all(|l| l.get("downloads").is_none()))
+    {
+        let mut libs: Vec<LegacyLibrary> = serde_json::from_value(info["libraries"].take())?;
+        libs.retain(|l| l.clientreq != Some(false));
+        for lib in &mut libs {
+            if lib.name.starts_with("net.minecraftforge:forge:")
+                && lib.name.matches(':').count() == 2
+            {
+                lib.name.push_str(":universal");
+            }
+        }
+        info["libraries"] = serde_json::json!([]);
+        info["legacyLibraries"] = serde_json::to_value(libs)?;
+    }
+    Ok(serde_json::from_value(info)?)
+}
+
+// Forge 1.12.2 ships its runtime inside the installer with an empty URL.
+// Only extract the declared Forge coordinate and verify it before publishing.
+fn extract_bundled_forge_libraries<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    version: &GeneratedModloaderVersionJson,
+    dirs: &LauncherDirectories,
+) -> Result<()> {
+    for lib in &version.libraries {
+        let Some(a) = lib.downloads.artifact.as_ref().filter(|a| a.url.is_empty()) else {
+            continue;
+        };
+        ensure!(
+            lib.name.starts_with("net.minecraftforge:forge:")
+                && a.path == maven_coordinate_artifact_path(&lib.name)?
+                && a.path.ends_with(".jar"),
+            "Invalid bundled Forge library"
+        );
+        ensure!(
+            (1..=64 * 1024 * 1024).contains(&a.size),
+            "Invalid bundled library size"
+        );
+        let mut entry = archive.by_name(&format!("maven/{}", a.path))?;
+        ensure!(entry.size() == a.size, "Bundled library size mismatch");
+        let mut bytes = Vec::new();
+        (&mut entry).take(a.size + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 == a.size && sha1_hex(&bytes).eq_ignore_ascii_case(&a.sha1),
+            "Bundled library checksum mismatch"
+        );
+        let path = Path::new(&dirs.cache_dir).join("libraries").join(&a.path);
+        crate::storage::write_file_atomic(&path, &bytes)?;
+    }
+    Ok(())
 }
 
 fn merge_generated_modloader_libraries(
@@ -1082,6 +1165,10 @@ pub(super) struct GeneratedModloaderVersionJson {
     pub(super) main_class: String,
     #[serde(default)]
     pub(super) arguments: Option<MinecraftVersionArguments>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) minecraft_arguments: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) legacy_libraries: Vec<LegacyLibrary>,
     #[serde(default)]
     pub(super) libraries: Vec<MinecraftLibrary>,
     #[serde(
@@ -1108,7 +1195,7 @@ pub(super) struct GeneratedModloaderVersionJson {
 #[serde(rename_all = "camelCase")]
 struct ModloaderInstallerProfileJson {
     #[serde(default)]
-    version_info: Option<GeneratedModloaderVersionJson>,
+    version_info: Option<Value>,
     #[serde(default)]
     libraries: Vec<MinecraftLibrary>,
     #[serde(default)]

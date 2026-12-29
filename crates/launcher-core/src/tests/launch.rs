@@ -557,8 +557,9 @@ fn launch_plan_uses_cached_fabric_metadata_for_main_class_and_classpath() {
         serde_json::to_vec_pretty(&minecraft_details_fixture()).expect("fixture serializes"),
     )
     .expect("cached version details should write");
-    let metadata_path = modloader_metadata_path("fabric-loader", "1.21.8", &directories)
-        .expect("metadata path should build");
+    let metadata_path =
+        modloader_metadata_path("fabric-loader", "1.21.8", "fabric-1218", &directories)
+            .expect("metadata path should build");
     fs::create_dir_all(metadata_path.parent().expect("metadata path has parent"))
         .expect("metadata dir should create");
     fs::write(&metadata_path, fabric_loader_metadata_fixture())
@@ -919,6 +920,15 @@ fn stored_authenticated_launch_plan_uses_persisted_session_identity() {
     // A saved Quick Join shortcut must never make normal desktop Play auto-connect.
     let mut profile = winterpack_profile_fixture();
     profile.default_server = Some(crate::multiplayer::parse("example.org:25570").unwrap());
+    let directories = prepare_launcher_directories().unwrap();
+    assert!(
+        crate::desktop_launch_plan(&profile, &settings, &directories, &stored_session, None)
+            .is_err()
+    );
+    let path =
+        modloader_metadata_path("forge", &profile.game_version, &profile.id, &directories).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, generated_forge_version_json_fixture()).unwrap();
     let desktop = |server| {
         crate::desktop_launch_plan(&profile, &settings, &directories, &stored_session, server)
             .unwrap()

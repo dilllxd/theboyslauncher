@@ -287,7 +287,7 @@ fn forge_install_profile_preserves_client_processors_in_cached_metadata() {
     assert!(extraction.events.iter().any(|event| event
         .message
         .contains("Discovered 2 client forge installer processors")));
-    let metadata_path = modloader_metadata_path("forge", "1.21.8", &directories)
+    let metadata_path = modloader_metadata_path("forge", "1.21.8", &profile.id, &directories)
         .expect("metadata path should build");
     let metadata = fs::read_to_string(metadata_path).expect("metadata should write");
     let cached =
@@ -407,7 +407,7 @@ fn installer_with_version_json_preserves_top_level_install_profile_libraries() {
     extract_modloader_installer_metadata_for_profile(&profile, &installer_plan, &directories)
         .expect("installer metadata should extract")
         .expect("neoforge installer should produce metadata operation");
-    let metadata_path = modloader_metadata_path("neoforge", "1.21.1", &directories)
+    let metadata_path = modloader_metadata_path("neoforge", "1.21.1", &profile.id, &directories)
         .expect("metadata path should build");
     let metadata = fs::read_to_string(metadata_path).expect("metadata should write");
     let cached =
@@ -1212,4 +1212,138 @@ fn direct_pack_file_plan_skips_packwiz_metafiles() {
         .items
         .iter()
         .any(|item| item.id == "modrinth-metafile"));
+}
+
+#[test]
+fn packs_on_the_same_minecraft_release_keep_separate_loader_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = LauncherDirectories {
+        cache_dir: display_path(root.path()),
+        data_dir: String::new(),
+        config_dir: String::new(),
+        log_dir: String::new(),
+    };
+    let first = ProfileSummary {
+        loader: ModLoader::Neoforge,
+        game_version: "1.21.1".into(),
+        ..winterpack_profile_fixture()
+    };
+    let second = ProfileSummary {
+        id: "second".into(),
+        ..first.clone()
+    };
+    for (p, v) in [(&first, "21.1.265"), (&second, "21.1.215")] {
+        let path = modloader_metadata_path("neoforge", "1.21.1", &p.id, &dirs).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let metadata = serde_json::json!({"mainClass":"test.Main","libraries":[{"name":"example:loader","downloads":{"artifact":{"path":format!("loader/{v}.jar"),"url":"https://example.invalid","sha1":"test","size":1}}}]});
+        fs::write(path, metadata.to_string()).unwrap();
+    }
+    for (p, v) in [(&first, "21.1.265"), (&second, "21.1.215")] {
+        let entry = load_cached_modloader_launch_metadata(p, &dirs)
+            .unwrap()
+            .unwrap();
+        let plan = build_modloader_dependency_download_plan_for_profile(p, &dirs)
+            .unwrap()
+            .unwrap();
+        assert!(entry.classpath_entries[0].ends_with(&format!("loader/{v}.jar")));
+        assert_eq!(entry.classpath_entries[0], plan.items[0].destination);
+    }
+}
+
+#[test]
+fn launchwrapper_forge_uses_published_coordinate_and_client_libraries() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = LauncherDirectories {
+        cache_dir: display_path(root.path()),
+        data_dir: String::new(),
+        config_dir: String::new(),
+        log_dir: String::new(),
+    };
+    let profile = ProfileSummary {
+        game_version: "1.8.9".into(),
+        ..winterpack_profile_fixture()
+    };
+    let plan = build_modloader_download_plan_for_profile_with_loader_version(
+        &profile,
+        Some("11.15.1.2318"),
+        &dirs,
+    )
+    .unwrap();
+    let installer = &plan.items[0];
+    assert!(installer
+        .url
+        .ends_with("/1.8.9-11.15.1.2318-1.8.9/forge-1.8.9-11.15.1.2318-1.8.9-installer.jar"));
+    let fixture = serde_json::json!({"versionInfo":{
+        "mainClass":"net.minecraft.launchwrapper.Launch",
+        "minecraftArguments":"--username ignored --tweakClass net.minecraftforge.fml.common.launcher.FMLTweaker",
+        "libraries":[{"name":"net.minecraftforge:forge:1.8.9-11.15.1.2318-1.8.9","url":"https://maven.minecraftforge.net/"},
+        {"name":"net.minecraft:launchwrapper:1.12"},{"name":"server:only:1","clientreq":false}]}});
+    write_zip_archive(
+        Path::new(&installer.destination),
+        &[("install_profile.json", fixture.to_string().as_bytes())],
+    );
+    extract_modloader_installer_metadata_for_profile(&profile, &plan, &dirs).unwrap();
+    let deps = build_modloader_dependency_download_plan_for_profile(&profile, &dirs)
+        .unwrap()
+        .unwrap();
+    assert_eq!(deps.items.len(), 2);
+    assert!(deps.items[0].url.ends_with("-universal.jar"));
+    assert!(deps.items[1]
+        .url
+        .starts_with("https://libraries.minecraft.net/"));
+    let meta = load_cached_modloader_launch_metadata(&profile, &dirs)
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta.classpath_entries[0], deps.items[0].destination);
+    assert_eq!(
+        meta.game_arguments,
+        vec![
+            MinecraftArgument::String("--tweakClass".into()),
+            MinecraftArgument::String("net.minecraftforge.fml.common.launcher.FMLTweaker".into())
+        ]
+    );
+}
+
+#[test]
+fn forge_bundled_runtime_is_verified_and_never_requested_over_http() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = LauncherDirectories {
+        cache_dir: display_path(root.path()),
+        data_dir: String::new(),
+        config_dir: String::new(),
+        log_dir: String::new(),
+    };
+    let profile = ProfileSummary {
+        game_version: "1.12.2".into(),
+        ..winterpack_profile_fixture()
+    };
+    let plan = build_modloader_download_plan_for_profile_with_loader_version(
+        &profile,
+        Some("14.23.5.2860"),
+        &dirs,
+    )
+    .unwrap();
+    let path = "net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860.jar";
+    let dest = root.path().join("libraries").join(path);
+    let fixture = serde_json::json!({"mainClass":"net.minecraft.launchwrapper.Launch","libraries":[
+        {"name":"net.minecraftforge:forge:1.12.2-14.23.5.2860","downloads":{"artifact":{"path":path,"url":"","size":4,"sha1":sha1_hex(b"good")}}},
+        {"name":"example:other:1","downloads":{"artifact":{"path":"other.jar","url":"https://example.invalid/other.jar","size":4,"sha1":"test"}}}
+    ]});
+    for bytes in [b"good", b"nope"] {
+        write_zip_archive(
+            Path::new(&plan.items[0].destination),
+            &[
+                ("version.json", fixture.to_string().as_bytes()),
+                (&format!("maven/{path}"), bytes),
+            ],
+        );
+        let result = extract_modloader_installer_metadata_for_profile(&profile, &plan, &dirs);
+        assert_eq!(result.is_ok(), bytes == b"good");
+        assert_eq!(fs::read(&dest).unwrap(), b"good");
+    }
+    let deps = build_modloader_dependency_download_plan_for_profile(&profile, &dirs)
+        .unwrap()
+        .unwrap();
+    assert_eq!(deps.items.len(), 1);
+    assert_eq!(deps.items[0].url, "https://example.invalid/other.jar");
 }

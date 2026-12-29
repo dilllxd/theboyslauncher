@@ -49,6 +49,7 @@ impl Pack {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
+    pub favorites: std::collections::BTreeSet<String>,
     pub importer_checked: bool,
     pub onboarding_pending: bool,
     pub modrinth: bool,

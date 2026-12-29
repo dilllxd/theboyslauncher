@@ -390,7 +390,7 @@ fn modloader_download_plan_builds_fabric_metadata_item() {
     );
     assert_eq!(
         item.destination,
-        "C:/cache/modloaders/fabric-loader/1.21.8/metadata.json"
+        "C:/cache/modloaders/fabric-loader/1.21.8/profiles/fabric-night/metadata.json"
     );
 }
 

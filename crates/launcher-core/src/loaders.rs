@@ -37,7 +37,7 @@ pub(super) fn load_cached_modloader_launch_metadata(
     let Some(loader_id) = modloader_metadata_loader_id(&profile.loader) else {
         return Ok(None);
     };
-    let path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let path = modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if !path.is_file() {
         return Ok(None);
     }
@@ -59,17 +59,23 @@ pub(super) fn modloader_metadata_loader_id(loader: &ModLoader) -> Option<&'stati
     }
 }
 
+// Loader versions are pinned per pack. Never use the old shared metadata.json
+// here, even during migration: it may belong to a different pack.
 pub(super) fn modloader_metadata_path(
     loader_id: &str,
     game_version: &str,
+    profile_id: &str,
     directories: &LauncherDirectories,
 ) -> Result<PathBuf> {
     ensure_safe_path_segment(loader_id, "modloader id")?;
     ensure_safe_path_segment(game_version, "modloader Minecraft version")?;
+    ensure_safe_path_segment(profile_id, "modloader profile id")?;
     Ok(PathBuf::from(&directories.cache_dir)
         .join("modloaders")
         .join(loader_id)
         .join(game_version)
+        .join("profiles")
+        .join(profile_id)
         .join("metadata.json"))
 }
 
@@ -154,6 +160,9 @@ pub(super) fn parse_generated_modloader_launch_metadata(
     );
     let processor_coordinates = modloader_processor_coordinates(&version.installer_processors)?;
     let mut classpath_entries = Vec::new();
+    for lib in &version.legacy_libraries {
+        classpath_entries.push(maven_coordinate_cache_path(cache_dir, &lib.name)?);
+    }
     let mut uses_neoforge_universal = false;
     let mut neoforge_universal_filename = None;
     for library in &version.libraries {
@@ -183,6 +192,18 @@ pub(super) fn parse_generated_modloader_launch_metadata(
         "generated modloader version did not include libraries"
     );
     let mut arguments = version.arguments.unwrap_or_default();
+    // Vanilla already supplies standard game arguments. Older Forge adds
+    // the LaunchWrapper tweaker through the legacy argument string.
+    if main_class == "net.minecraft.launchwrapper.Launch" && arguments.game.is_empty() {
+        if let Some(raw) = version.minecraft_arguments {
+            let words = shell_words::split(&raw)?;
+            for pair in words.windows(2).filter(|p| p[0] == "--tweakClass") {
+                arguments
+                    .game
+                    .extend(pair.iter().cloned().map(MinecraftArgument::String));
+            }
+        }
+    }
     if uses_neoforge_universal {
         strip_neoforge_universal_from_minecraft_arguments(&mut arguments.jvm);
         if let Some(filename) = neoforge_universal_filename {
@@ -305,6 +326,24 @@ fn build_generated_modloader_dependency_download_plan(
 ) -> Result<DownloadPlan> {
     let version = serde_json::from_str::<GeneratedModloaderVersionJson>(json)?;
     let mut items = Vec::new();
+    for lib in &version.legacy_libraries {
+        let base = match lib.url.as_deref() {
+            None | Some("https://libraries.minecraft.net/") => "https://libraries.minecraft.net/",
+            Some(
+                "https://maven.minecraftforge.net/" | "http://files.minecraftforge.net/maven/",
+            ) => "https://maven.minecraftforge.net/",
+            _ => return Err(anyhow!("Unsupported legacy Forge library source")),
+        };
+        push_maven_download_item(
+            &mut items,
+            &lib.name,
+            base,
+            lib.sha1(),
+            None,
+            None,
+            &directories.cache_dir,
+        )?;
+    }
     let mut forge_runtime_version = None;
     for library in version.libraries {
         if !library_allowed_on_current_os(&library) {
@@ -317,6 +356,13 @@ fn build_generated_modloader_dependency_download_plan(
             continue;
         };
         ensure_safe_relative_path(&artifact.path, "generated modloader library path")?;
+        if artifact.url.is_empty() && library.name.starts_with("net.minecraftforge:forge:") {
+            let path = Path::new(&directories.cache_dir)
+                .join("libraries")
+                .join(&artifact.path);
+            ensure!(path.is_file(), "Bundled Forge library is missing");
+            continue;
+        }
         validate_http_download_url(&artifact.url)?;
         items.push(DownloadItem {
             id: format!("modloader-library-{}", profile_id_from_name(&library.name)),
@@ -593,7 +639,7 @@ pub fn build_modloader_dependency_download_plan_for_profile(
     let Some(loader_id) = modloader_metadata_loader_id(&profile.loader) else {
         return Ok(None);
     };
-    let path = modloader_metadata_path(loader_id, &profile.game_version, directories)?;
+    let path = modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if !path.is_file() {
         return Ok(None);
     }
@@ -815,10 +861,12 @@ fn modloader_metadata_item(
         md5: None,
         murmur2: None,
         size: None,
-        destination: format!(
-            "{}/modloaders/{}/{}/metadata.json",
-            directories.cache_dir, loader_id, profile.game_version
-        ),
+        destination: crate::display_path(&modloader_metadata_path(
+            loader_id,
+            &profile.game_version,
+            &profile.id,
+            directories,
+        )?),
     })
 }
 
@@ -843,7 +891,10 @@ fn modloader_installer_item(
 
     let artifact_version = match coordinate {
         ModloaderInstallerCoordinate::MinecraftAndLoaderVersion => {
-            format!("{}-{loader_version}", profile.game_version)
+            match (profile.game_version.as_str(), loader_version) {
+                ("1.8.9", "11.15.1.2318") => "1.8.9-11.15.1.2318-1.8.9".into(),
+                _ => format!("{}-{loader_version}", profile.game_version),
+            }
         }
         ModloaderInstallerCoordinate::LoaderVersionOnly => loader_version.to_owned(),
     };

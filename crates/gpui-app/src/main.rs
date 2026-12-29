@@ -95,7 +95,9 @@ enum Act {
     ConsoleShareCrash,
     ConsoleCopyLink,
     ConsoleFolder,
-    Select(usize),
+    LibraryFilter(views::grid::Filter),
+    SortLibrary,
+    Favorite(String),
     ReplayWelcome,
     ExitWelcome,
     OpenImport,
@@ -180,7 +182,7 @@ struct Desktop {
     root_focus: FocusHandle,
     memory_focus: FocusHandle,
     page_scroll: ScrollHandle,
-    library_detail_y: f32,
+    grid: views::grid::Grid,
     started: std::time::Instant,
     startup_report: bool,
     first_frame_queued: bool,
@@ -358,7 +360,7 @@ impl Desktop {
             root_focus: cx.focus_handle(),
             memory_focus: cx.focus_handle().tab_stop(true),
             page_scroll: ScrollHandle::new(),
-            library_detail_y: 0.,
+            grid: Default::default(),
             started,
             startup_report: args.iter().any(|a| a == "--startup-report"),
             first_frame_queued: false,
@@ -457,8 +459,7 @@ impl Desktop {
         };
         cx.observe(&app.search, |_, _, cx| cx.notify()).detach();
         cx.observe(&app.library_search, |app, _, cx| {
-            app.library_detail_y = 0.;
-            app.page_scroll.set_offset(point(px(0.), px(0.)));
+            app.grid.reset_scroll();
             cx.notify();
         })
         .detach();
@@ -473,7 +474,54 @@ impl Desktop {
                 }
             }
             app.profiles = model::sample_profiles();
+            if requested == "library-grid" {
+                app.page = Page::Library;
+                let sample = app.profiles.clone();
+                for (n, name) in [
+                    "Skybound",
+                    "StoneBlock 4",
+                    "Meadow",
+                    "Better MC",
+                    "Create Together",
+                    "26.1.2",
+                    "Ocean World",
+                    "All the Mods 10",
+                    "Cobblemon",
+                    "Nomad",
+                    "Valley SMP",
+                    "Redstone Lab",
+                    "SkyFactory 4",
+                    "Industrial Village",
+                    "Vanilla Plus",
+                    "Hearth",
+                    "Simply Optimized",
+                    "Cottage Life",
+                    "Beyond Earth",
+                    "Sodium",
+                    "Enigmatica 9",
+                    "DawnCraft",
+                    "Skyblock",
+                    "Builder’s World",
+                    "Adventure Plus",
+                    "Origins",
+                    "Old Survival",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut pack = sample[n % sample.len()].clone();
+                    pack.id = format!("sample-{n}");
+                    pack.name = name.into();
+                    if name == "26.1.2" {
+                        pack.game_version = name.into();
+                        pack.loader = ModLoader::Vanilla;
+                    }
+                    pack.last_played = None;
+                    app.profiles.push(pack);
+                }
+            }
             if requested == "hub" {
+                app.grid.details = true;
                 app.page = Page::Library;
                 let p = &mut app.profiles[0];
                 p.id = hub::ID.into();
@@ -598,6 +646,7 @@ impl Desktop {
             app.import_fixture(requested);
         }
         if requested == "library-edit" {
+            app.grid.details = true;
             app.page = Page::Library;
         }
         if requested == "pack-detail" {
@@ -750,6 +799,12 @@ impl Desktop {
                     }
                 }
                 model::sort_recent(&mut self.profiles);
+                if selected_id
+                    .as_ref()
+                    .is_some_and(|id| !self.profiles.iter().any(|p| &p.id == id))
+                {
+                    self.grid.details = false;
+                }
                 self.selected = selected_id
                     .and_then(|id| self.profiles.iter().position(|p| p.id == id))
                     .unwrap_or(self.selected.min(self.profiles.len().saturating_sub(1)));
@@ -1063,11 +1118,7 @@ impl Desktop {
             return;
         }
 
-        if self.editor_dirty(cx)
-            && matches!(
-                action,
-                Act::Page(_) | Act::OpenProfile(_) | Act::Select(_) | Act::Back
-            )
+        if self.editor_dirty(cx) && matches!(action, Act::Page(_) | Act::OpenProfile(_) | Act::Back)
         {
             self.flush_editor(cx);
             if self.editor_dirty(cx) {
@@ -1088,7 +1139,6 @@ impl Desktop {
             Act::Page(_) | Act::Back | Act::StoreDetail(_) | Act::OpenProfile(_) | Act::EditProfile
         ) {
             self.page_scroll.set_offset(point(px(0.), px(0.)));
-            self.library_detail_y = 0.;
             self.recovery = None;
         }
         if self.onboarding.welcoming() && matches!(action, Act::Page(Page::Discover) | Act::New) {
@@ -1200,13 +1250,25 @@ impl Desktop {
             Act::MoreActions => self.more_actions = !self.more_actions,
             Act::Page(page) => {
                 self.page = page;
+                self.grid.details = false;
                 self.selected = 0;
                 self.editing = None;
                 self.detail = None;
             }
-            Act::Select(i) => {
-                self.selected = i;
-                self.library_detail_y = (-f32::from(self.page_scroll.offset().y) - 96.).max(0.);
+            Act::LibraryFilter(filter) => {
+                self.grid.filter = filter;
+                self.grid.reset_scroll();
+            }
+            Act::SortLibrary => {
+                self.grid.alphabetical = !self.grid.alphabetical;
+                self.grid.reset_scroll();
+            }
+            Act::Favorite(id) => {
+                self.change_preferences(|prefs| {
+                    if !prefs.favorites.remove(&id) {
+                        prefs.favorites.insert(id);
+                    }
+                });
             }
             Act::Provider(i) => {
                 self.provider = i;
@@ -1480,6 +1542,7 @@ impl Desktop {
                 }
             }
             Act::OpenProfile(i) => {
+                self.grid.details = true;
                 self.selected = i;
                 self.page = Page::Library;
                 self.editing = None;
@@ -1488,6 +1551,9 @@ impl Desktop {
                 self.load_editor(cx);
             }
             Act::Back => {
+                if self.page == Page::Library && self.editing.is_none() {
+                    self.grid.details = false;
+                }
                 self.editing = None;
                 self.detail = None;
             }
