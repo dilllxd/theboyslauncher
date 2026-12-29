@@ -108,7 +108,8 @@ enum Act {
     ImportCancelCheck,
     ImportCheck,
     ImportRun,
-    ReviewImport(String),
+    InstallationDetails(String),
+    RetryInstallation(String),
     DismissImports,
     ToggleHistory,
     ImportBack,
@@ -119,6 +120,7 @@ enum Act {
     CancelLogin,
     CopySignInLink,
     Join(multiplayer::Destination),
+    JoinOptions(Option<multiplayer::Destination>),
     Hub,
     ConfirmHub(uuid::Uuid),
     CheckServer(multiplayer::Destination),
@@ -201,6 +203,8 @@ struct Desktop {
     import_batch: import_batch::Batch,
     show_playtime: bool,
     install_foreground: Option<String>,
+    install_error_details: Option<String>,
+    delete_target: Option<String>,
     pending_installs: std::collections::HashMap<String, ProfileSummary>,
     install_aliases: std::collections::HashMap<String, String>,
     toasts: toast::Toasts,
@@ -240,6 +244,8 @@ struct Desktop {
     game_wake: Option<Task<()>>,
     status_process: Option<uuid::Uuid>,
     server_check: Option<multiplayer::Check>,
+    join_menu: Option<multiplayer::JoinMenu>,
+    join_focus: FocusHandle,
     console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
@@ -379,6 +385,8 @@ impl Desktop {
             import_batch: Default::default(),
             show_playtime: false,
             install_foreground: None,
+            install_error_details: None,
+            delete_target: None,
             pending_installs: Default::default(),
             install_aliases: Default::default(),
             toasts: Default::default(),
@@ -436,6 +444,8 @@ impl Desktop {
             game_wake: None,
             status_process: None,
             server_check: None,
+            join_menu: None,
+            join_focus: cx.focus_handle(),
             console,
             burst_play: None,
             effect_nonce: 0,
@@ -829,6 +839,9 @@ impl Desktop {
                 }
             }
             Message::PreparationStarted(id) => {
+                if self.install_error_details.as_ref() == Some(&id) {
+                    self.install_error_details = None;
+                }
                 self.preparations
                     .insert(id.clone(), ("Preparing pack".into(), Some(0), true));
                 if self.install_foreground.as_ref().is_none_or(|current| {
@@ -839,6 +852,16 @@ impl Desktop {
                 }) {
                     self.install_foreground = Some(id);
                     self.page = Page::Library;
+                }
+            }
+            Message::InstallRemoved(id) => {
+                self.pending_installs.remove(&id);
+                self.install_aliases
+                    .retain(|key, value| *key != id && *value != id);
+                self.preparations.remove(&id);
+                self.import_batch.removed(&id);
+                if self.install_foreground.as_ref() == Some(&id) {
+                    self.install_foreground = None;
                 }
             }
             Message::InstallQueued(profile) => {
@@ -883,6 +906,21 @@ impl Desktop {
                     model::register_profile(&mut self.profiles, self.selected, &old, profile);
                 self.check_editor_target(cx);
             }
+            Message::UpdateRestored(id, reason) => {
+                self.pending_installs.remove(&id);
+                self.preparations.remove(&id);
+                if self.install_foreground.as_ref() == Some(&id) {
+                    self.install_foreground = None;
+                }
+                self.show_toast(
+                    format!(
+                        "Update stopped. You can still play the previous version. {}",
+                        model::clean(&reason)
+                    ),
+                    true,
+                    cx,
+                );
+            }
             Message::Preparation(id, text, percent, active) => {
                 let id = self.install_aliases.get(&id).cloned().unwrap_or(id);
                 let new = !self.preparations.contains_key(&id);
@@ -897,8 +935,12 @@ impl Desktop {
                         .find(|p| p.id == id)
                         .map(|p| p.name.as_str())
                         .unwrap_or("Pack");
-                    let message = format!("{name}. {}", model::clean(&text));
-                    let error = model::clean(&text) != "Ready to play";
+                    let error = text != "Ready to play";
+                    let message = if error {
+                        format!("{name}. {}", install_view::failure_summary(&text))
+                    } else {
+                        format!("{name}. Ready to play")
+                    };
                     self.show_toast(message, error, cx);
                 }
                 let previous = self
@@ -1131,6 +1173,7 @@ impl Desktop {
             }
         }
         self.error = false;
+        self.dismiss_join_menu(window);
         if !matches!(action, Act::MoreActions) {
             self.more_actions = false;
         }
@@ -1343,6 +1386,15 @@ impl Desktop {
                     self.show_toast("The account or pack changed. Try again.".into(), true, cx);
                 }
             }
+            Act::JoinOptions(target) => {
+                if let Some(target) = target {
+                    self.join_menu = Some(multiplayer::JoinMenu {
+                        target,
+                        trigger: window.focused(cx),
+                    });
+                    window.focus(&self.join_focus);
+                }
+            }
             Act::Join(target) => self.quick_join(target, cx),
             Act::CheckServer(target) => self.check_server(target),
             Act::Play | Act::Prepare => {
@@ -1474,9 +1526,17 @@ impl Desktop {
             }
             Act::ToggleHistory => self.show_playtime = !self.show_playtime,
             Act::DismissImports => self.import_batch = Default::default(),
-            Act::ReviewImport(id) => {
+            Act::RetryInstallation(id) => {
+                if !self.busy && !self.is_running(&id) {
+                    if let Some(p) = self.profiles.iter().find(|p| p.id == id).cloned() {
+                        self.begin_install(&p, cx);
+                    }
+                }
+            }
+            Act::InstallationDetails(id) => {
                 if let Some(i) = self.profiles.iter().position(|p| p.id == id) {
                     self.selected = i;
+                    self.install_error_details = Some(id.clone());
                     self.install_foreground = Some(id);
                 }
             }
@@ -1624,6 +1684,7 @@ impl Desktop {
                     return;
                 }
                 if !self.busy {
+                    self.delete_target = self.profiles.get(self.selected).map(|p| p.id.clone());
                     self.modal = Some(Modal::Delete);
                 }
             }
@@ -1631,8 +1692,10 @@ impl Desktop {
                 self.editing = None;
                 self.editor_save_task = None;
                 self.modal = None;
-                if let Some(p) = self.profiles.get(self.selected) {
-                    self.dispatch(Command::Delete(p.clone()), cx);
+                if let Some(id) = self.delete_target.take() {
+                    if let Some(p) = self.profiles.iter().find(|p| p.id == id) {
+                        self.dispatch(Command::Delete(p.clone()), cx);
+                    }
                 }
             }
             Act::OpenFolder => {
@@ -1743,6 +1806,7 @@ impl Desktop {
             Act::Close => {
                 self.modal = None;
                 self.stop_target = None;
+                self.delete_target = None;
                 self.install_pending = None;
             }
             Act::Quit => {
@@ -1813,8 +1877,9 @@ impl Desktop {
                 d.cursor_pointer()
                     .hover(|d| d.bg(rgb(if primary { 0xf5f5f4 } else { SELECT })))
             })
-            .on_click(cx.listener(move |app, _, window, cx| {
-                if enabled {
+            .on_click(cx.listener(move |app, event, window, cx| {
+                // The explicit key-down handler already handles Enter and Space.
+                if enabled && !matches!(event, ClickEvent::Keyboard(_)) {
                     app.act(action.clone(), window, cx);
                 }
             }))

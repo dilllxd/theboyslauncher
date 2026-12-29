@@ -201,6 +201,12 @@ async fn cancellation_before_first_poll_leaves_a_recoverable_recipe() {
     assert!(s.load_recipe(&brand_new.id).unwrap().unwrap().pending);
     s.cancel_preparation(&brand_new.id);
     assert!(first_poll.wait().await.unwrap_err().contains("cancelled"));
+    assert!(
+        !s.load_recipe(&brand_new.id)
+            .unwrap()
+            .unwrap()
+            .resume_on_startup
+    );
     let (fresh_tx, fresh_rx) = sync_channel(32);
     let restarted = Service::new(fresh_tx);
     restarted.snapshot().unwrap();
@@ -223,7 +229,146 @@ async fn cancellation_before_first_poll_leaves_a_recoverable_recipe() {
 }
 
 #[tokio::test]
-async fn cancelled_store_update_retains_its_source_and_recovers_only_after_restart() {
+async fn failed_update_restores_version_loader_settings_and_recipe() -> Result<()> {
+    let app = Fixture::new().await;
+    let s = &app.service;
+    let mut profile = create_profile();
+    profile.loader = ModLoader::Fabric;
+    profile.installed_pack_version = Some("old".into());
+    core::persist_installed_pack_profile(profile.clone())?;
+    let dirs = core::prepare_launcher_directories()?;
+    let loader = core::profile_loader_metadata_path(&profile, &dirs)?.unwrap();
+    let root = crate::library::profile_root(&profile.id)?;
+    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(loader.parent().unwrap())?;
+    std::fs::write(&loader, b"old loader")?;
+    std::fs::write(root.join(".memory.json"), b"old settings")?;
+    s.save_recipe(&profile.id, &PreparationRecipe::default())?;
+    let checkpoint = rollback::Checkpoint::capture(s, &profile, &dirs)?;
+    s.mark_pending(&profile.id)?;
+    let mut updated = profile.clone();
+    updated.installed_pack_version = Some("new".into());
+    core::persist_installed_pack_profile(updated)?;
+    std::fs::write(&loader, b"new loader")?;
+    std::fs::write(root.join(".memory.json"), b"new settings")?;
+    std::fs::write(root.join(".pack-mods.json"), b"new mods")?;
+    checkpoint.restore()?;
+    assert_eq!(std::fs::read(&loader)?, b"old loader");
+    assert_eq!(std::fs::read(root.join(".memory.json"))?, b"old settings");
+    assert!(!root.join(".pack-mods.json").exists());
+    assert!(core::load_profiles()?.contains(&profile));
+    assert!(s.can_restore_update(&profile.id));
+    let checkpoint = rollback::Checkpoint::capture(s, &profile, &dirs)?;
+    s.mark_pending(&profile.id)?;
+    std::fs::write(
+        Service::recipe_root()?.join(format!("{}.update.json", profile.id)),
+        b"{}",
+    )?;
+    assert!(checkpoint.restore().is_err());
+    assert!(!s.can_restore_update(&profile.id));
+    assert!(s.load_recipe(&profile.id)?.unwrap().pending);
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_resumes_interrupted_preparation_once_without_replaying_cancelled_work(
+) -> Result<()> {
+    let app = Fixture::new().await;
+    let profile = create_profile();
+    let recipe = PreparationRecipe {
+        loader: Some("pin".into()),
+        pending: true,
+        resume_on_startup: true,
+        ..Default::default()
+    };
+    app.service.save_recipe(&profile.id, &recipe)?;
+    // Hold the cache lock so there is no real Java or network work.
+    let _cache = app.service.preparation_io.lock().await;
+    app.service.execute(Command::Refresh).await?;
+    assert!(app.service.preparations.active(&profile.id));
+    let saved = app.service.load_recipe(&profile.id)?.unwrap();
+    assert_eq!(saved.loader.as_deref(), Some("pin"));
+    assert!(saved.pending && !saved.resume_on_startup && !saved.game_only);
+    app.service.stop_all();
+
+    let restarted = Service::new(app.service.tx.clone());
+    restarted.execute(Command::Refresh).await?;
+    assert!(restarted.preparations.existing(&profile.id).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_provider_install_cannot_resume_outside_the_pack_or_loop_at_startup() -> Result<()> {
+    let app = Fixture::new().await;
+    let profile = create_profile();
+    let other = app.root.path().join("other-pack.jar");
+    std::fs::write(&other, b"personal")?;
+    let plan = DownloadPlan {
+        version_id: "fixture".into(),
+        items: vec![DownloadItem {
+            id: "fixture".into(),
+            kind: DownloadKind::PackFile,
+            url: "invalid".into(),
+            destination: other.to_string_lossy().into_owned(),
+            size: Some(1),
+            sha1: None,
+            sha256: None,
+            sha512: None,
+            md5: None,
+            murmur2: None,
+        }],
+    };
+    let mut recipe = PreparationRecipe {
+        files: Some(plan),
+        pending: true,
+        resume_on_startup: true,
+        ..Default::default()
+    };
+    let s = &app.service;
+    s.save_recipe(&profile.id, &recipe)?;
+    let error = s.prepare_recipe(&profile).await.unwrap_err();
+    assert!(error.to_string().contains("folder has changed"));
+    assert!(!s.load_recipe(&profile.id)?.unwrap().resume_on_startup);
+    assert_eq!(std::fs::read(&other)?, b"personal");
+    // A repair of a previously installed pack must skip the saved pack file
+    // plan entirely, even after cancellation or a restart.
+    recipe.pending = false;
+    recipe.resume_on_startup = false;
+    s.save_recipe(&profile.id, &recipe)?;
+    let repair = s.mark_pending(&profile.id)?;
+    assert!(repair.game_only && repair.pending && repair.resume_on_startup);
+    s.pause_resume(&profile.id)?;
+    assert!(s.mark_pending(&profile.id)?.game_only);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dismissing_an_unregistered_install_never_deletes_an_existing_pack() -> Result<()> {
+    let app = Fixture::new().await;
+    let profile = create_profile();
+    let s = &app.service;
+    let before = core::load_profiles()?;
+    s.install_sources.lock().unwrap().insert(
+        profile.id.clone(),
+        InstallSource::OptionalMod(profile.clone(), "fixture".into()),
+    );
+    s.execute(Command::DismissInstall(profile.id.clone()))
+        .await?;
+    assert_eq!(core::load_profiles()?, before);
+    assert!(s.install_sources.lock().unwrap().is_empty());
+    assert!(app
+        .rx
+        .try_iter()
+        .any(|m| matches!(m, Message::InstallRemoved(id) if id == profile.id)));
+    assert!(s
+        .execute(Command::DismissInstall(profile.id))
+        .await
+        .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_store_update_keeps_play_available_and_clears_update_source() {
     let app = Fixture::new().await;
     let s = &app.service;
     let profile = create_profile();
@@ -232,24 +377,18 @@ async fn cancelled_store_update_retains_its_source_and_recovers_only_after_resta
         .remove(0);
     let before = core::load_profiles().unwrap();
     pack.entry.id = profile.id.clone();
-    // Queue store update, cancel before network work, and verify the retained
-    // source is still the original Pack and update flag despite an installed profile.
-    s.queue_install(profile.clone(), InstallSource::Store(pack.clone(), true))
+    s.queue_install(profile.clone(), InstallSource::Store(pack, true))
         .unwrap();
     let first = s.preparations.existing(&profile.id).unwrap();
     s.cancel_preparation(&profile.id);
-    assert!(first.wait().await.unwrap_err().contains("cancelled"));
+    first.wait().await.unwrap();
     assert!(s.load_recipe(&profile.id).unwrap().is_none());
     assert_eq!(core::load_profiles().unwrap(), before);
-    s.retry_install(&profile.id).unwrap();
-    let retry = s.preparations.existing(&profile.id).unwrap();
-    assert!(!Arc::ptr_eq(&first, &retry));
-    assert!(matches!(s.install_sources.lock().unwrap().get(&profile.id),
-    Some(InstallSource::Store(saved, true)) if saved.entry.pack_url == pack.entry.pack_url));
-    s.cancel_preparation(&profile.id);
-    assert!(retry.wait().await.unwrap_err().contains("cancelled"));
-    s.install_sources.lock().unwrap().remove(&profile.id);
-    app.rx.try_iter().for_each(drop);
+    assert!(!s.updating(&profile.id));
+    assert!(app
+        .rx
+        .try_iter()
+        .any(|m| matches!(m, Message::UpdateRestored(id, _) if id == profile.id)));
     let recipe = PreparationRecipe {
         loader: Some("fixture-loader-pin".into()),
         pending: true,
@@ -643,6 +782,14 @@ async fn removing_a_pack_keeps_it_recoverable_after_restart() -> Result<()> {
     let app = Fixture::new().await;
     let profile = create_profile();
     let live = crate::library::profile_root(&profile.id)?;
+    app.service.save_recipe(
+        &profile.id,
+        &PreparationRecipe {
+            pending: true,
+            loader: Some("preserved".into()),
+            ..Default::default()
+        },
+    )?;
     std::fs::create_dir_all(live.join("saves/Island"))?;
     std::fs::write(live.join("saves/Island/level.dat"), b"keep")?;
     app.service
@@ -663,6 +810,9 @@ async fn removing_a_pack_keeps_it_recoverable_after_restart() -> Result<()> {
     restarted.execute(Command::Restore(removed)).await?;
     assert_eq!(std::fs::read(live.join("saves/Island/level.dat"))?, b"keep");
     assert!(core::load_profiles()?.contains(&profile));
+    let restored = restarted.load_recipe(&profile.id)?.unwrap();
+    assert!(restored.pending && !restored.resume_on_startup);
+    assert_eq!(restored.loader.as_deref(), Some("preserved"));
     assert!(core::recovery::entries()?.is_empty());
     Ok(())
 }

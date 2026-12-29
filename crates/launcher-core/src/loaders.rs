@@ -30,14 +30,22 @@ pub(super) struct ModloaderLaunchMetadata {
     pub(super) game_arguments: Vec<MinecraftArgument>,
 }
 
+pub fn profile_loader_metadata_path(
+    profile: &ProfileSummary,
+    directories: &LauncherDirectories,
+) -> Result<Option<PathBuf>> {
+    modloader_metadata_loader_id(&profile.loader)
+        .map(|id| modloader_metadata_path(id, &profile.game_version, &profile.id, directories))
+        .transpose()
+}
+
 pub(super) fn load_cached_modloader_launch_metadata(
     profile: &ProfileSummary,
     directories: &LauncherDirectories,
 ) -> Result<Option<ModloaderLaunchMetadata>> {
-    let Some(loader_id) = modloader_metadata_loader_id(&profile.loader) else {
+    let Some(path) = profile_loader_metadata_path(profile, directories)? else {
         return Ok(None);
     };
-    let path = modloader_metadata_path(loader_id, &profile.game_version, &profile.id, directories)?;
     if !path.is_file() {
         return Ok(None);
     }

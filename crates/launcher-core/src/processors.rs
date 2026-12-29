@@ -154,6 +154,9 @@ pub fn build_modloader_installer_processor_plan_for_profile(
     let processors = client_modloader_installer_processors(&version.installer_processors)
         .cloned()
         .collect::<Vec<_>>();
+    if processors.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
     let required_java = required_java_major_for_minecraft(&profile.game_version);
     let executable = select_java_executable_for_launch(required_java)?;
     let working_dir = format!("{}/profiles/{}", directories.data_dir, profile.id);

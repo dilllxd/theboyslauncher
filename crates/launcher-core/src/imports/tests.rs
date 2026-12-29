@@ -47,6 +47,24 @@ fn archive(root: &Path, name: &str, entries: &[(&str, &str)]) -> PathBuf {
     p
 }
 #[test]
+fn import_keeps_only_available_java_paths() {
+    let t = tempfile::tempdir().unwrap();
+    let mut source = prism(&t.path().join("source"));
+    let java = t.path().join("java");
+    source.java_path = Some(display_path(&java));
+    let d = dirs(t.path());
+    assert_eq!(
+        plan(source.clone(), &d).profile.java_runtime_override_path,
+        None
+    );
+    fs::write(&java, b"fixture").unwrap();
+    assert_eq!(
+        plan(source.clone(), &d).profile.java_runtime_override_path,
+        source.java_path
+    );
+}
+
+#[test]
 fn prism_exact_metadata_and_copy_inventory() {
     let t = tempfile::tempdir().unwrap();
     let s = prism(&t.path().join("source"));

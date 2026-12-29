@@ -382,17 +382,18 @@ pub(super) fn select_java_executable_for_launch(required_major_version: u32) -> 
     )
 }
 
+/// Imported packs can reference a runtime that only exists in the original
+/// launcher. Resolve this again on retry and Play for already saved profiles.
+pub fn available_profile_java_path(path: Option<&str>) -> Option<&str> {
+    path.map(str::trim).filter(|path| Path::new(path).is_file())
+}
+
 pub(super) fn select_java_executable_for_profile_launch(
     profile: &ProfileSummary,
     settings: &LauncherSettings,
     required_major_version: u32,
 ) -> Result<String> {
-    if let Some(path) = profile
-        .java_runtime_override_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    {
+    if let Some(path) = available_profile_java_path(profile.java_runtime_override_path.as_deref()) {
         return validate_java_runtime_override(path, required_major_version, "profile");
     }
     if let Some(path) = settings
@@ -435,19 +436,9 @@ fn select_java_executable_from_runtimes(
         return Ok(runtime.path);
     }
 
-    let discovered = runtimes
-        .iter()
-        .map(|runtime| format!("Java {} at {}", runtime.major_version, runtime.path))
-        .collect::<Vec<_>>();
-    let discovered_message = if discovered.is_empty() {
-        "no Java runtimes were discovered".to_owned()
-    } else {
-        format!("discovered {}", discovered.join(", "))
-    };
     bail!(
-        "Minecraft requires {}, but {}. Install a managed Java runtime from Settings before launching.",
-        java_requirement_label(required_major_version),
-        discovered_message
+        "Minecraft requires {}. Install it and try again.",
+        java_requirement_label(required_major_version)
     )
 }
 

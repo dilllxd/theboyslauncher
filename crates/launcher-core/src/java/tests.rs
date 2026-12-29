@@ -198,8 +198,8 @@ fn java_launch_executable_selection_rejects_incompatible_runtime() {
     let message = error.to_string();
 
     assert!(message.contains("Minecraft requires Java 21 or newer"));
-    assert!(message.contains("Java 17 at C:/Java/17/bin/java.exe"));
-    assert!(message.contains("Install a managed Java runtime from Settings"));
+    assert!(!message.contains("C:/Java"));
+    assert!(message.contains("try again"));
 }
 
 #[test]

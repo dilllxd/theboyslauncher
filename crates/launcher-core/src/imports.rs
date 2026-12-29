@@ -1217,7 +1217,8 @@ pub fn plan_import_in_batch(
         jvm_args: source.jvm_args.clone(),
         resolution: None,
         default_server: None,
-        java_runtime_override_path: source.java_path.clone(),
+        java_runtime_override_path: crate::available_profile_java_path(source.java_path.as_deref())
+            .map(str::to_owned),
     };
     validate_profiles(std::slice::from_ref(&profile))?;
     if let Some(size) = source.resolution.clone() {

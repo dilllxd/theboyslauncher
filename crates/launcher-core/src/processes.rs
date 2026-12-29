@@ -70,10 +70,7 @@ fn validate_launch_plan_java_executable(launch_plan: &LaunchPlan) -> Result<()> 
     if !is_explicit_path || path.is_file() {
         return Ok(());
     }
-    bail!(
-        "Java executable {} is missing. Install a managed Java runtime from Settings before launching.",
-        executable
-    )
+    bail!("Java is missing. Install the required Java version and try again.")
 }
 
 fn validate_launch_plan_artifacts(launch_plan: &LaunchPlan) -> Result<()> {

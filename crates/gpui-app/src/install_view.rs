@@ -1,8 +1,25 @@
 //! Foreground by default, with a background escape hatch and profile-owned cancellation.
 use crate::theme::{BG, DIVIDER, MUTED, PANEL, RAISED, TEXT};
-use crate::{model::Page, Act, Desktop};
+use crate::{model::Page, Act, Command, Desktop};
 use gpui::{prelude::*, *};
 use shared::ProfileSummary;
+
+pub fn failure_summary(text: &str) -> &'static str {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("cancelled") {
+        "Installation cancelled. Retry when you’re ready."
+    } else if lower.contains("space") && lower.contains("free") {
+        "Free up some disk space and try again."
+    } else if lower.contains("connect") || lower.contains("timed out") {
+        "Check your internet connection and try again."
+    } else if lower.contains("404") || lower.contains("no longer available") {
+        "A file this pack needs is no longer available."
+    } else if lower.contains("java") {
+        "Java couldn’t be set up for this pack."
+    } else {
+        "Installation stopped. Retry to finish setting up this pack."
+    }
+}
 
 impl Desktop {
     pub fn begin_install(&mut self, profile: &ProfileSummary, cx: &mut Context<Self>) {
@@ -50,10 +67,12 @@ impl Desktop {
                 .unwrap_or_else(|| "Your pack".into());
             let accent = self.pack_accent(id);
             let play = ready && self.account.is_some() && !self.busy && index.is_some();
-            let mut buttons = div().flex().gap_3().justify_end().child(action(
+            let mut buttons = div().flex().flex_wrap().gap_2().justify_end().child(action(
                 "install-background",
                 if active {
                     "Hide progress"
+                } else if self.page == Page::Home {
+                    "Back to home"
                 } else if self.page == Page::Settings {
                     "Back to settings"
                 } else {
@@ -102,17 +121,45 @@ impl Desktop {
                         cx.notify();
                     },
                 ));
-            } else if !ready {
+            } else if !ready && !self.busy && !self.is_running(id) && index.is_some() {
+                let remove_id = id.clone();
+                let temporary = self.pending_installs.contains_key(id);
+                buttons = buttons.child(action(
+                    "install-remove",
+                    if temporary {
+                        "Dismiss"
+                    } else {
+                        "Remove pack…"
+                    },
+                    None,
+                    cx,
+                    move |app, window, cx| {
+                        if app.busy || app.is_running(&remove_id) || app.editor_dirty(cx) {
+                            return;
+                        }
+                        let Some(i) = completed_target(&app.profiles, &remove_id) else {
+                            return;
+                        };
+                        if temporary != app.pending_installs.contains_key(&remove_id) {
+                            return;
+                        }
+                        app.install_foreground = None;
+                        if temporary {
+                            app.dispatch(Command::DismissInstall(remove_id.clone()), cx);
+                        } else {
+                            app.selected = i;
+                            app.act(Act::Delete, window, cx);
+                        }
+                    },
+                ));
                 let retry_id = id.clone();
                 buttons = buttons.child(action(
                     "install-retry",
                     "Retry installation",
                     Some(accent),
                     cx,
-                    move |app, _, cx| {
-                        if let Some(p) = app.profiles.iter().find(|p| p.id == retry_id).cloned() {
-                            app.begin_install(&p, cx);
-                        }
+                    move |app, window, cx| {
+                        app.act(Act::RetryInstallation(retry_id.clone()), window, cx);
                     },
                 ));
             }
@@ -125,7 +172,10 @@ impl Desktop {
             };
             let mut content = div().p_6().flex().flex_col().gap_4();
             if !ready {
-                let text = if active && text.starts_with("Downloading ") {
+                let details = (!active).then(|| tbl_log_redact::redact(&text));
+                let text = if !active {
+                    failure_summary(&text).to_owned()
+                } else if text.starts_with("Downloading ") {
                     text.replacen(" · ", "\n", 1)
                 } else {
                     text
@@ -152,6 +202,42 @@ impl Desktop {
                             )
                         }),
                 );
+                if let Some(details) = details {
+                    let expanded = self.install_error_details.as_ref() == Some(id);
+                    let key = id.clone();
+                    content = content.child(
+                        div().flex().child(
+                            action(
+                                "install-show-details",
+                                if expanded {
+                                    "Hide details"
+                                } else {
+                                    "Show details"
+                                },
+                                None,
+                                cx,
+                                move |app, _, cx| {
+                                    app.install_error_details = (!expanded).then(|| key.clone());
+                                    cx.notify();
+                                },
+                            )
+                            .h(px(32.))
+                            .px_2()
+                            .text_sm(),
+                        ),
+                    );
+                    if expanded {
+                        content = content.child(
+                            div()
+                                .id("install-error-details")
+                                .max_h(px(100.))
+                                .overflow_y_scroll()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(details),
+                        );
+                    }
+                }
             }
             if let Some(value) = percent.filter(|_| active) {
                 content = content.child(crate::views::progress_bar(value, accent).h(px(8.)));
