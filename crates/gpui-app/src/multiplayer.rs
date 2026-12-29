@@ -9,12 +9,21 @@ pub(super) struct Destination {
 }
 
 impl Destination {
+    pub(super) fn address(&self) -> String {
+        address(&self.server)
+    }
+
     pub(super) fn saved(p: &ProfileSummary) -> Option<Self> {
         Some(Self {
             id: p.id.clone(),
             server: p.default_server.clone()?,
         })
     }
+}
+
+pub(super) struct JoinMenu {
+    pub(super) target: Destination,
+    pub(super) trigger: Option<FocusHandle>,
 }
 
 pub(super) struct Check {
@@ -40,6 +49,20 @@ pub(super) fn shortcuts(profiles: &[ProfileSummary]) -> Vec<(usize, &ProfileSumm
 }
 
 impl Desktop {
+    pub(super) fn dismiss_join_menu(&mut self, window: &mut Window) {
+        if let Some(menu) = self.join_menu.take() {
+            if self.join_focus.is_focused(window) {
+                window.focus(menu.trigger.as_ref().unwrap_or(&self.root_focus));
+            }
+        }
+    }
+
+    pub(super) fn home_destination(&self, index: usize) -> Option<Destination> {
+        let profile = self.profiles.get(index)?;
+        (self.page == Page::Home && self.join_enabled(profile))
+            .then(|| Destination::saved(profile))?
+    }
+
     pub(super) fn join_enabled(&self, p: &ProfileSummary) -> bool {
         self.account.is_some()
             && !self.busy
@@ -62,7 +85,7 @@ impl Desktop {
         let mut details = div()
             .flex_1()
             .min_w(px(120.))
-            .child(div().text_sm().truncate().child(address(&target.server)));
+            .child(div().text_sm().truncate().child(target.address()));
         if let Some(check) = self.server_check.as_ref().filter(|c| c.target == target) {
             details = details.child(
                 div()

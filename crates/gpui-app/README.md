@@ -65,9 +65,9 @@ Open a card to review an incomplete installation and retry it. Back to packs ret
 
 ## Playing on a server
 
-Open **Library → Edit pack** and enter the Quick Join server, for example `play.example.com` or `play.example.com:25570`. Clear the field to remove it. **Play** opens the usual Minecraft menu. **Quick Join** launches the pack and asks Minecraft to connect. Home keeps the last pack first and favors another recently played server pack for the second shortcut.
+Open **Library → Edit pack** and enter the Quick Join server, for example `play.example.com` or `play.example.com:25570`. Clear the field to remove it. **Play** opens the usual Minecraft menu. On Home, open the arrow beside **Play** and select **Quick Join** to launch the pack and connect to the saved server. Press Escape to close the menu. Home keeps the last pack first and favors another recently played server pack for the second shortcut.
 
-**Check server** asks the saved address for its current player count. The launcher only checks when you select it. The server sees your network address. Private counts and older servers can make a count unavailable. For a domain using the default Minecraft port, the launcher checks its Minecraft DNS SRV record first. A custom port or IP address connects directly. The lookup never changes your saved Quick Join address.
+Select **Manage → Check server** to ask the saved address for its current player count. The launcher only checks when you select it. The server sees your network address. Private counts and older servers can make a count unavailable. For a domain using the default Minecraft port, the launcher checks its Minecraft DNS SRV record first. A custom port or IP address connects directly. The lookup never changes your saved Quick Join address.
 
 Use `--preview --page multiplayer` for a simulated server and count. This view makes no server connection.
 
