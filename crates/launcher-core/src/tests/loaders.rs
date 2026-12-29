@@ -1251,7 +1251,28 @@ fn packs_on_the_same_minecraft_release_keep_separate_loader_versions() {
 }
 
 #[test]
+fn saved_pack_with_missing_java_uses_automatic_runtime_for_play() {
+    let _java = JavaRuntimeDiscoveryGuard::java_8();
+    let root = tempfile::tempdir().unwrap();
+    let profile = ProfileSummary {
+        game_version: "1.8.9".into(),
+        java_runtime_override_path: Some(display_path(&root.path().join("missing-java"))),
+        ..winterpack_profile_fixture()
+    };
+    assert!(
+        crate::available_profile_java_path(profile.java_runtime_override_path.as_deref()).is_none()
+    );
+    assert!(crate::java::select_java_executable_for_profile_launch(
+        &profile,
+        &crate::default_settings(),
+        8
+    )
+    .is_ok());
+}
+
+#[test]
 fn launchwrapper_forge_uses_published_coordinate_and_client_libraries() {
+    let _java = JavaRuntimeDiscoveryGuard::java_21();
     let root = tempfile::tempdir().unwrap();
     let dirs = LauncherDirectories {
         cache_dir: display_path(root.path()),
@@ -1286,6 +1307,15 @@ fn launchwrapper_forge_uses_published_coordinate_and_client_libraries() {
     let deps = build_modloader_dependency_download_plan_for_profile(&profile, &dirs)
         .unwrap()
         .unwrap();
+    // LaunchWrapper needs Java 8 for Play, but has no Java setup steps.
+    assert!(build_modloader_installer_processor_plan_for_profile(
+        &profile,
+        &crate::default_settings(),
+        &dirs
+    )
+    .unwrap()
+    .unwrap()
+    .is_empty());
     assert_eq!(deps.items.len(), 2);
     assert!(deps.items[0].url.ends_with("-universal.jar"));
     assert!(deps.items[1]

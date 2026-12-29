@@ -28,3 +28,5 @@ Copy is the only mode compatible with the requirement never to modify source fil
 Verification terminology.
 
 A fixture test proves a parser against the checked-in shape, not against a real installed launcher. A screenshot using preview fixtures proves rendering, not a successful live import. Live network mod identity resolution is separate from copying jars. Do not claim automatic updates merely because a hash sidecar exists.
+
+When a pack references a Java executable that is missing on this computer, import leaves the pack on automatic Java selection. Previously imported packs also fall back during preparation and Play without rewriting their saved settings. An explicit global Java choice still applies.

@@ -1255,7 +1255,9 @@ impl Service {
     }
     async fn java(&self, p: &ProfileSummary, dirs: &LauncherDirectories) -> Result<()> {
         let settings = core::load_settings()?;
-        if p.java_runtime_override_path.is_some() || settings.java_runtime_override_path.is_some() {
+        if core::available_profile_java_path(p.java_runtime_override_path.as_deref()).is_some()
+            || settings.java_runtime_override_path.is_some()
+        {
             return Ok(());
         }
         let required = core::required_java_major_for_minecraft(&p.game_version);
