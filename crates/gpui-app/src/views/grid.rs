@@ -264,7 +264,7 @@ impl Desktop {
 
         let label = match install {
             Some((_, percent, true)) => model::install_label(*percent),
-            Some(_) => "Installation incomplete".into(),
+            Some(_) => "Incomplete".into(),
             None => format!("{}  ·  {}", p.game_version, model::loader(&p.loader)),
         };
         let description = match install.and_then(model::install_line) {
@@ -284,6 +284,7 @@ impl Desktop {
                     .px_3()
                     .pt(px(11.))
                     .when(install.is_none(), |d| d.pr(px(58.)))
+                    .when(install.is_some_and(|s| !s.2), |d| d.pr(px(88.)))
                     .child(
                         div()
                             .text_sm()
@@ -321,6 +322,27 @@ impl Desktop {
                     .left_0()
                     .right_0()
                     .child(progress_bar(*percent, self.pack_accent(&p.id)).h(px(3.))),
+            );
+        }
+        if install.is_some_and(|s| !s.2) {
+            card = card.child(
+                div()
+                    .absolute()
+                    .block_mouse_except_scroll()
+                    .right_3()
+                    .bottom(px(14.))
+                    .child(
+                        self.button(
+                            SharedString::from(format!("grid-details-{}", p.id)),
+                            "Details",
+                            Act::InstallationDetails(p.id.clone()),
+                            false,
+                            true,
+                            cx,
+                        )
+                        .h(px(36.))
+                        .px_3(),
+                    ),
             );
         }
         if install.is_none() {
