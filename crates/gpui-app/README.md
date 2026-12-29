@@ -57,6 +57,12 @@ DISPLAY=:88 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 
 Use the [native checks](../../CONTRIBUTING.md#verify-the-combined-change). The ignored real Minecraft acceptance test downloads and runs game code. Only run it with a disposable root and a display when the task requires live verification. [Earlier visual checks](../../docs/history/GPUI_VERIFICATION.md) record one historical environment.
 
+## Library
+
+Click a cover for pack details or use the round Play button to launch directly. Star a pack to save it in Favorites. Recent shows up to 12 played packs. Select the sort button to switch between last played and name. Search matches words across pack names, Minecraft versions and loaders. Press Ctrl+F or Command+F to focus search.
+
+Open a card to review an incomplete installation and retry it. Back to packs returns to the current search, filter and scroll position. Use `--preview --page library-grid` to try a 31-pack sample library.
+
 ## Playing on a server
 
 Open **Library → Edit pack** and enter the Quick Join server, for example `play.example.com` or `play.example.com:25570`. Clear the field to remove it. **Play** opens the usual Minecraft menu. **Quick Join** launches the pack and asks Minecraft to connect. Home keeps the last pack first and favors another recently played server pack for the second shortcut.

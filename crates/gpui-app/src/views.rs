@@ -1,4 +1,23 @@
 use super::*;
+pub(super) mod grid;
+
+pub(super) struct Tooltip(pub String);
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::DIVIDER))
+            .bg(rgb(0x252525))
+            .text_xs()
+            .text_color(rgb(TEXT))
+            .shadow_md()
+            .max_w(px(380.))
+            .child(self.0.clone())
+    }
+}
 
 fn nav_icon(page: Page, color: u32) -> impl IntoElement {
     svg()
@@ -327,7 +346,15 @@ impl Desktop {
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = id.into();
+        self.play_control(id.into(), index, false, cx)
+    }
+    fn play_control(
+        &self,
+        id: SharedString,
+        index: usize,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let hover_id = id.to_string();
         let click_id = hover_id.clone();
         let keyboard_id = hover_id.clone();
@@ -347,7 +374,10 @@ impl Desktop {
         let unfinished =
             installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
         let enabled = running || (!self.busy && !unfinished);
-        let motion = !running && !self.preferences.reduce_motion && effect != theme::Effect::None;
+        let motion = !compact
+            && !running
+            && !self.preferences.reduce_motion
+            && effect != theme::Effect::None;
         let burst = self
             .burst_play
             .as_ref()
@@ -360,8 +390,8 @@ impl Desktop {
             .tab_index(0)
             .tab_stop(enabled)
             .px_5()
-            .min_w(px(96.))
-            .h(px(44.))
+            .min_w(px(if compact { 36. } else { 96. }))
+            .h(px(if compact { 36. } else { 44. }))
             .flex()
             .items_center()
             .justify_center()
@@ -428,10 +458,32 @@ impl Desktop {
                     cx.stop_propagation();
                 }
             }))
-            .when(enabled && signed_in && !running, |d| {
+            .when(!compact && enabled && signed_in && !running, |d| {
                 d.gap_2().child(play_mark())
             })
-            .child(if running {
+            .when(compact, |d| {
+                let label = if running {
+                    "Stop"
+                } else if signed_in {
+                    "Play"
+                } else {
+                    "Sign in to play"
+                };
+                let d = d.tooltip(move |_, cx| cx.new(|_| Tooltip(label.to_owned())).into());
+                if running {
+                    d.child(div().size(px(12.)).rounded_sm().bg(rgb(RED)))
+                } else {
+                    d.child(svg().path("play").size(px(14.)).text_color(rgb(if enabled {
+                        BG
+                    } else {
+                        MUTED
+                    })))
+                }
+            })
+            .when(compact, |d| d.px_0().w(px(36.)).rounded_full().gap_0())
+            .child(if compact {
+                String::new()
+            } else if running {
                 "Stop".to_owned()
             } else if installing {
                 model::install_label(installation.and_then(|(_, p, _)| *p))
@@ -442,6 +494,9 @@ impl Desktop {
             } else {
                 "Sign in to play".into()
             });
+        if compact {
+            return button.into_any_element();
+        }
         if particles {
             let key = if let Some((_, _, nonce)) = burst {
                 format!("burst-{nonce}")
@@ -777,7 +832,7 @@ impl Desktop {
         page
     }
 
-    fn library_v2(&self, viewport: Pixels, cx: &mut Context<Self>) -> Div {
+    fn library_v2(&self, cx: &mut Context<Self>) -> Div {
         if self.editing.is_some() {
             return self.editor_v2(cx);
         }
@@ -786,116 +841,6 @@ impl Desktop {
         }
         if let Some(items) = &self.recovery {
             return self.recovery_page(items, cx);
-        }
-        let query = self.library_search.read(cx).content.to_lowercase();
-        let mut list = div().flex().flex_col().gap(px(4.));
-        // Retain the focusable row and the single page scrollbar. Skip expensive
-        // image, text and progress elements well outside the visible area.
-        let scroll = -f32::from(self.page_scroll.offset().y);
-        let mut top = 0.0;
-        let mut matched = 0;
-        for (i, p) in self
-            .profiles
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| query.is_empty() || p.name.to_lowercase().contains(&query))
-        {
-            matched += 1;
-            let progress = self
-                .preparations
-                .get(&p.id)
-                .and_then(|s| model::install_line(s).map(|l| (l, s)));
-            let height = if progress.is_some() { 88. } else { 68. };
-            let visible =
-                top + height >= scroll - 640. && top <= scroll + f32::from(viewport) + 320.;
-            top += height + 4.;
-            list = list.child(
-                div()
-                    .id(("library-row", i))
-                    .tab_index(0)
-                    .h(px(height))
-                    .flex_shrink_0()
-                    .on_key_down(cx.listener(move |app, e: &KeyDownEvent, w, cx| {
-                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                            app.act(Act::Select(i), w, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .focus(|d| d.border_color(rgb(LIME)))
-                    .when(visible, |row| {
-                        row.px_2()
-                            .py_2()
-                            .rounded_md()
-                            .border_1()
-                            .when(i == self.selected, |row| {
-                                row.border_color(rgb(theme::DIVIDER)).bg(rgb(SELECT))
-                            })
-                            .hover(|d| d.bg(rgb(SELECT)))
-                            .cursor_pointer()
-                            .on_click(
-                                cx.listener(move |app, _, w, cx| app.act(Act::Select(i), w, cx)),
-                            )
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .size(px(48.))
-                                    .flex_shrink_0()
-                                    .rounded_md()
-                                    .overflow_hidden()
-                                    .child(self.pack_image(Some(&p.id), true)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .line_height(px(20.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(p.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .line_height(px(16.))
-                                            .text_color(rgb(MUTED))
-                                            .child(format!(
-                                                "{} · {}",
-                                                p.game_version,
-                                                model::loader(&p.loader)
-                                            )),
-                                    )
-                                    .when_some(progress, |d, (line, (_, percent, active))| {
-                                        let d = d.child(
-                                            div()
-                                                .text_xs()
-                                                .line_height(px(16.))
-                                                .text_color(rgb(MUTED))
-                                                .truncate()
-                                                .child(line),
-                                        );
-                                        d.when_some(percent.filter(|_| *active), |row, value| {
-                                            row.child(
-                                                progress_bar(value, self.pack_accent(&p.id))
-                                                    .mt_1()
-                                                    .h(px(3.)),
-                                            )
-                                        })
-                                    }),
-                            )
-                    }),
-            );
-        }
-        if matched == 0 {
-            list = list.child(div().p_4().child(muted("No matching packs.")));
         }
         let mut page = div().flex_shrink_0().flex().flex_col().child(
             div()
@@ -925,45 +870,6 @@ impl Desktop {
                         )),
                 ),
         );
-        // A div border draws four masked copies of the whole list. A single
-        // quad paints the fill and border together, including on long lists.
-        let pack_list = div()
-            .relative()
-            .overflow_hidden()
-            .w(px(280.))
-            .flex_shrink_0()
-            .p(px(17.))
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    |bounds, _, window, _| {
-                        window.paint_quad(quad(
-                            bounds,
-                            px(12.),
-                            rgb(PANEL),
-                            px(1.),
-                            rgb(theme::DIVIDER),
-                            Default::default(),
-                        ));
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("All packs ({})", self.profiles.len())),
-            )
-            .child(self.library_search.clone())
-            .child(
-                // No inner scroller: the page is the only scroll surface here.
-                div().id("library-list").child(list),
-            );
         let Some(p) = self.profiles.get(self.selected) else {
             return page.child(
                 panel()
@@ -1010,7 +916,7 @@ impl Desktop {
         let unfinished =
             installation.is_some_and(|(text, _, active)| *active || text != "Ready to play");
         let mut detail = unclipped_panel()
-            .flex_1()
+            .w_full()
             .min_w_0()
             .flex()
             .flex_col()
@@ -1130,20 +1036,23 @@ impl Desktop {
                     )),
             );
         }
-        // Show the chosen pack next to the selection, without repositioning
-        // the whole panel on every wheel event or extending the list.
-        let anchor = self
-            .library_detail_y
-            .min((top - f32::from(viewport)).max(0.));
         page = page.child(
             div()
                 .flex()
-                .items_start()
-                .gap_6()
-                .child(pack_list)
-                .child(detail.mt(px(anchor))),
+                .items_center()
+                .justify_between()
+                .mb_3()
+                .child(self.button(
+                    "back-to-grid",
+                    "←   Back to packs",
+                    Act::Back,
+                    false,
+                    true,
+                    cx,
+                ))
+                .child(self.favorite_button(&p.id, cx)),
         );
-        page
+        page.child(detail)
     }
     fn library_more(&self, pending: bool, cx: &Context<Self>) -> Div {
         let trigger = self.button(
@@ -2504,7 +2413,7 @@ impl Desktop {
                         .when(self.update_state.ready,|d|d.child(self.button("settings-update","Restart to update",Act::RestartUpdate,true,!self.active(),cx))))))
     }
     fn move_page_scroll(&self, y: Pixels, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let max = f32::from(self.page_scroll.max_offset().height);
+        let max = f32::from(self.visible_scroll().max_offset().height);
         if max <= 0. {
             return;
         }
@@ -2512,7 +2421,7 @@ impl Desktop {
         let thumb = (height * height / (height + max)).max(36.);
         let fraction = ((f32::from(y - bounds.origin.y) - thumb / 2.) / (height - thumb).max(1.))
             .clamp(0., 1.);
-        self.page_scroll
+        self.visible_scroll()
             .set_offset(point(px(0.), px(-fraction * max)));
         cx.notify();
     }
@@ -2561,9 +2470,11 @@ impl Desktop {
         }
         let layout = PageLayout::for_width(f32::from(window.viewport_size().width));
         let importing = self.page == Page::Settings && self.import.is_some();
+        let grid = self.show_grid();
         let content = match self.page {
+            Page::Library if grid => self.library_cards(window.viewport_size(), layout.gutter, cx),
             Page::Home => self.home_v2(cx),
-            Page::Library => self.library_v2(window.viewport_size().height, cx),
+            Page::Library => self.library_v2(cx),
             Page::Discover => self.discover_v2(cx),
             Page::Settings if importing => self.import_v2(cx),
             Page::Settings => self.settings_v2(cx),
@@ -2707,10 +2618,13 @@ impl Desktop {
                     .flatten()
                     .map(|p| self.pack_header(p, layout.gutter, cx)),
             )
+            .when(grid, |d| {
+                d.child(self.library_toolbar(cx).px(px(layout.gutter)))
+            })
             .child(
                 div()
-                    .id("page-scroll")
-                    .track_scroll(&self.page_scroll)
+                    .id(if grid { "grid-scroll" } else { "page-scroll" })
+                    .track_scroll(self.visible_scroll())
                     .flex_1()
                     .min_h_0()
                     .when(!importing, |d| d.overflow_y_scroll())
@@ -2726,7 +2640,7 @@ impl Desktop {
                                     .w_full()
                                     .min_w_0()
                                     .max_w(px(layout.max_width))
-                                    .pt_6()
+                                    .when(!grid, |d| d.pt_6())
                                     .pb_8()
                                     .when(importing, |d| d.h_full().min_h_0().flex().flex_col())
                                     .when(!importing, |d| d.flex_shrink_0())
@@ -2815,7 +2729,15 @@ impl Desktop {
             .relative()
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
-                if e.keystroke.key == "tab" {
+                if e.keystroke.key == "f"
+                    && (e.keystroke.modifiers.control || e.keystroke.modifiers.platform)
+                    && app.show_grid()
+                    && app.modal.is_none()
+                    && app.install_foreground.is_none()
+                {
+                    w.focus(&app.library_search.read(cx).focus_handle(cx));
+                    cx.stop_propagation();
+                } else if e.keystroke.key == "tab" {
                     if app.modal.is_none() || app.modal == Some(Modal::New) {
                         if e.keystroke.modifiers.shift {
                             w.focus_prev();
@@ -2849,18 +2771,21 @@ impl Desktop {
             .child(self.titlebar(window, cx));
         // Draw after the scroll content so the handle has this frame's measured extent.
         // This makes long, deliberately spacious pages visibly scrollable at 800px.
-        let rail_height =
-            (f32::from(window.viewport_size().height) - 36. - titlebar::HEIGHT).max(1.);
+        let rail_top = if grid { grid::TOOLBAR_HEIGHT } else { 72. };
+        let rail_height = (f32::from(window.viewport_size().height)
+            - titlebar::HEIGHT
+            - if grid { rail_top + 36. } else { 36. })
+        .max(1.);
         let rail_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let measured = rail_bounds.clone();
         let click_bounds = rail_bounds.clone();
         let drag_bounds = rail_bounds;
-        let scroll = self.page_scroll.clone();
+        let scroll = self.visible_scroll().clone();
         let rail = div()
             .id("page-scrollbar")
             .absolute()
             .right_2()
-            .top(px(72.))
+            .top(px(rail_top))
             .w(px(12.))
             .h(px(rail_height))
             .cursor_pointer()
