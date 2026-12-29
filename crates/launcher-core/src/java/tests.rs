@@ -199,7 +199,7 @@ fn java_launch_executable_selection_rejects_incompatible_runtime() {
 
     assert!(message.contains("Minecraft requires Java 21 or newer"));
     assert!(!message.contains("C:/Java"));
-    assert!(message.contains("Edit pack → Advanced options"));
+    assert!(message.contains("try again"));
 }
 
 #[test]

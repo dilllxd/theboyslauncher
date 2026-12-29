@@ -210,7 +210,7 @@ fn process_command_spec_rejects_missing_explicit_java_executable_path() {
     let message = error.to_string();
 
     assert!(message.contains("Java is missing"));
-    assert!(message.contains("Edit pack → Advanced options"));
+    assert!(message.contains("try again"));
 }
 
 #[test]

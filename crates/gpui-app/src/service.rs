@@ -1275,7 +1275,7 @@ impl Service {
                 j.major_version == required || (required != 8 && j.major_version >= required)
             })
             .min_by_key(|j| j.major_version)
-            .with_context(||format!("Install Java {required} and retry, or open Edit pack → Advanced → Java location."))?;
+            .with_context(||format!("Install Java {required} and try again."))?;
         let request = core::java_runtime_request_from_manifest_entry(&entry);
         let plan = core::build_managed_java_runtime_download_plan(request, dirs)?;
         self.downloads(&plan, "Java").await?;

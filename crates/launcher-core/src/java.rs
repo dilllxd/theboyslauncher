@@ -437,7 +437,7 @@ fn select_java_executable_from_runtimes(
     }
 
     bail!(
-        "Minecraft requires {}. Check Java location under Edit pack → Advanced options, then retry.",
+        "Minecraft requires {}. Install it and try again.",
         java_requirement_label(required_major_version)
     )
 }
