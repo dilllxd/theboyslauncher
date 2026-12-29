@@ -119,6 +119,7 @@ enum Act {
     CancelLogin,
     CopySignInLink,
     Join(multiplayer::Destination),
+    JoinOptions(Option<multiplayer::Destination>),
     Hub,
     ConfirmHub(uuid::Uuid),
     CheckServer(multiplayer::Destination),
@@ -240,6 +241,8 @@ struct Desktop {
     game_wake: Option<Task<()>>,
     status_process: Option<uuid::Uuid>,
     server_check: Option<multiplayer::Check>,
+    join_menu: Option<multiplayer::JoinMenu>,
+    join_focus: FocusHandle,
     console: console::State,
     burst_play: Option<(String, std::time::Instant, u64)>,
     effect_nonce: u64,
@@ -436,6 +439,8 @@ impl Desktop {
             game_wake: None,
             status_process: None,
             server_check: None,
+            join_menu: None,
+            join_focus: cx.focus_handle(),
             console,
             burst_play: None,
             effect_nonce: 0,
@@ -1146,6 +1151,7 @@ impl Desktop {
             }
         }
         self.error = false;
+        self.dismiss_join_menu(window);
         if !matches!(action, Act::MoreActions) {
             self.more_actions = false;
         }
@@ -1356,6 +1362,15 @@ impl Desktop {
                     );
                 } else {
                     self.show_toast("The account or pack changed. Try again.".into(), true, cx);
+                }
+            }
+            Act::JoinOptions(target) => {
+                if let Some(target) = target {
+                    self.join_menu = Some(multiplayer::JoinMenu {
+                        target,
+                        trigger: window.focused(cx),
+                    });
+                    window.focus(&self.join_focus);
                 }
             }
             Act::Join(target) => self.quick_join(target, cx),
@@ -1828,8 +1843,9 @@ impl Desktop {
                 d.cursor_pointer()
                     .hover(|d| d.bg(rgb(if primary { 0xf5f5f4 } else { SELECT })))
             })
-            .on_click(cx.listener(move |app, _, window, cx| {
-                if enabled {
+            .on_click(cx.listener(move |app, event, window, cx| {
+                // The explicit key-down handler already handles Enter and Space.
+                if enabled && !matches!(event, ClickEvent::Keyboard(_)) {
                     app.act(action.clone(), window, cx);
                 }
             }))

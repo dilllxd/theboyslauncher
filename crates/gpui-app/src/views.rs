@@ -355,6 +355,7 @@ impl Desktop {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let destination = self.home_destination(index);
         let hover_id = id.to_string();
         let click_id = hover_id.clone();
         let keyboard_id = hover_id.clone();
@@ -396,6 +397,9 @@ impl Desktop {
             .items_center()
             .justify_center()
             .rounded_lg()
+            .when(destination.is_some(), |d| {
+                d.rounded_r(px(0.)).min_w(px(82.)).px_3()
+            })
             .bg(rgb(if enabled { accent } else { PANEL }))
             .text_color(rgb(if !enabled {
                 MUTED
@@ -427,8 +431,9 @@ impl Desktop {
                 };
                 cx.notify();
             }))
-            .on_click(cx.listener(move |app, _, window, cx| {
-                if enabled {
+            .on_click(cx.listener(move |app, event, window, cx| {
+                // The explicit key-down handler already handles Enter and Space.
+                if enabled && !matches!(event, ClickEvent::Keyboard(_)) {
                     app.selected = index;
                     if running {
                         app.act(Act::Stop, window, cx);
@@ -513,6 +518,14 @@ impl Desktop {
                     .child(effects::layer(key, effect, accent, burst.is_some(), false)),
             );
         }
+        if let Some(target) = destination {
+            return div()
+                .flex()
+                .flex_shrink_0()
+                .child(button)
+                .child(self.join_options(target, pack_id, accent, cx))
+                .into_any_element();
+        }
         let mut control = div().flex().flex_col().gap_2().child(button);
         if let Some((text, percent, active)) = self
             .preparations
@@ -570,7 +583,88 @@ impl Desktop {
         div().child(self.page_heading(heading)).child(card)
     }
 
-    fn home_v2(&self, cx: &mut Context<Self>) -> Div {
+    fn join_options(
+        &self,
+        target: multiplayer::Destination,
+        pack_id: &str,
+        accent: u32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let open = self.join_menu.as_ref().is_some_and(|m| m.target == target);
+        let trigger = self
+            .button(
+                SharedString::from(format!("home-options-{pack_id}")),
+                "",
+                Act::JoinOptions((!open).then(|| target.clone())),
+                true,
+                true,
+                cx,
+            )
+            .px_0()
+            .w(px(36.))
+            .rounded_l(px(0.))
+            .border_color(rgb(accent))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(-1.))
+                    .w(px(1.))
+                    .top(px(7.))
+                    .bottom(px(7.))
+                    .bg(rgb(theme::mix(accent, BG, 0.25))),
+            )
+            .bg(rgb(accent))
+            .when(!open, |d| {
+                d.tooltip(|_, cx| cx.new(|_| Tooltip("Quick Join".into())).into())
+            })
+            .child(svg().path("chevron-down").size(px(16.)).text_color(rgb(BG)));
+        div().relative().child(trigger).when(open, |d| {
+            let menu = panel()
+                .p_2()
+                .w(px(224.))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|app, _, w, cx| {
+                    app.dismiss_join_menu(w);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .truncate()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child(target.address()),
+                )
+                .child(
+                    self.button(
+                        "home-quick-join",
+                        "Quick Join",
+                        Act::Join(target),
+                        false,
+                        true,
+                        cx,
+                    )
+                    .track_focus(&self.join_focus)
+                    .w_full()
+                    .justify_start(),
+                );
+            d.child(
+                deferred(
+                    anchored()
+                        .anchor(Corner::TopRight)
+                        .offset(point(px(36.), px(6.)))
+                        .snap_to_window_with_margin(px(12.))
+                        .child(menu),
+                )
+                .with_priority(10),
+            )
+        })
+    }
+
+    fn home_v2(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
         if !self.library_loaded {
             return self.library_placeholder("Home", cx);
         }
@@ -601,25 +695,24 @@ impl Desktop {
                 .child(self.button("home-new", "Create a pack", Act::New, false, !self.busy, cx)),
         );
         let mut recent = div().flex().gap_6();
+        let narrow = played.len() == 2 && width < px(1140.);
         for (i, p) in &played {
+            let last = model::last_played(p.last_played.as_deref());
+            let mut subtitle = format!(
+                "Minecraft {} · {}",
+                p.game_version,
+                model::loader(&p.loader)
+            );
+            if narrow {
+                subtitle.push_str(&format!(" · {last}"));
+            }
             recent = recent.child(
                 panel()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.pack_banner(
-                        *i,
-                        &p.id,
-                        p.name.clone(),
-                        format!(
-                            "Minecraft {} · {}",
-                            p.game_version,
-                            model::loader(&p.loader)
-                        ),
-                        216.,
-                        false,
-                    ))
+                    .child(self.pack_banner(*i, &p.id, p.name.clone(), subtitle, 184., false))
                     .child(
                         div().px_5().py_4().child(
                             div()
@@ -627,14 +720,18 @@ impl Desktop {
                                 .items_center()
                                 .flex_wrap()
                                 .gap_3()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(96.))
-                                        .text_sm()
-                                        .text_color(rgb(MUTED))
-                                        .child(model::last_played(p.last_played.as_deref())),
-                                )
+                                .justify_end()
+                                .when(!narrow, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(rgb(MUTED))
+                                            .child(last),
+                                    )
+                                })
                                 .child(self.button(
                                     SharedString::from(format!("home-open-{i}")),
                                     "Manage",
@@ -649,10 +746,7 @@ impl Desktop {
                                     cx,
                                 )),
                         ),
-                    )
-                    .when(p.default_server.is_some(), |d| {
-                        d.child(self.server_controls(p, cx))
-                    }),
+                    ),
             );
         }
         page = page.child(
@@ -2473,7 +2567,7 @@ impl Desktop {
         let grid = self.show_grid();
         let content = match self.page {
             Page::Library if grid => self.library_cards(window.viewport_size(), layout.gutter, cx),
-            Page::Home => self.home_v2(cx),
+            Page::Home => self.home_v2(window.viewport_size().width, cx),
             Page::Library => self.library_v2(cx),
             Page::Discover => self.discover_v2(cx),
             Page::Settings if importing => self.import_v2(cx),
@@ -2738,6 +2832,7 @@ impl Desktop {
                     w.focus(&app.library_search.read(cx).focus_handle(cx));
                     cx.stop_propagation();
                 } else if e.keystroke.key == "tab" {
+                    app.dismiss_join_menu(w);
                     if app.modal.is_none() || app.modal == Some(Modal::New) {
                         if e.keystroke.modifiers.shift {
                             w.focus_prev();
@@ -2747,7 +2842,10 @@ impl Desktop {
                     }
                     cx.stop_propagation();
                 } else if e.keystroke.key == "escape" {
-                    if app.console.open && app.modal.is_none() {
+                    if app.join_menu.is_some() {
+                        app.dismiss_join_menu(w);
+                        cx.notify();
+                    } else if app.console.open && app.modal.is_none() {
                         app.act(Act::ConsoleClose, w, cx);
                     } else if app.more_actions {
                         app.more_actions = false;
